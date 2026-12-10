@@ -137,16 +137,22 @@ pub async fn run_ble_loop<'d>(bt: BT<'d>, mut keystore: KeyStore<'d>, mac: [u8; 
     let ble_task = async {
         let mut adv_buf = [0u8; 31];
         let mut scan_buf = [0u8; 31];
+        let mfg_payload = [b'G', b'H', mac[4], mac[5]];
         let adv_len = AdStructure::encode_slice(
             &[
-                AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
+                // Omit LE_GENERAL_DISCOVERABLE so standard OS Bluetooth Settings ignores GHOST,
+                // while the GHOST app still finds it via its 128-bit Service UUID.
+                AdStructure::Flags(BR_EDR_NOT_SUPPORTED),
                 AdStructure::CompleteServiceUuids128(&[GHOST_SVC_UUID128_LE]),
             ],
             &mut adv_buf,
         )
         .unwrap_or(0);
         let scan_len = AdStructure::encode_slice(
-            &[AdStructure::CompleteLocalName(dev_name.as_bytes())],
+            &[AdStructure::ManufacturerSpecificData {
+                company_identifier: 0xFFFF,
+                payload: &mfg_payload,
+            }],
             &mut scan_buf,
         )
         .unwrap_or(0);

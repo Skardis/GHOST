@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../main.dart';
 import '../state/app_controller.dart';
-import 'devices_screen.dart';
 import 'send_screen.dart';
 import 'settings_screen.dart';
 import 'vault_screen.dart';
+import 'widgets/ghost_logo.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.controller});
@@ -18,105 +19,92 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _selectedIndex = 0;
 
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => SettingsScreen(controller: widget.controller),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
         final showVault = widget.controller.settings.bitwardenEnabled;
-
-        final destinations = <NavigationDestination>[
-          const NavigationDestination(
-            icon: Icon(Icons.keyboard_outlined),
-            selectedIcon: Icon(Icons.keyboard),
-            label: 'Send',
-          ),
-          if (showVault)
-            const NavigationDestination(
-              icon: Icon(Icons.lock_outline),
-              selectedIcon: Icon(Icons.lock),
-              label: 'Vault',
-            ),
-          const NavigationDestination(
-            icon: Icon(Icons.bluetooth_outlined),
-            selectedIcon: Icon(Icons.bluetooth_connected),
-            label: 'Devices',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: 'Settings',
-          ),
-        ];
+        final safeIndex = showVault ? _selectedIndex.clamp(0, 1) : 0;
 
         final pages = <Widget>[
           SendScreen(controller: widget.controller),
           if (showVault) VaultScreen(controller: widget.controller),
-          DevicesScreen(controller: widget.controller),
-          SettingsScreen(controller: widget.controller),
         ];
 
-        final safeIndex = _selectedIndex.clamp(0, pages.length - 1);
-
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('GHOST'),
-            actions: [
-              _ConnectionBadge(controller: widget.controller),
-              const SizedBox(width: 12),
-            ],
-          ),
-          body: IndexedStack(
-            index: safeIndex,
-            children: pages,
-          ),
-          bottomNavigationBar: NavigationBar(
-            selectedIndex: safeIndex,
-            onDestinationSelected: (idx) => setState(() => _selectedIndex = idx),
-            destinations: destinations,
+        return PopScope(
+          canPop: safeIndex == 0,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && safeIndex != 0) {
+              setState(() => _selectedIndex = 0);
+            }
+          },
+          child: Scaffold(
+            appBar: AppBar(
+              title: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GhostLogoMark(size: 24, color: GhostColors.textPrimary),
+                  SizedBox(width: 10),
+                  Text(
+                    'GHOST',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 2.0,
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                IconButton(
+                  tooltip: 'Settings',
+                  icon: const Icon(Icons.tune_rounded),
+                  onPressed: _openSettings,
+                ),
+                const SizedBox(width: 4),
+              ],
+            ),
+            body: IndexedStack(
+              index: safeIndex,
+              children: pages,
+            ),
+            bottomNavigationBar: showVault
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Divider(height: 1),
+                      NavigationBar(
+                        selectedIndex: safeIndex,
+                        onDestinationSelected: (idx) =>
+                            setState(() => _selectedIndex = idx),
+                        destinations: const [
+                          NavigationDestination(
+                            icon: Icon(Icons.password_outlined),
+                            selectedIcon: Icon(Icons.password_rounded),
+                            label: 'Type',
+                          ),
+                          NavigationDestination(
+                            icon: Icon(Icons.shield_outlined),
+                            selectedIcon: Icon(Icons.shield_rounded),
+                            label: 'Vault',
+                          ),
+                        ],
+                      ),
+                    ],
+                  )
+                : null,
           ),
         );
       },
-    );
-  }
-}
-
-class _ConnectionBadge extends StatelessWidget {
-  const _ConnectionBadge({required this.controller});
-
-  final AppController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    final ble = controller.ble;
-    final Color color;
-    final String label;
-    if (ble.isAuthenticated && ble.isUsbReady) {
-      color = Colors.greenAccent;
-      label = 'USB Ready';
-    } else if (ble.isAuthenticated) {
-      color = Colors.amberAccent;
-      label = 'BLE Only';
-    } else {
-      color = Colors.grey;
-      label = 'Disconnected';
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: color.withValues(alpha: 0.6)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.circle, size: 8, color: color),
-          const SizedBox(width: 6),
-          Text(label, style: TextStyle(fontSize: 12, color: color)),
-        ],
-      ),
     );
   }
 }

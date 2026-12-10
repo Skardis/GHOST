@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -23,7 +24,10 @@ class AppController extends ChangeNotifier {
   static const _prefBwEnabled = 'bw_enabled';
   static const _prefBwUrl = 'bw_server_url';
   static const _prefBwSelfSigned = 'bw_self_signed';
-  static const _prefLayout = 'default_layout';
+  static const _prefLayoutId = 'default_layout';
+  static const _prefEnabledLayouts = 'enabled_layout_ids';
+  static const _prefCustomLayouts = 'custom_layouts_json';
+  static const _prefPressEnter = 'press_enter_after_typing';
   static const _prefDelay = 'keystroke_delay_ms';
 
   final GhostBleService ble;
@@ -34,8 +38,46 @@ class AppController extends ChangeNotifier {
   AppSettings _settings = const AppSettings();
   AppSettings get settings => _settings;
 
-  PairedGhostDevice? _pairedDevice;
-  PairedGhostDevice? get pairedDevice => _pairedDevice;
+  List<KeyboardLayoutProfile> _customLayouts = const [];
+  List<KeyboardLayoutProfile> get customLayouts => _customLayouts;
+
+  List<KeyboardLayoutProfile> get allLayouts => [
+        ...BuiltInLayouts.all,
+        ..._customLayouts,
+      ];
+
+  List<KeyboardLayoutProfile> get enabledLayouts {
+    final byId = {for (final l in allLayouts) l.id: l};
+    final out = <KeyboardLayoutProfile>[];
+    for (final id in _settings.enabledLayoutIds) {
+      final found = byId[id];
+      if (found != null) out.add(found);
+    }
+    return out.isNotEmpty ? out : [BuiltInLayouts.usQwerty];
+  }
+
+  KeyboardLayoutProfile layoutById(String id) {
+    return allLayouts.firstWhere(
+      (l) => l.id == id,
+      orElse: () => enabledLayouts.first,
+    );
+  }
+
+  KeyboardLayoutProfile get defaultLayout => layoutById(_settings.defaultLayoutId);
+
+  List<PairedGhostDevice> _pairedDevices = const [];
+  List<PairedGhostDevice> get pairedDevices => _pairedDevices;
+
+  Set<String> _selectedTargetIds = {};
+  Set<String> get selectedTargetIds => _selectedTargetIds;
+
+  bool get isAllTargetsSelected =>
+      _pairedDevices.isNotEmpty &&
+      _pairedDevices.every((d) => _selectedTargetIds.contains(d.id));
+
+  List<PairedGhostDevice> get selectedTargets => _pairedDevices
+      .where((d) => _selectedTargetIds.contains(d.id))
+      .toList();
 
   bool _busyTyping = false;
   bool get busyTyping => _busyTyping;
@@ -45,47 +87,161 @@ class AppController extends ChangeNotifier {
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
+
+    final customRaw = prefs.getString(_prefCustomLayouts);
+    if (customRaw != null && customRaw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(customRaw) as List<dynamic>;
+        _customLayouts = decoded
+            .map((e) => KeyboardLayoutProfile.fromJson(e as Map<String, dynamic>))
+            .toList();
+      } catch (_) {
+        _customLayouts = const [];
+      }
+    }
+
+    final savedEnabled = prefs.getStringList(_prefEnabledLayouts);
+    final validAllIds = allLayouts.map((l) => l.id).toSet();
+    final enabled = (savedEnabled != null && savedEnabled.isNotEmpty)
+        ? savedEnabled.where(validAllIds.contains).toList()
+        : List<String>.from(BuiltInLayouts.defaultEnabledIds);
+    if (enabled.isEmpty) {
+      enabled.add('us');
+    }
+
+    var defaultId = prefs.getString(_prefLayoutId) ?? enabled.first;
+    if (!enabled.contains(defaultId)) {
+      defaultId = enabled.first;
+    }
+
     _settings = AppSettings(
       bitwardenEnabled: prefs.getBool(_prefBwEnabled) ?? false,
       bitwardenServerUrl:
           prefs.getString(_prefBwUrl) ?? 'https://vault.bitwarden.com',
       allowSelfSignedCerts: prefs.getBool(_prefBwSelfSigned) ?? false,
-      defaultLayout: KeyboardLayout.fromStorageKey(prefs.getString(_prefLayout)),
-      keystrokeDelayMs: prefs.getInt(_prefDelay) ?? 12,
+      defaultLayoutId: defaultId,
+      enabledLayoutIds: enabled,
+      pressEnterAfterTyping: prefs.getBool(_prefPressEnter) ?? true,
+      keystrokeDelayMs: (prefs.getInt(_prefDelay) ?? 12).clamp(2, 50),
     );
-    _pairedDevice = await ble.getPairedDevice();
-    notifyListeners();
+    await refreshPairedDevices();
   }
 
   Future<void> updateSettings(AppSettings next) async {
     final disabledVault = _settings.bitwardenEnabled && !next.bitwardenEnabled;
-    _settings = next;
+    var enabled = next.enabledLayoutIds;
+    if (enabled.isEmpty) {
+      enabled = ['us'];
+    }
+    var defaultId = next.defaultLayoutId;
+    if (!enabled.contains(defaultId)) {
+      defaultId = enabled.first;
+    }
+
+    _settings = next.copyWith(
+      enabledLayoutIds: enabled,
+      defaultLayoutId: defaultId,
+      keystrokeDelayMs: next.keystrokeDelayMs.clamp(2, 50),
+    );
     if (disabledVault) {
       vault.lock();
     }
     notifyListeners();
 
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_prefBwEnabled, next.bitwardenEnabled);
-    await prefs.setString(_prefBwUrl, next.bitwardenServerUrl);
-    await prefs.setBool(_prefBwSelfSigned, next.allowSelfSignedCerts);
-    await prefs.setString(_prefLayout, next.defaultLayout.storageKey);
-    await prefs.setInt(_prefDelay, next.keystrokeDelayMs);
+    await prefs.setBool(_prefBwEnabled, _settings.bitwardenEnabled);
+    await prefs.setString(_prefBwUrl, _settings.bitwardenServerUrl);
+    await prefs.setBool(_prefBwSelfSigned, _settings.allowSelfSignedCerts);
+    await prefs.setString(_prefLayoutId, _settings.defaultLayoutId);
+    await prefs.setStringList(_prefEnabledLayouts, _settings.enabledLayoutIds);
+    await prefs.setBool(_prefPressEnter, _settings.pressEnterAfterTyping);
+    await prefs.setInt(_prefDelay, _settings.keystrokeDelayMs);
   }
 
-  Future<void> refreshPairedDevice() async {
-    _pairedDevice = await ble.getPairedDevice();
+  Future<void> toggleLayoutEnabled(String id) async {
+    final current = List<String>.from(_settings.enabledLayoutIds);
+    if (current.contains(id)) {
+      if (current.length <= 1) return; // Always keep at least 1 active
+      current.remove(id);
+    } else {
+      current.add(id);
+    }
+    await updateSettings(_settings.copyWith(enabledLayoutIds: current));
+  }
+
+  Future<void> addOrReplaceCustomLayout(KeyboardLayoutProfile profile) async {
+    final next = _customLayouts.where((l) => l.id != profile.id).toList()
+      ..add(profile);
+    _customLayouts = next;
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _prefCustomLayouts,
+      jsonEncode(_customLayouts.map((l) => l.toJson()).toList()),
+    );
+
+    final enabled = List<String>.from(_settings.enabledLayoutIds);
+    if (!enabled.contains(profile.id)) {
+      enabled.add(profile.id);
+    }
+    await updateSettings(_settings.copyWith(enabledLayoutIds: enabled));
+  }
+
+  Future<void> removeCustomLayout(String id) async {
+    _customLayouts = _customLayouts.where((l) => l.id != id).toList();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _prefCustomLayouts,
+      jsonEncode(_customLayouts.map((l) => l.toJson()).toList()),
+    );
+    final enabled = _settings.enabledLayoutIds.where((x) => x != id).toList();
+    await updateSettings(_settings.copyWith(enabledLayoutIds: enabled));
+  }
+
+  Future<void> refreshPairedDevices() async {
+    _pairedDevices = await ble.getPairedDevices();
+    final validIds = _pairedDevices.map((d) => d.id).toSet();
+    _selectedTargetIds = _selectedTargetIds.intersection(validIds);
+    if (_selectedTargetIds.isEmpty && _pairedDevices.isNotEmpty) {
+      _selectedTargetIds = {_pairedDevices.first.id};
+    }
     notifyListeners();
   }
 
-  Future<void> connectPaired() async {
-    final dev = _pairedDevice;
-    if (dev == null) {
-      throw StateError('No paired GHOST device saved.');
+  void toggleTarget(String id) {
+    if (_selectedTargetIds.contains(id)) {
+      if (_selectedTargetIds.length > 1) {
+        _selectedTargetIds = {..._selectedTargetIds}..remove(id);
+      }
+    } else {
+      _selectedTargetIds = {..._selectedTargetIds, id};
     }
-    final ack = await ble.connectAndAuthenticate(dev.id);
+    notifyListeners();
+  }
+
+  void selectAllTargets() {
+    if (isAllTargetsSelected && _pairedDevices.isNotEmpty) {
+      _selectedTargetIds = {_pairedDevices.first.id};
+    } else {
+      _selectedTargetIds = _pairedDevices.map((d) => d.id).toSet();
+    }
+    notifyListeners();
+  }
+
+  void selectOnlyTarget(String id) {
+    _selectedTargetIds = {id};
+    notifyListeners();
+  }
+
+  Future<void> connectDevice(String id) async {
+    final ack = await ble.connectAndAuthenticate(id);
     _lastStatusMessage =
         'Connected (FW v${ack.fwMajor}.${ack.fwMinor}, USB ${ack.usbReady ? "Ready" : "Not connected"})';
+    notifyListeners();
+  }
+
+  Future<void> disconnectDevice(String id) async {
+    await ble.disconnectDevice(id);
     notifyListeners();
   }
 
@@ -99,38 +255,60 @@ class AppController extends ChangeNotifier {
       deviceName: deviceName,
       onSasReady: onSasReady,
     );
-    _pairedDevice = await ble.getPairedDevice();
+    await refreshPairedDevices();
+    _selectedTargetIds = {..._selectedTargetIds, deviceId};
     _lastStatusMessage = 'Paired & connected to $deviceName';
     notifyListeners();
   }
 
-  Future<void> forgetPaired() async {
-    final dev = _pairedDevice;
-    if (dev != null) {
-      await ble.forgetPairedDevice(dev.id);
-      _pairedDevice = null;
-      _lastStatusMessage = 'Device forgotten';
-      notifyListeners();
-    }
+  Future<void> renameDevice(String id, String? alias) async {
+    await ble.renamePairedDevice(id, alias);
+    await refreshPairedDevices();
   }
 
-  Future<GhostAck> sendKeystrokes(List<HidKeystroke> keystrokes) async {
+  Future<void> forgetDevice(String id) async {
+    await ble.forgetPairedDevice(id);
+    await refreshPairedDevices();
+    _lastStatusMessage = 'Device removed';
+    notifyListeners();
+  }
+
+  Future<List<DongleSendResult>> sendKeystrokesToSelected(
+    List<HidKeystroke> keystrokes,
+  ) async {
+    final targets = selectedTargets;
+    if (targets.isEmpty) {
+      throw StateError('No GHOST Dongle selected');
+    }
+
     _busyTyping = true;
     notifyListeners();
     try {
-      final ack = await ble.sendKeystrokes(
-        keystrokes,
+      final results = await ble.sendKeystrokesToTargets(
+        targets: targets,
+        keystrokes: keystrokes,
         delayMs: _settings.keystrokeDelayMs,
       );
-      _lastStatusMessage = switch (ack.status) {
-        GhostAckStatus.ok => 'Keystrokes sent to PC',
-        GhostAckStatus.busy => 'ESP32 is busy typing another sequence',
-        GhostAckStatus.usbNotReady =>
-          'USB HID not ready (plug native USB-C port into PC)',
-        GhostAckStatus.aborted => 'Typing aborted',
-        GhostAckStatus.invalidCommand => 'Invalid command',
-      };
-      return ack;
+
+      final okCount = results.where((r) => r.ok).length;
+      if (results.length == 1) {
+        final r = results.first;
+        if (r.error != null) {
+          _lastStatusMessage = '${r.deviceName}: ${r.error}';
+        } else {
+          _lastStatusMessage = switch (r.ack!.status) {
+            GhostAckStatus.ok => 'Sent to ${r.deviceName}',
+            GhostAckStatus.busy => '${r.deviceName}: busy',
+            GhostAckStatus.usbNotReady =>
+              '${r.deviceName}: USB HID not connected to PC',
+            GhostAckStatus.aborted => '${r.deviceName}: aborted',
+            GhostAckStatus.invalidCommand => '${r.deviceName}: invalid command',
+          };
+        }
+      } else {
+        _lastStatusMessage = 'Sent to $okCount / ${results.length} dongles';
+      }
+      return results;
     } finally {
       _busyTyping = false;
       notifyListeners();
@@ -138,9 +316,9 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> abortTyping() async {
-    await ble.abortTyping();
+    await ble.abortTargets(_selectedTargetIds);
     _busyTyping = false;
-    _lastStatusMessage = 'Abort signal sent';
+    _lastStatusMessage = 'Abort sent';
     notifyListeners();
   }
 

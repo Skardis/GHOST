@@ -1,7 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../hid/keymap.dart';
+import '../main.dart';
+import '../models/ghost_device.dart';
 import '../state/app_controller.dart';
+import 'devices_screen.dart';
+import 'widgets/ghost_logo.dart';
+import 'widgets/layout_selector.dart';
 
 class SendScreen extends StatefulWidget {
   const SendScreen({super.key, required this.controller});
@@ -14,9 +19,8 @@ class SendScreen extends StatefulWidget {
 
 class _SendScreenState extends State<SendScreen> {
   final TextEditingController _textCtrl = TextEditingController();
-  KeyboardLayout? _overrideLayout;
+  String? _overrideLayoutId;
   bool _obscure = true;
-  bool _pressEnter = true;
 
   @override
   void dispose() {
@@ -25,17 +29,33 @@ class _SendScreenState extends State<SendScreen> {
     super.dispose();
   }
 
-  KeyboardLayout get _effectiveLayout =>
-      _overrideLayout ?? widget.controller.settings.defaultLayout;
+  KeyboardLayoutProfile get _effectiveLayout {
+    final ctrl = widget.controller;
+    final enabled = ctrl.enabledLayouts;
+    if (_overrideLayoutId != null) {
+      final match = enabled.where((l) => l.id == _overrideLayoutId);
+      if (match.isNotEmpty) return match.first;
+    }
+    return ctrl.defaultLayout;
+  }
+
+  void _openDevices() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => DevicesScreen(controller: widget.controller),
+      ),
+    );
+  }
 
   Future<void> _send() async {
     final text = _textCtrl.text;
     if (text.isEmpty) return;
 
+    final layout = _effectiveLayout;
     final encoded = HidKeymap.encodeText(
       text,
-      _effectiveLayout,
-      pressEnter: _pressEnter,
+      layout,
+      pressEnter: widget.controller.settings.pressEnterAfterTyping,
     );
     if (encoded.hasUnmappable) {
       final proceed = await showDialog<bool>(
@@ -43,7 +63,7 @@ class _SendScreenState extends State<SendScreen> {
         builder: (ctx) => AlertDialog(
           title: const Text('Unsupported characters'),
           content: Text(
-            'These characters cannot be typed on ${_effectiveLayout.label} '
+            'These characters cannot be typed on ${layout.name} '
             'and will be skipped: ${encoded.unmappableChars.join(' ')}',
           ),
           actions: [
@@ -64,16 +84,23 @@ class _SendScreenState extends State<SendScreen> {
     if (encoded.keystrokes.isEmpty) return;
 
     try {
-      final ack = await widget.controller.sendKeystrokes(encoded.keystrokes);
+      final results =
+          await widget.controller.sendKeystrokesToSelected(encoded.keystrokes);
       if (!mounted) return;
       _textCtrl.clear();
+      setState(() {});
+      final okCount = results.where((r) => r.ok).length;
+      final summary = results.length == 1
+          ? (results.first.error ??
+              '${results.first.deviceName}: ${results.first.ack!.status.name}')
+          : 'Sent to $okCount / ${results.length} dongles';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Status: ${ack.status.name}')),
+        SnackBar(content: Text(summary)),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Send error: $e')),
+        SnackBar(content: Text('Type error: $e')),
       );
     }
   }
@@ -81,46 +108,28 @@ class _SendScreenState extends State<SendScreen> {
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
-    final ble = ctrl.ble;
+    final enabledLayouts = ctrl.enabledLayouts;
     final layout = _effectiveLayout;
     final preview = HidKeymap.encodeText(_textCtrl.text, layout);
+    final targets = ctrl.selectedTargets;
+
+    final canSend =
+        targets.isNotEmpty && !ctrl.busyTyping && _textCtrl.text.isNotEmpty;
+
+    final buttonLabel = ctrl.busyTyping
+        ? 'Typing...'
+        : (targets.length <= 1
+            ? 'Type'
+            : 'Type · ${targets.length} dongles');
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
       children: [
-        if (!ble.isAuthenticated)
-          Card(
-            color: Theme.of(context).colorScheme.surfaceContainerHighest,
-            child: ListTile(
-              leading: const Icon(Icons.bluetooth_disabled),
-              title: Text(
-                ctrl.pairedDevice == null
-                    ? 'No GHOST dongle paired'
-                    : 'Not connected to ${ctrl.pairedDevice!.name}',
-              ),
-              subtitle: Text(
-                ctrl.pairedDevice == null
-                    ? 'Go to the Devices tab to pair your ESP32-S3.'
-                    : 'Tap Connect to establish an encrypted tunnel.',
-              ),
-              trailing: ctrl.pairedDevice == null
-                  ? null
-                  : FilledButton(
-                      onPressed: () async {
-                        try {
-                          await ctrl.connectPaired();
-                        } catch (e) {
-                          if (!context.mounted) return;
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Connect failed: $e')),
-                          );
-                        }
-                      },
-                      child: const Text('Connect'),
-                    ),
-            ),
-          ),
-        const SizedBox(height: 12),
+        _TargetDongleCard(
+          controller: ctrl,
+          onOpenDevices: _openDevices,
+        ),
+        const SizedBox(height: 20),
         AutofillGroup(
           child: TextField(
             controller: _textCtrl,
@@ -128,26 +137,28 @@ class _SendScreenState extends State<SendScreen> {
             autofillHints: const [AutofillHints.password],
             enableSuggestions: false,
             autocorrect: false,
-            maxLines: _obscure ? 1 : 3,
+            maxLines: 1,
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
-              labelText: 'Password or text to type',
-              hintText: 'Paste, type, or use OS Bitwarden Autofill',
-              border: const OutlineInputBorder(),
+              labelText: 'Password or text',
+              hintText: 'Paste, type, or use OS Autofill',
               suffixIcon: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   IconButton(
                     tooltip: _obscure ? 'Show' : 'Hide',
                     icon: Icon(
-                      _obscure ? Icons.visibility : Icons.visibility_off,
+                      _obscure
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                      size: 20,
                     ),
                     onPressed: () => setState(() => _obscure = !_obscure),
                   ),
                   if (_textCtrl.text.isNotEmpty)
                     IconButton(
                       tooltip: 'Clear',
-                      icon: const Icon(Icons.clear),
+                      icon: const Icon(Icons.close_rounded, size: 20),
                       onPressed: () => setState(() => _textCtrl.clear()),
                     ),
                 ],
@@ -155,68 +166,372 @@ class _SendScreenState extends State<SendScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 16),
-        Text(
-          'Target PC Keyboard Layout',
-          style: Theme.of(context).textTheme.labelLarge,
+        const SizedBox(height: 18),
+        const Text(
+          'Keyboard Layout',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: GhostColors.textSecondary,
+          ),
         ),
         const SizedBox(height: 8),
-        SegmentedButton<KeyboardLayout>(
-          segments: KeyboardLayout.values
-              .map(
-                (l) => ButtonSegment<KeyboardLayout>(
-                  value: l,
-                  label: Text(l.label),
-                ),
-              )
-              .toList(),
-          selected: {layout},
-          onSelectionChanged: (sel) =>
-              setState(() => _overrideLayout = sel.first),
-        ),
-        const SizedBox(height: 8),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Press Enter after typing'),
-          value: _pressEnter,
-          onChanged: (v) => setState(() => _pressEnter = v),
+        LayoutSelector(
+          layouts: enabledLayouts,
+          selectedId: layout.id,
+          onChanged: (id) => setState(() => _overrideLayoutId = id),
         ),
         if (preview.hasUnmappable)
           Padding(
-            padding: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.only(top: 10),
             child: Text(
-              'Warning: unmappable on ${layout.label}: ${preview.unmappableChars.join(' ')}',
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
+              'Unsupported on ${layout.name}: ${preview.unmappableChars.join(' ')}',
+              style: const TextStyle(color: GhostColors.danger, fontSize: 13),
             ),
           ),
-        const SizedBox(height: 12),
-        FilledButton.icon(
-          onPressed:
-              ble.isAuthenticated && !ctrl.busyTyping && _textCtrl.text.isNotEmpty
-                  ? _send
-                  : null,
-          icon: const Icon(Icons.send),
-          label: Text(ctrl.busyTyping ? 'Typing...' : 'Type on PC'),
-          style: FilledButton.styleFrom(
-            minimumSize: const Size.fromHeight(52),
-          ),
+        const SizedBox(height: 20),
+        _SendActionButton(
+          enabled: canSend,
+          busy: ctrl.busyTyping,
+          label: buttonLabel,
+          onTap: canSend ? _send : null,
         ),
         if (ctrl.busyTyping) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           OutlinedButton.icon(
             onPressed: ctrl.abortTyping,
-            icon: const Icon(Icons.stop_circle_outlined),
-            label: const Text('Abort Typing'),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size.fromHeight(46),
+              foregroundColor: GhostColors.danger,
+              side: const BorderSide(color: GhostColors.danger),
+            ),
+            icon: const Icon(Icons.stop_rounded, size: 18),
+            label: const Text('Abort'),
           ),
         ],
         if (ctrl.lastStatusMessage != null) ...[
           const SizedBox(height: 16),
           Text(
             ctrl.lastStatusMessage!,
-            style: Theme.of(context).textTheme.bodySmall,
+            style: const TextStyle(
+              fontSize: 12,
+              color: GhostColors.textSecondary,
+            ),
           ),
         ],
       ],
+    );
+  }
+}
+
+class _SendActionButton extends StatelessWidget {
+  const _SendActionButton({
+    required this.enabled,
+    required this.busy,
+    required this.label,
+    required this.onTap,
+  });
+
+  final bool enabled;
+  final bool busy;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final bgColor = enabled ? GhostColors.textPrimary : GhostColors.surfaceHigh;
+    final fgColor = enabled ? GhostColors.bg : GhostColors.textSecondary;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOut,
+          height: 56,
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: enabled ? GhostColors.textPrimary : GhostColors.border,
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (busy)
+                SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: fgColor,
+                  ),
+                )
+              else
+                GhostLogoMark(size: 18, color: fgColor),
+              const SizedBox(width: 10),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.4,
+                  color: fgColor,
+                ),
+              ),
+              if (!busy) ...[
+                const SizedBox(width: 6),
+                Icon(Icons.arrow_forward_rounded, size: 18, color: fgColor),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TargetDongleCard extends StatelessWidget {
+  const _TargetDongleCard({
+    required this.controller,
+    required this.onOpenDevices,
+  });
+
+  final AppController controller;
+  final VoidCallback onOpenDevices;
+
+  Color _dotColor(DongleRuntimeState state) {
+    if (state.authenticated && state.usbReady) return GhostColors.ready;
+    if (state.authenticated) return GhostColors.warning;
+    return GhostColors.textSecondary;
+  }
+
+  String _statusText(DongleRuntimeState state) {
+    if (state.connecting) return 'Connecting...';
+    if (state.authenticated && state.usbReady) return 'USB Ready';
+    if (state.authenticated) return 'BLE Connected · USB not ready';
+    return 'Tap Connect or Type to auto-connect';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final devices = controller.pairedDevices;
+
+    if (devices.isEmpty) {
+      return Card(
+        child: ListTile(
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+          leading: const Icon(Icons.usb_rounded, color: GhostColors.textSecondary),
+          title: const Text(
+            'No GHOST Dongle paired',
+            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+          ),
+          subtitle: const Text(
+            'Pair your GHOST Dongle to start typing',
+            style: TextStyle(fontSize: 12, color: GhostColors.textSecondary),
+          ),
+          trailing: FilledButton(
+            onPressed: onOpenDevices,
+            child: const Text('Pair'),
+          ),
+        ),
+      );
+    }
+
+    if (devices.length == 1) {
+      final dev = devices.first;
+      final state = controller.ble.stateFor(dev.id);
+      final dot = _dotColor(state);
+
+      return Card(
+        child: ListTile(
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+          onTap: onOpenDevices,
+          leading: Container(
+            width: 10,
+            height: 10,
+            decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
+          ),
+          title: Text(
+            dev.displayName,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          ),
+          subtitle: Text(
+            _statusText(state),
+            style: const TextStyle(fontSize: 12, color: GhostColors.textSecondary),
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (state.connecting)
+                const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else if (state.authenticated)
+                OutlinedButton(
+                  onPressed: () => controller.disconnectDevice(dev.id),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  child: const Text('Disconnect', style: TextStyle(fontSize: 12)),
+                )
+              else
+                FilledButton(
+                  onPressed: () async {
+                    try {
+                      await controller.connectDevice(dev.id);
+                    } catch (e) {
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Connect failed: $e')),
+                      );
+                    }
+                  },
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                  child: const Text('Connect', style: TextStyle(fontSize: 12)),
+                ),
+              const SizedBox(width: 4),
+              const Icon(
+                Icons.chevron_right_rounded,
+                color: GhostColors.textSecondary,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final selectedIds = controller.selectedTargetIds;
+    final allSelected = controller.isAllTargetsSelected;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text(
+                  'Targets (${selectedIds.length}/${devices.length})',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Spacer(),
+                GestureDetector(
+                  onTap: controller.selectAllTargets,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: allSelected
+                          ? GhostColors.textPrimary
+                          : GhostColors.surfaceHigh,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: GhostColors.border),
+                    ),
+                    child: Text(
+                      allSelected ? 'All selected' : 'Select all',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: allSelected
+                            ? GhostColors.bg
+                            : GhostColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                InkWell(
+                  onTap: onOpenDevices,
+                  borderRadius: BorderRadius.circular(8),
+                  child: const Padding(
+                    padding: EdgeInsets.all(4),
+                    child: Icon(
+                      Icons.settings_bluetooth_rounded,
+                      size: 18,
+                      color: GhostColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: devices.map((dev) {
+                final isSelected = selectedIds.contains(dev.id);
+                final state = controller.ble.stateFor(dev.id);
+                final dot = _dotColor(state);
+
+                return GestureDetector(
+                  onTap: () => controller.toggleTarget(dev.id),
+                  onLongPress: () => controller.selectOnlyTarget(dev.id),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 140),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isSelected
+                          ? GhostColors.textPrimary
+                          : GhostColors.surfaceHigh,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: isSelected
+                            ? GhostColors.textPrimary
+                            : GhostColors.border,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: dot,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          dev.displayName,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: isSelected
+                                ? GhostColors.bg
+                                : GhostColors.textPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

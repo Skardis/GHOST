@@ -25,9 +25,9 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>GHOST uses Bluetooth Low Energy to send encrypted keystrokes to your ESP32-S3 USB dongle.</string>
+	<string>GHOST uses Bluetooth Low Energy to send encrypted keystrokes to your GHOST Dongle.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
-	<string>GHOST uses Bluetooth Low Energy to pair and communicate with your ESP32-S3 USB dongle.</string>
+	<string>GHOST uses Bluetooth Low Energy to pair and communicate with your GHOST Dongle.</string>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIMainStoryboardFile</key>

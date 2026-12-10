@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../bitwarden/bw_client.dart';
 import '../hid/keymap.dart';
+import '../main.dart';
 import '../models/vault_item.dart';
 import '../state/app_controller.dart';
 
@@ -58,7 +59,7 @@ class _VaultScreenState extends State<VaultScreen> {
 
   Future<String?> _askTwoFactorCode() async {
     final ctrl = TextEditingController();
-    return showDialog<String>(
+    final res = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Two-Factor Code'),
@@ -82,15 +83,17 @@ class _VaultScreenState extends State<VaultScreen> {
         ],
       ),
     );
+    ctrl.dispose();
+    return res;
   }
 
   Future<void> _typeKeystrokes(
     List<HidKeystroke> keystrokes,
     List<String> unmappable,
   ) async {
-    if (!widget.controller.ble.isAuthenticated) {
+    if (widget.controller.selectedTargets.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Connect to your GHOST ESP32-S3 first.')),
+        const SnackBar(content: Text('No GHOST dongle paired or selected.')),
       );
       return;
     }
@@ -102,11 +105,15 @@ class _VaultScreenState extends State<VaultScreen> {
       );
     }
     try {
-      final ack = await widget.controller.sendKeystrokes(keystrokes);
+      final results =
+          await widget.controller.sendKeystrokesToSelected(keystrokes);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Typed (${ack.status.name})')),
-      );
+      final okCount = results.where((r) => r.ok).length;
+      final msg = results.length == 1
+          ? (results.first.error ??
+              '${results.first.deviceName}: ${results.first.ack!.status.name}')
+          : 'Typed on $okCount / ${results.length} devices';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -118,7 +125,8 @@ class _VaultScreenState extends State<VaultScreen> {
   @override
   Widget build(BuildContext context) {
     final vault = widget.controller.vault;
-    final layout = widget.controller.settings.defaultLayout;
+    final layout = widget.controller.defaultLayout;
+    final pressEnter = widget.controller.settings.pressEnterAfterTyping;
 
     if (!vault.isUnlocked) {
       return ListView(
@@ -130,36 +138,37 @@ class _VaultScreenState extends State<VaultScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
+                  const Text(
                     'Unlock Bitwarden / Vaultwarden',
-                    style: Theme.of(context).textTheme.titleMedium,
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Server: ${widget.controller.settings.bitwardenServerUrl}',
-                    style: Theme.of(context).textTheme.bodySmall,
+                    widget.controller.settings.bitwardenServerUrl,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: GhostColors.textSecondary,
+                    ),
                   ),
                   const SizedBox(height: 16),
                   TextField(
                     controller: _emailCtrl,
                     keyboardType: TextInputType.emailAddress,
-                    decoration: const InputDecoration(
-                      labelText: 'Email',
-                      border: OutlineInputBorder(),
-                    ),
+                    decoration: const InputDecoration(labelText: 'Email'),
                   ),
                   const SizedBox(height: 12),
                   TextField(
                     controller: _passCtrl,
                     obscureText: _obscureMaster,
+                    maxLines: 1,
                     decoration: InputDecoration(
                       labelText: 'Master Password',
-                      border: const OutlineInputBorder(),
                       suffixIcon: IconButton(
                         icon: Icon(
                           _obscureMaster
-                              ? Icons.visibility
-                              : Icons.visibility_off,
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                          size: 20,
                         ),
                         onPressed: () =>
                             setState(() => _obscureMaster = !_obscureMaster),
@@ -170,8 +179,10 @@ class _VaultScreenState extends State<VaultScreen> {
                     const SizedBox(height: 12),
                     Text(
                       _error!,
-                      style:
-                          TextStyle(color: Theme.of(context).colorScheme.error),
+                      style: const TextStyle(
+                        color: GhostColors.danger,
+                        fontSize: 13,
+                      ),
                     ),
                   ],
                   const SizedBox(height: 16),
@@ -183,7 +194,7 @@ class _VaultScreenState extends State<VaultScreen> {
                             height: 18,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Icon(Icons.lock_open),
+                        : const Icon(Icons.lock_open_rounded, size: 18),
                     label: Text(_loading ? 'Unlocking...' : 'Unlock & Sync'),
                   ),
                 ],
@@ -213,17 +224,16 @@ class _VaultScreenState extends State<VaultScreen> {
                   controller: _searchCtrl,
                   onChanged: (_) => setState(() {}),
                   decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search),
+                    prefixIcon: Icon(Icons.search_rounded),
                     hintText: 'Search logins...',
                     isDense: true,
-                    border: OutlineInputBorder(),
                   ),
                 ),
               ),
               const SizedBox(width: 8),
               IconButton(
                 tooltip: 'Sync',
-                icon: const Icon(Icons.refresh),
+                icon: const Icon(Icons.refresh_rounded),
                 onPressed: _loading
                     ? null
                     : () async {
@@ -237,7 +247,7 @@ class _VaultScreenState extends State<VaultScreen> {
               ),
               IconButton(
                 tooltip: 'Lock Vault',
-                icon: const Icon(Icons.lock),
+                icon: const Icon(Icons.lock_outline_rounded),
                 onPressed: widget.controller.lockVault,
               ),
             ],
@@ -247,40 +257,43 @@ class _VaultScreenState extends State<VaultScreen> {
           child: filtered.isEmpty
               ? const Center(child: Text('No matching login items'))
               : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                   itemCount: filtered.length,
                   itemBuilder: (ctx, i) {
                     final item = filtered[i];
-                    return _VaultItemTile(
-                      item: item,
-                      layout: layout,
-                      onTypePassword: () {
-                        final pass = item.password;
-                        if (pass == null || pass.isEmpty) return;
-                        final enc = HidKeymap.encodeText(
-                          pass,
-                          layout,
-                          pressEnter: true,
-                        );
-                        _typeKeystrokes(enc.keystrokes, enc.unmappableChars);
-                      },
-                      onTypeUserAndPass: () {
-                        final user = item.username ?? '';
-                        final pass = item.password ?? '';
-                        if (pass.isEmpty) return;
-                        final enc = HidKeymap.encodeLoginSequence(
-                          username: user,
-                          password: pass,
-                          layout: layout,
-                          pressEnter: true,
-                        );
-                        _typeKeystrokes(enc.keystrokes, enc.unmappableChars);
-                      },
-                      onTypeUsername: () {
-                        final user = item.username;
-                        if (user == null || user.isEmpty) return;
-                        final enc = HidKeymap.encodeText(user, layout);
-                        _typeKeystrokes(enc.keystrokes, enc.unmappableChars);
-                      },
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: _VaultItemTile(
+                        item: item,
+                        onTypePassword: () {
+                          final pass = item.password;
+                          if (pass == null || pass.isEmpty) return;
+                          final enc = HidKeymap.encodeText(
+                            pass,
+                            layout,
+                            pressEnter: pressEnter,
+                          );
+                          _typeKeystrokes(enc.keystrokes, enc.unmappableChars);
+                        },
+                        onTypeUserAndPass: () {
+                          final user = item.username ?? '';
+                          final pass = item.password ?? '';
+                          if (pass.isEmpty) return;
+                          final enc = HidKeymap.encodeLoginSequence(
+                            username: user,
+                            password: pass,
+                            layout: layout,
+                            pressEnter: pressEnter,
+                          );
+                          _typeKeystrokes(enc.keystrokes, enc.unmappableChars);
+                        },
+                        onTypeUsername: () {
+                          final user = item.username;
+                          if (user == null || user.isEmpty) return;
+                          final enc = HidKeymap.encodeText(user, layout);
+                          _typeKeystrokes(enc.keystrokes, enc.unmappableChars);
+                        },
+                      ),
                     );
                   },
                 ),
@@ -293,14 +306,12 @@ class _VaultScreenState extends State<VaultScreen> {
 class _VaultItemTile extends StatelessWidget {
   const _VaultItemTile({
     required this.item,
-    required this.layout,
     required this.onTypePassword,
     required this.onTypeUserAndPass,
     required this.onTypeUsername,
   });
 
   final VaultLoginItem item;
-  final KeyboardLayout layout;
   final VoidCallback onTypePassword;
   final VoidCallback onTypeUserAndPass;
   final VoidCallback onTypeUsername;
@@ -308,10 +319,18 @@ class _VaultItemTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       child: ListTile(
-        title: Text(item.name),
-        subtitle: Text(item.username ?? '(no username)'),
+        title: Text(
+          item.name,
+          style: const TextStyle(fontWeight: FontWeight.w600),
+        ),
+        subtitle: Text(
+          item.username ?? '(no username)',
+          style: const TextStyle(
+            fontSize: 12,
+            color: GhostColors.textSecondary,
+          ),
+        ),
         trailing: Wrap(
           spacing: 4,
           children: [

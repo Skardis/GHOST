@@ -41,7 +41,7 @@ class GhostAck {
 
 class GhostNotPairedException implements Exception {
   @override
-  String toString() => 'ESP32-S3 is not paired. Enter pairing mode first.';
+  String toString() => 'GHOST Dongle is not paired. Enter pairing mode first.';
 }
 
 class GhostAuthException implements Exception {
@@ -120,7 +120,7 @@ class GhostSessionClient {
     if (reply.length == 2 &&
         reply[0] == GhostProtoConst.msgPairComplete &&
         reply[1] != GhostProtoConst.pairStatusOk) {
-      throw GhostAuthException('ESP32-S3 rejected pairing (not in pairing mode).');
+      throw GhostAuthException('GHOST Dongle rejected pairing (not in pairing mode).');
     }
     if (reply.length != 33 || reply[0] != GhostProtoConst.msgPairReply) {
       throw FormatException('Unexpected PairReply (${reply.length} bytes)');
@@ -145,7 +145,7 @@ class GhostSessionClient {
     }
     if (complete[1] != GhostProtoConst.pairStatusOk) {
       derived.pairingKey.fillRange(0, derived.pairingKey.length, 0);
-      throw GhostAuthException('Pairing timed out or was cancelled on ESP32-S3.');
+      throw GhostAuthException('Pairing timed out or was cancelled on GHOST Dongle.');
     }
 
     return derived.pairingKey;
@@ -171,7 +171,7 @@ class GhostSessionClient {
       if (serverHello[1] == GhostProtoConst.authStatusNotPaired) {
         throw GhostNotPairedException();
       }
-      throw GhostAuthException('Authentication rejected by ESP32-S3.');
+      throw GhostAuthException('Authentication rejected by GHOST Dongle.');
     }
     if (serverHello.length != 81 ||
         serverHello[0] != GhostProtoConst.msgServerHello) {
