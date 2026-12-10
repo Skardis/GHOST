@@ -9,6 +9,7 @@ import '../ble/ghost_ble_service.dart';
 import '../hid/keymap.dart';
 import '../models/app_settings.dart';
 import '../models/ghost_device.dart';
+import '../models/led_config.dart';
 import '../models/vault_item.dart';
 import '../protocol/ghost_session.dart';
 
@@ -84,6 +85,9 @@ class AppController extends ChangeNotifier {
 
   String? _lastStatusMessage;
   String? get lastStatusMessage => _lastStatusMessage;
+
+  DongleLedConfig _lastLedConfig = DongleLedConfig.defaults();
+  DongleLedConfig get lastLedConfig => _lastLedConfig;
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
@@ -320,6 +324,33 @@ class AppController extends ChangeNotifier {
     _busyTyping = false;
     _lastStatusMessage = 'Abort sent';
     notifyListeners();
+  }
+
+  Future<DongleLedConfig> fetchLedConfig() async {
+    final targets = selectedTargets.isNotEmpty ? selectedTargets : _pairedDevices;
+    if (targets.isEmpty) {
+      throw StateError('No GHOST Dongle paired');
+    }
+    final cfg = await ble.getLedConfig(targets.first.id);
+    _lastLedConfig = cfg;
+    notifyListeners();
+    return cfg;
+  }
+
+  Future<List<DongleSendResult>> saveLedConfig(DongleLedConfig config) async {
+    final targets = selectedTargets.isNotEmpty ? selectedTargets : _pairedDevices;
+    if (targets.isEmpty) {
+      throw StateError('No GHOST Dongle paired');
+    }
+    final results = await ble.setLedConfigToTargets(
+      targets: targets,
+      config: config,
+    );
+    if (results.any((r) => r.ok)) {
+      _lastLedConfig = config;
+    }
+    notifyListeners();
+    return results;
   }
 
   Future<void> loginAndSyncVault({

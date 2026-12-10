@@ -6,8 +6,9 @@ use esp_hal::{peripherals::BT, rng::Rng};
 use esp_radio::ble::controller::BleConnector;
 use ghost_proto::{
     command::{
-        decode_command, encode_ack, encode_error, AckResponse, AckStatus, Command, CMD_ABORT,
-        CMD_PING, CMD_TYPE_KEYSTROKES, MAX_KEYSTROKES,
+        decode_command, encode_ack, encode_error, encode_led_config_response, AckResponse,
+        AckStatus, Command, LedConfig, CMD_ABORT, CMD_PING, CMD_SET_LED_CONFIG,
+        CMD_TYPE_KEYSTROKES, LED_CONFIG_LEN, MAX_KEYSTROKES,
     },
     crypto::{MSG_CLIENT_AUTH, MSG_CLIENT_DATA, MSG_CLIENT_HELLO, MSG_PAIR_HELLO},
     framing::{encode_chunks, ChunkReassembler, MAX_MSG_LEN},
@@ -19,7 +20,7 @@ use trouble_host::prelude::*;
 use zeroize::Zeroize;
 
 use crate::{
-    led::{set_led_state, LedState},
+    led::{get_led_config, set_led_config, set_led_state, LedState},
     storage::KeyStore,
     usb_hid::{
         KeystrokeJob, ABORT_TYPING, BLE_CONNECTED, KEYSTROKE_QUEUE, TYPING_ACTIVE, USB_READY,
@@ -125,6 +126,7 @@ pub async fn run_ble_loop<'d>(bt: BT<'d>, mut keystore: KeyStore<'d>, mac: [u8; 
 
     let rng = Rng::new();
 
+    set_led_config(keystore.load_led_config());
     let mut stored_psk: Option<[u8; 32]> = keystore.load_pairing_key();
     let mut pairing_until: Option<Instant> = if stored_psk.is_none() {
         set_led_state(LedState::Unpaired);
@@ -246,8 +248,10 @@ fn handle_idle_boot_event(
             set_led_state(LedState::PairingWaitConfirm);
         }
         BootEvent::FactoryReset10s => {
-            log::warn!("Factory reset: erasing pairing key");
+            log::warn!("Factory reset: erasing pairing key and LED config");
             let _ = keystore.erase_pairing_key();
+            let _ = keystore.erase_led_config();
+            set_led_config(LedConfig::default());
             if let Some(ref mut k) = stored_psk {
                 k.zeroize();
             }
@@ -327,6 +331,7 @@ async fn handle_connection<P: PacketPool>(
                             &msg_copy[..msg_len],
                             pairing_active,
                             rng,
+                            keystore,
                             stored_psk.as_ref(),
                             &mut session,
                             &mut pair_confirm_deadline,
@@ -366,6 +371,8 @@ async fn handle_connection<P: PacketPool>(
                 }
                 BootEvent::FactoryReset10s => {
                     let _ = keystore.erase_pairing_key();
+                    let _ = keystore.erase_led_config();
+                    set_led_config(LedConfig::default());
                     if let Some(ref mut k) = stored_psk {
                         k.zeroize();
                     }
@@ -401,6 +408,7 @@ async fn process_protocol_message<P: PacketPool>(
     msg: &[u8],
     pairing_active: bool,
     rng: &Rng,
+    keystore: &mut KeyStore<'_>,
     stored_psk: Option<&[u8; 32]>,
     session: &mut ServerSession,
     pair_confirm_deadline: &mut Option<Instant>,
@@ -487,28 +495,29 @@ async fn process_protocol_message<P: PacketPool>(
             };
 
             let usb_ready = USB_READY.load(Ordering::Acquire);
-            let rsp_bytes: [u8; 6];
+            let ack_buf: [u8; 6];
+            let led_rsp_buf: [u8; 1 + LED_CONFIG_LEN];
             let rsp_slice: &[u8] = match decode_command(&plain[..plain_len]) {
                 Ok(Command::Ping) => {
-                    rsp_bytes = encode_ack(AckResponse {
+                    ack_buf = encode_ack(AckResponse {
                         cmd_type: CMD_PING,
                         status: AckStatus::Ok,
                         usb_ready,
                         fw_major: FW_VERSION_MAJOR,
                         fw_minor: FW_VERSION_MINOR,
                     });
-                    &rsp_bytes
+                    &ack_buf
                 }
                 Ok(Command::Abort) => {
                     ABORT_TYPING.store(true, Ordering::Release);
-                    rsp_bytes = encode_ack(AckResponse {
+                    ack_buf = encode_ack(AckResponse {
                         cmd_type: CMD_ABORT,
                         status: AckStatus::Aborted,
                         usb_ready,
                         fw_major: FW_VERSION_MAJOR,
                         fw_minor: FW_VERSION_MINOR,
                     });
-                    &rsp_bytes
+                    &ack_buf
                 }
                 Ok(Command::TypeKeystrokes {
                     delay_ms,
@@ -531,14 +540,34 @@ async fn process_protocol_message<P: PacketPool>(
                             AckStatus::Busy
                         }
                     };
-                    rsp_bytes = encode_ack(AckResponse {
+                    ack_buf = encode_ack(AckResponse {
                         cmd_type: CMD_TYPE_KEYSTROKES,
                         status,
                         usb_ready,
                         fw_major: FW_VERSION_MAJOR,
                         fw_minor: FW_VERSION_MINOR,
                     });
-                    &rsp_bytes
+                    &ack_buf
+                }
+                Ok(Command::SetLedConfig(cfg)) => {
+                    set_led_config(cfg);
+                    let status = if keystore.save_led_config(&cfg).is_ok() {
+                        AckStatus::Ok
+                    } else {
+                        AckStatus::InvalidCommand
+                    };
+                    ack_buf = encode_ack(AckResponse {
+                        cmd_type: CMD_SET_LED_CONFIG,
+                        status,
+                        usb_ready,
+                        fw_major: FW_VERSION_MAJOR,
+                        fw_minor: FW_VERSION_MINOR,
+                    });
+                    &ack_buf
+                }
+                Ok(Command::GetLedConfig) => {
+                    led_rsp_buf = encode_led_config_response(&get_led_config());
+                    &led_rsp_buf
                 }
                 Err(_) => {
                     let err = encode_error(0x01);

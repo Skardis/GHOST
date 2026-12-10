@@ -7,9 +7,100 @@ pub const PAUSE_MODIFIER: u8 = 0xFF;
 pub const CMD_TYPE_KEYSTROKES: u8 = 0x01;
 pub const CMD_PING: u8 = 0x02;
 pub const CMD_ABORT: u8 = 0x03;
+pub const CMD_SET_LED_CONFIG: u8 = 0x04;
+pub const CMD_GET_LED_CONFIG: u8 = 0x05;
 
 pub const RSP_ACK: u8 = 0x81;
+pub const RSP_LED_CONFIG: u8 = 0x82;
 pub const RSP_ERROR: u8 = 0x8F;
+
+pub const LED_CONFIG_LEN: usize = 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LedMode {
+    Normal = 0,
+    ActivityOnly = 1,
+    Off = 2,
+}
+
+impl LedMode {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Normal),
+            1 => Some(Self::ActivityOnly),
+            2 => Some(Self::Off),
+            _ => None,
+        }
+    }
+}
+
+/// Persistent WS2812B RGB LED configuration stored in ESP32-S3 flash.
+/// Color slots:
+/// - `[0]`: Idle (USB ready)
+/// - `[1]`: Idle (No USB)
+/// - `[2]`: BLE Connected
+/// - `[3]`: Typing
+/// - `[4]`: Pairing / Unpaired
+/// - `[5]`: Auth Error
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedConfig {
+    pub mode: LedMode,
+    pub brightness: u8,
+    pub colors: [[u8; 3]; 6],
+}
+
+impl Default for LedConfig {
+    fn default() -> Self {
+        Self {
+            mode: LedMode::Normal,
+            brightness: 40,
+            colors: [
+                [0x00, 0xD2, 0x6A], // [0] Idle (USB Ready)
+                [0x00, 0xB4, 0xD8], // [1] Idle (No USB)
+                [0x22, 0xC5, 0x5E], // [2] Connected
+                [0xF5, 0x9E, 0x0B], // [3] Typing
+                [0x3B, 0x82, 0xF6], // [4] Pairing / Unpaired
+                [0xEF, 0x44, 0x44], // [5] Auth Error
+            ],
+        }
+    }
+}
+
+impl LedConfig {
+    pub fn encode(&self) -> [u8; LED_CONFIG_LEN] {
+        let mut out = [0u8; LED_CONFIG_LEN];
+        out[0] = self.mode as u8;
+        out[1] = self.brightness.clamp(5, 100);
+        for (i, rgb) in self.colors.iter().enumerate() {
+            let base = 2 + i * 3;
+            out[base] = rgb[0];
+            out[base + 1] = rgb[1];
+            out[base + 2] = rgb[2];
+        }
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
+        if bytes.len() != LED_CONFIG_LEN {
+            return Err(CodecError::InvalidLength);
+        }
+        let mode = LedMode::from_u8(bytes[0]).ok_or(CodecError::UnknownTag)?;
+        let brightness = bytes[1].clamp(5, 100);
+        let mut colors = [[0u8; 3]; 6];
+        for (i, rgb) in colors.iter_mut().enumerate() {
+            let base = 2 + i * 3;
+            rgb[0] = bytes[base];
+            rgb[1] = bytes[base + 1];
+            rgb[2] = bytes[base + 2];
+        }
+        Ok(Self {
+            mode,
+            brightness,
+            colors,
+        })
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Keystroke {
@@ -57,6 +148,8 @@ pub enum Command<'a> {
     },
     Ping,
     Abort,
+    SetLedConfig(LedConfig),
+    GetLedConfig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +164,7 @@ pub struct AckResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Response {
     Ack(AckResponse),
+    LedConfig(LedConfig),
     Error(u8),
 }
 
@@ -145,8 +239,34 @@ pub fn decode_command(data: &[u8]) -> Result<Command<'_>, CodecError> {
             }
             Ok(Command::Abort)
         }
+        CMD_SET_LED_CONFIG => {
+            if data.len() != 1 + LED_CONFIG_LEN {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::SetLedConfig(LedConfig::decode(&data[1..])?))
+        }
+        CMD_GET_LED_CONFIG => {
+            if data.len() != 1 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::GetLedConfig)
+        }
         _ => Err(CodecError::UnknownTag),
     }
+}
+
+pub fn encode_set_led_config(cfg: &LedConfig) -> [u8; 1 + LED_CONFIG_LEN] {
+    let mut out = [0u8; 1 + LED_CONFIG_LEN];
+    out[0] = CMD_SET_LED_CONFIG;
+    out[1..].copy_from_slice(&cfg.encode());
+    out
+}
+
+pub fn encode_led_config_response(cfg: &LedConfig) -> [u8; 1 + LED_CONFIG_LEN] {
+    let mut out = [0u8; 1 + LED_CONFIG_LEN];
+    out[0] = RSP_LED_CONFIG;
+    out[1..].copy_from_slice(&cfg.encode());
+    out
 }
 
 pub fn encode_ack(ack: AckResponse) -> [u8; 6] {
@@ -181,6 +301,12 @@ pub fn decode_response(data: &[u8]) -> Result<Response, CodecError> {
                 fw_major: data[4],
                 fw_minor: data[5],
             }))
+        }
+        RSP_LED_CONFIG => {
+            if data.len() != 1 + LED_CONFIG_LEN {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Response::LedConfig(LedConfig::decode(&data[1..])?))
         }
         RSP_ERROR => {
             if data.len() != 2 {

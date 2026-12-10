@@ -1,6 +1,7 @@
 use ghost_proto::command::{
-    decode_command, decode_response, encode_ack, encode_type_keystrokes, AckResponse, AckStatus,
-    Command, Keystroke, Response, CMD_TYPE_KEYSTROKES,
+    decode_command, decode_response, encode_ack, encode_led_config_response,
+    encode_set_led_config, encode_type_keystrokes, AckResponse, AckStatus, Command, Keystroke,
+    LedConfig, LedMode, Response, CMD_TYPE_KEYSTROKES,
 };
 use ghost_proto::crypto::{
     compute_transcript, derive_pairing_material, derive_session_material, encrypt_frame,
@@ -245,6 +246,21 @@ fn deterministic_test_vector_for_dart_cross_check() {
     println!("SERVER_AUTH={}", hex(&server_auth));
     println!("CLIENT_AUTH={}", hex(&client_auth));
     println!("FRAME1={}", hex(&frame[..frame_len]));
+}
+
+#[test]
+fn led_config_command_and_response_roundtrip() {
+    let mut cfg = LedConfig::default();
+    cfg.mode = LedMode::ActivityOnly;
+    cfg.brightness = 75;
+    cfg.colors[3] = [0x11, 0x22, 0x33];
+
+    let cmd_bytes = encode_set_led_config(&cfg);
+    assert_eq!(decode_command(&cmd_bytes).unwrap(), Command::SetLedConfig(cfg));
+    assert_eq!(decode_command(&[0x05]).unwrap(), Command::GetLedConfig);
+
+    let rsp_bytes = encode_led_config_response(&cfg);
+    assert_eq!(decode_response(&rsp_bytes).unwrap(), Response::LedConfig(cfg));
 }
 
 fn hex(bytes: &[u8]) -> std::string::String {

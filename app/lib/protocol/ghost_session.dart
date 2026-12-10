@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import '../hid/keymap.dart';
+import '../models/led_config.dart';
 import 'crypto.dart';
 import 'framing.dart';
 
@@ -255,7 +256,26 @@ class GhostSessionClient {
     return _sendEncryptedCommand(Uint8List.fromList([0x03]));
   }
 
-  Future<GhostAck> _sendEncryptedCommand(Uint8List plainCmd) async {
+  Future<GhostAck> setLedConfig(DongleLedConfig config) async {
+    final plain = Uint8List.fromList([0x04, ...config.toBytes()]);
+    return _sendEncryptedCommand(plain);
+  }
+
+  Future<DongleLedConfig> getLedConfig() async {
+    final rspPlain = await _sendEncryptedRaw(Uint8List.fromList([0x05]));
+    if (rspPlain.isEmpty) {
+      throw const FormatException('Empty server response');
+    }
+    if (rspPlain[0] == 0x8F && rspPlain.length >= 2) {
+      throw GhostAuthException('Device returned protocol error 0x${rspPlain[1].toRadixString(16)}');
+    }
+    if (rspPlain[0] != 0x82 || rspPlain.length != 1 + DongleLedConfig.byteLength) {
+      throw const FormatException('Unexpected LED config response');
+    }
+    return DongleLedConfig.fromBytes(rspPlain.sublist(1));
+  }
+
+  Future<Uint8List> _sendEncryptedRaw(Uint8List plainCmd) async {
     final c2s = _c2sKey;
     final s2c = _s2cKey;
     if (c2s == null || s2c == null) {
@@ -283,6 +303,11 @@ class GhostSessionClient {
       frame: rspFrame,
     );
     _rxCounter = newRxCounter;
+    return rspPlain;
+  }
+
+  Future<GhostAck> _sendEncryptedCommand(Uint8List plainCmd) async {
+    final rspPlain = await _sendEncryptedRaw(plainCmd);
 
     if (rspPlain.isEmpty) {
       throw const FormatException('Empty server response');

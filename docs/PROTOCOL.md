@@ -127,6 +127,15 @@ Wire format:
   `[0x02]`
 - `0x03 ABORT`:
   `[0x03]` — aborts any currently playing keystroke sequence.
+- `0x04 SET_LED_CONFIG`:
+  ```
+  [0x04] [mode: u8] [brightness: u8] [rgb_idle_usb(3)] [rgb_idle_no_usb(3)] [rgb_connected(3)] [rgb_typing(3)] [rgb_pairing(3)] [rgb_error(3)]
+  ```
+  - `mode`: `0x00` Normal, `0x01` ActivityOnly (off when idle/connected), `0x02` Off/Stealth (off except physical BOOT pairing confirmation).
+  - `brightness`: `5..=100`.
+  - Saved persistently to ESP32-S3 flash.
+- `0x05 GET_LED_CONFIG`:
+  `[0x05]` — returns `0x82 RSP_LED_CONFIG`.
 
 ### ESP32 → Phone (inside `0x11 ServerData`)
 - `0x81 ACK`:
@@ -135,5 +144,7 @@ Wire format:
   ```
   - `status`: `0x00` OK, `0x01` Busy, `0x02` UsbNotReady, `0x03` Aborted, `0x04` InvalidCommand
   - `usb_ready`: `0x01` if USB HID interface is configured and active, `0x00` otherwise.
+- `0x82 RSP_LED_CONFIG`:
+  `[0x82] [20-byte LedConfig payload]`
 - `0x8F ERROR`:
   `[0x8F] [error_code: u8]`

@@ -8,6 +8,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../hid/keymap.dart';
 import '../models/ghost_device.dart';
+import '../models/led_config.dart';
 import '../protocol/crypto.dart';
 import '../protocol/ghost_session.dart';
 
@@ -362,6 +363,59 @@ class GhostBleService {
           try {
             await conn.session.abort();
           } catch (_) {}
+        }
+      }),
+    );
+  }
+
+  Future<DongleLedConfig> getLedConfig(String deviceId) async {
+    var conn = _connections[deviceId];
+    if (conn == null || !conn.authenticated) {
+      await connectAndAuthenticate(deviceId);
+      conn = _connections[deviceId];
+    }
+    if (conn == null || !conn.authenticated) {
+      throw StateError('Not connected');
+    }
+    return conn.session.getLedConfig();
+  }
+
+  Future<List<DongleSendResult>> setLedConfigToTargets({
+    required List<PairedGhostDevice> targets,
+    required DongleLedConfig config,
+  }) async {
+    if (targets.isEmpty) {
+      throw StateError('No target dongles selected');
+    }
+    return Future.wait(
+      targets.map((target) async {
+        try {
+          var conn = _connections[target.id];
+          if (conn == null || !conn.authenticated) {
+            await connectAndAuthenticate(target.id);
+            conn = _connections[target.id];
+          }
+          if (conn == null || !conn.authenticated) {
+            return DongleSendResult(
+              deviceId: target.id,
+              deviceName: target.displayName,
+              error: 'Not connected',
+            );
+          }
+          final ack = await conn.session.setLedConfig(config);
+          conn.usbReady = ack.usbReady;
+          _stateChanged.add(null);
+          return DongleSendResult(
+            deviceId: target.id,
+            deviceName: target.displayName,
+            ack: ack,
+          );
+        } catch (e) {
+          return DongleSendResult(
+            deviceId: target.id,
+            deviceName: target.displayName,
+            error: e.toString(),
+          );
         }
       }),
     );

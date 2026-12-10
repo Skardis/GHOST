@@ -1,5 +1,7 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ghost_app/models/ghost_device.dart';
+import 'package:ghost_app/models/led_config.dart';
 
 void main() {
   group('PairedGhostDevice', () {
@@ -25,6 +27,25 @@ void main() {
       expect(parsed.bleName, dev.bleName);
       expect(parsed.alias, 'S3-Zero');
       expect(parsed.displayName, 'S3-Zero');
+    });
+  });
+
+  group('DongleLedConfig', () {
+    test('Encodes and decodes 20-byte binary format matching ghost-proto', () {
+      final cfg = DongleLedConfig.defaults()
+          .copyWith(mode: DongleLedMode.activityOnly, brightness: 75)
+          .withColor(3, const Color(0xFF112233));
+
+      final bytes = cfg.toBytes();
+      expect(bytes.length, 20);
+      expect(bytes[0], 1); // ActivityOnly
+      expect(bytes[1], 75);
+      expect(bytes.sublist(2 + 3 * 3, 2 + 3 * 4), [0x11, 0x22, 0x33]);
+
+      final decoded = DongleLedConfig.fromBytes(bytes);
+      expect(decoded.mode, DongleLedMode.activityOnly);
+      expect(decoded.brightness, 75);
+      expect(decoded.colors[3].toARGB32(), 0xFF112233);
     });
   });
 }

@@ -5,6 +5,7 @@ import '../main.dart';
 import '../state/app_controller.dart';
 import 'devices_screen.dart';
 import 'layouts_screen.dart';
+import 'led_settings_screen.dart';
 import 'widgets/layout_selector.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -117,6 +118,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => DevicesScreen(controller: ctrl),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.lightbulb_outline_rounded),
+                  title: const Text('Dongle LED'),
+                  subtitle: Text(
+                    '${ctrl.lastLedConfig.mode.label} · ${ctrl.lastLedConfig.brightness}% brightness',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: GhostColors.textSecondary,
+                    ),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => LedSettingsScreen(controller: ctrl),
                     ),
                   ),
                 ),
