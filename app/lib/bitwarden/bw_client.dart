@@ -1,0 +1,271 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
+import 'package:uuid/uuid.dart';
+
+import '../models/vault_item.dart';
+import 'bw_crypto.dart';
+
+class PreloginInfo {
+  const PreloginInfo({
+    required this.kdf,
+    required this.kdfIterations,
+    this.kdfMemory,
+    this.kdfParallelism,
+  });
+
+  final int kdf;
+  final int kdfIterations;
+  final int? kdfMemory;
+  final int? kdfParallelism;
+}
+
+class TwoFactorRequiredException implements Exception {
+  TwoFactorRequiredException(this.providers);
+  final List<int> providers;
+
+  @override
+  String toString() => 'Two-factor authentication required (providers: $providers)';
+}
+
+class BitwardenClient {
+  String _accessToken = '';
+  StretchedKey? _vaultKey;
+  List<VaultLoginItem> _cachedLogins = const [];
+
+  bool get isUnlocked => _accessToken.isNotEmpty && _vaultKey != null;
+  List<VaultLoginItem> get logins => _cachedLogins;
+
+  void lock() {
+    _accessToken = '';
+    _vaultKey?.zeroize();
+    _vaultKey = null;
+    _cachedLogins = const [];
+  }
+
+  ({Uri apiBase, Uri identityBase}) _resolveBases(String serverUrl) {
+    final trimmed = serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final lower = trimmed.toLowerCase();
+    if (lower == 'https://vault.bitwarden.com' ||
+        lower == 'https://bitwarden.com') {
+      return (
+        apiBase: Uri.parse('https://api.bitwarden.com'),
+        identityBase: Uri.parse('https://identity.bitwarden.com'),
+      );
+    }
+    if (lower == 'https://vault.bitwarden.eu' ||
+        lower == 'https://bitwarden.eu') {
+      return (
+        apiBase: Uri.parse('https://api.bitwarden.eu'),
+        identityBase: Uri.parse('https://identity.bitwarden.eu'),
+      );
+    }
+    // Self-hosted Vaultwarden / Bitwarden Unified serves both under /api and /identity
+    return (
+      apiBase: Uri.parse('$trimmed/api'),
+      identityBase: Uri.parse('$trimmed/identity'),
+    );
+  }
+
+  http.Client _createHttpClient(bool allowSelfSigned) {
+    if (!allowSelfSigned) {
+      return http.Client();
+    }
+    final ioClient = HttpClient()
+      ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
+    return IOClient(ioClient);
+  }
+
+  Future<PreloginInfo> prelogin({
+    required String serverUrl,
+    required String email,
+    required bool allowSelfSigned,
+  }) async {
+    final bases = _resolveBases(serverUrl);
+    final client = _createHttpClient(allowSelfSigned);
+    try {
+      final resp = await client.post(
+        Uri.parse('${bases.apiBase}/accounts/prelogin'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'email': email.trim()}),
+      );
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw HttpException('Prelogin failed (${resp.statusCode}): ${resp.body}');
+      }
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      return PreloginInfo(
+        kdf: (data['kdf'] as num?)?.toInt() ?? 0,
+        kdfIterations: (data['kdfIterations'] as num?)?.toInt() ?? 600000,
+        kdfMemory: (data['kdfMemory'] as num?)?.toInt(),
+        kdfParallelism: (data['kdfParallelism'] as num?)?.toInt(),
+      );
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<void> loginAndSync({
+    required String serverUrl,
+    required String email,
+    required String masterPassword,
+    required bool allowSelfSigned,
+    String? twoFactorCode,
+    int twoFactorProvider = 0, // 0 = TOTP Authenticator
+  }) async {
+    final pre = await prelogin(
+      serverUrl: serverUrl,
+      email: email,
+      allowSelfSigned: allowSelfSigned,
+    );
+
+    final masterKey = await BitwardenCrypto.deriveMasterKey(
+      email: email,
+      masterPassword: masterPassword,
+      kdf: pre.kdf,
+      kdfIterations: pre.kdfIterations,
+      kdfMemoryMiB: pre.kdfMemory,
+      kdfParallelism: pre.kdfParallelism,
+    );
+    final passwordHash = await BitwardenCrypto.deriveMasterPasswordHash(
+      masterKey: masterKey,
+      masterPassword: masterPassword,
+    );
+    final stretchedMaster = await BitwardenCrypto.stretchMasterKey(masterKey);
+    masterKey.fillRange(0, masterKey.length, 0);
+
+    final bases = _resolveBases(serverUrl);
+    final client = _createHttpClient(allowSelfSigned);
+    try {
+      final form = <String, String>{
+        'grant_type': 'password',
+        'username': email.trim(),
+        'password': passwordHash,
+        'scope': 'api offline_access',
+        'client_id': 'mobile',
+        'deviceType': Platform.isIOS ? '1' : '0',
+        'deviceIdentifier': const Uuid().v4(),
+        'deviceName': 'GHOST',
+      };
+      if (twoFactorCode != null && twoFactorCode.isNotEmpty) {
+        form['twoFactorToken'] = twoFactorCode.trim();
+        form['twoFactorProvider'] = twoFactorProvider.toString();
+        form['twoFactorRemember'] = '0';
+      }
+
+      final resp = await client.post(
+        Uri.parse('${bases.identityBase}/connect/token'),
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: form,
+      );
+
+      final bodyJson = jsonDecode(resp.body) as Map<String, dynamic>;
+      if (resp.statusCode == 400 && bodyJson.containsKey('TwoFactorProviders')) {
+        final providers = (bodyJson['TwoFactorProviders'] as List<dynamic>)
+            .map((e) => int.tryParse(e.toString()) ?? 0)
+            .toList();
+        throw TwoFactorRequiredException(providers);
+      }
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        final errDesc = bodyJson['error_description'] ?? bodyJson['ErrorModel']?['Message'] ?? resp.body;
+        throw HttpException('Login failed (${resp.statusCode}): $errDesc');
+      }
+
+      final token = bodyJson['access_token'] as String?;
+      final encUserKey = bodyJson['Key'] as String?;
+      if (token == null || encUserKey == null) {
+        throw const FormatException('Missing access_token or Key in token response');
+      }
+
+      final symKeyBytes = await BitwardenCrypto.decryptCipherBytes(encUserKey, stretchedMaster);
+      if (symKeyBytes.length < 64) {
+        symKeyBytes.fillRange(0, symKeyBytes.length, 0);
+        throw const FormatException('Unexpected user symmetric key length');
+      }
+      _vaultKey?.zeroize();
+      _vaultKey = StretchedKey(
+        encKey: symKeyBytes.sublist(0, 32),
+        macKey: symKeyBytes.sublist(32, 64),
+      );
+      symKeyBytes.fillRange(0, symKeyBytes.length, 0);
+      _accessToken = token;
+    } finally {
+      stretchedMaster.zeroize();
+      client.close();
+    }
+
+    await syncVault(serverUrl: serverUrl, allowSelfSigned: allowSelfSigned);
+  }
+
+  Future<List<VaultLoginItem>> syncVault({
+    required String serverUrl,
+    required bool allowSelfSigned,
+  }) async {
+    final vaultKey = _vaultKey;
+    if (_accessToken.isEmpty || vaultKey == null) {
+      throw StateError('Vault is locked');
+    }
+
+    final bases = _resolveBases(serverUrl);
+    final client = _createHttpClient(allowSelfSigned);
+    try {
+      final resp = await client.get(
+        Uri.parse('${bases.apiBase}/sync'),
+        headers: {'Authorization': 'Bearer $_accessToken'},
+      );
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw HttpException('Sync failed (${resp.statusCode}): ${resp.body}');
+      }
+
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      final ciphers = (data['ciphers'] as List<dynamic>?) ??
+          (data['Ciphers'] as List<dynamic>?) ??
+          const [];
+
+      final items = <VaultLoginItem>[];
+      for (final raw in ciphers) {
+        final c = raw as Map<String, dynamic>;
+        final type = (c['type'] ?? c['Type']) as int?;
+        final deletedDate = c['deletedDate'] ?? c['DeletedDate'];
+        if (type != 1 || deletedDate != null) continue; // Type 1 = Login
+
+        final loginObj = (c['login'] ?? c['Login']) as Map<String, dynamic>?;
+        if (loginObj == null) continue;
+
+        final encName = (c['name'] ?? c['Name']) as String?;
+        final encUser = (loginObj['username'] ?? loginObj['Username']) as String?;
+        final encPass = (loginObj['password'] ?? loginObj['Password']) as String?;
+        final rawUris = (loginObj['uris'] ?? loginObj['Uris']) as List<dynamic>? ?? const [];
+
+        final name = (await BitwardenCrypto.decryptOptionalString(encName, vaultKey)) ?? 'Unnamed';
+        final username = await BitwardenCrypto.decryptOptionalString(encUser, vaultKey);
+        final password = await BitwardenCrypto.decryptOptionalString(encPass, vaultKey);
+
+        final uris = <String>[];
+        for (final u in rawUris) {
+          final um = u as Map<String, dynamic>;
+          final dec = await BitwardenCrypto.decryptOptionalString(
+            (um['uri'] ?? um['Uri']) as String?,
+            vaultKey,
+          );
+          if (dec != null && dec.isNotEmpty) uris.add(dec);
+        }
+
+        items.add(VaultLoginItem(
+          id: ((c['id'] ?? c['Id']) ?? '').toString(),
+          name: name,
+          username: username,
+          password: password,
+          uris: uris,
+        ));
+      }
+
+      items.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      _cachedLogins = items;
+      return items;
+    } finally {
+      client.close();
+    }
+  }
+}

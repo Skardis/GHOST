@@ -1,0 +1,139 @@
+# GHOST v1 Protocol Specification
+
+**GHOST** (*Gateway HID Over Secure Tunnel*) is an end-to-end encrypted BLE-to-USB-HID bridge protocol designed so that the ESP32-S3 USB dongle **never stores any user passwords or vault secrets**. The only persistent secret on the ESP32-S3 is a 32-byte pairwise pre-shared key (`pairing_key`) established via physical confirmation.
+
+---
+
+## 1. BLE GATT Service & Characteristics
+
+- **Advertising Name**: `GHOST-XXXX` (last 2 bytes of device MAC/random static address in uppercase hex)
+- **Service UUID**: `67686f73-7401-4000-8000-000000000001`
+- **RX Characteristic** (Phone → ESP32, `Write` & `WriteWithoutResponse`):
+  `67686f73-7401-4000-8000-000000000002`
+- **TX Characteristic** (ESP32 → Phone, `Notify`):
+  `67686f73-7401-4000-8000-000000000003`
+
+---
+
+## 2. BLE Chunk Framing Layer
+
+Because BLE ATT payloads can be as small as 20 bytes (default ATT MTU 23) or up to ~244 bytes (ATT MTU 247), GHOST frames every protocol message into 1 or more chunks:
+
+- **Maximum reassembled message size**: `MAX_MSG_LEN = 1536` bytes.
+- **Flags byte**:
+  - Bit 0 (`0x01`): `START` — first chunk of a message
+  - Bit 1 (`0x02`): `END` — final chunk of a message
+  - A single-chunk message has `flags = 0x03`.
+- **First chunk (`flags & 0x01 != 0`)** (minimum 4-byte header):
+  ```
+  [flags: u8] [seq: u8] [total_len: u16 LE] [payload...]
+  ```
+- **Continuation chunk (`flags & 0x01 == 0`)** (2-byte header):
+  ```
+  [flags: u8] [seq: u8] [payload...]
+  ```
+- `seq` starts at `0` on `START` and increments by `1` (mod 256) for each subsequent chunk.
+- Receiver validates:
+  - `total_len > 0` and `total_len <= MAX_MSG_LEN`
+  - Monotonic `seq`
+  - Accumulated bytes never exceed `total_len`, and exact match when `END` is set.
+- Both sides zeroize chunk buffers after processing.
+
+---
+
+## 3. Cryptographic Primitives
+
+- **Key Exchange**: X25519
+- **Hash / HMAC / KDF**: SHA-256, HMAC-SHA256, HKDF-SHA256
+- **AEAD**: ChaCha20-Poly1305 (12-byte nonce, 16-byte tag)
+
+---
+
+## 4. Pairing Flow (Physical Confirmation Required)
+
+Pairing only succeeds when the ESP32-S3 is in **Pairing Mode** (unpaired on first boot, or user held `BOOT` for ≥ 3 seconds).
+
+1. **Phone → ESP32** `0x20 PairHello` (33 bytes):
+   `[0x20 | phone_ephem_pk(32)]`
+2. **ESP32 → Phone** `0x21 PairReply` (33 bytes):
+   `[0x21 | esp_ephem_pk(32)]`
+3. **Both sides compute**:
+   - `ecdh = X25519(my_ephem_sk, peer_ephem_pk)` (reject all-zero shared secret)
+   - `pair_hash = SHA256("GHOST-PAIR-v1" || phone_ephem_pk || esp_ephem_pk)`
+   - **6-digit SAS code**: `u32::from_be_bytes(pair_hash[0..4]) % 1_000_000` (formatted `000000`..`999999`)
+   - `pending_pairing_key = HKDF-SHA256(ikm = ecdh, salt = pair_hash, info = "GHOST-PSK-v1")` (32 bytes)
+4. **Physical confirmation**:
+   - Mobile app displays the 6-digit SAS code.
+   - User verifies the pairing request and presses the physical `BOOT` button (GPIO0) on the ESP32-S3.
+   - ESP32 persists `pairing_key` to flash and sends **ESP32 → Phone** `0x22 PairComplete`:
+     - `[0x22 | 0x00]` on confirmation
+     - `[0x22 | 0x01]` on timeout or cancellation (and wipes `pending_pairing_key`)
+
+---
+
+## 5. Authenticated Session Handshake (Forward Secrecy + Mutual Auth)
+
+Every BLE connection performs a fresh ephemeral X25519 handshake authenticated by `pairing_key`:
+
+1. **Phone → ESP32** `0x01 ClientHello` (49 bytes):
+   `[0x01 | c_pk(32) | c_nonce(16)]`
+2. **ESP32 → Phone** `0x02 ServerHello` (81 bytes):
+   `[0x02 | s_pk(32) | s_nonce(16) | server_auth(32)]`
+   If ESP32 is unpaired, it responds with `0x04 AuthResult [0x04, 0x02]` (`NotPaired`).
+3. **Key & Auth Derivation**:
+   - `ecdh = X25519(sk, peer_pk)` (reject all-zero shared secret)
+   - `transcript = SHA256("GHOST-v1" || c_pk || c_nonce || s_pk || s_nonce)`
+   - `ikm = ecdh(32) || pairing_key(32)` (64 bytes)
+   - `okm = HKDF-SHA256(ikm = ikm, salt = transcript, info = "GHOST-SESSION-v1")` (64 bytes)
+     - `c2s_key = okm[0..32]`
+     - `s2c_key = okm[32..64]`
+   - `server_auth = HMAC-SHA256(key = pairing_key, msg = b"S" || transcript)`
+   - `client_auth = HMAC-SHA256(key = pairing_key, msg = b"C" || transcript)`
+4. Phone verifies `server_auth` in constant time, then sends **Phone → ESP32** `0x03 ClientAuth` (33 bytes):
+   `[0x03 | client_auth(32)]`
+5. ESP32 verifies `client_auth` in constant time, activates session keys, and replies **ESP32 → Phone** `0x04 AuthResult` (2 bytes):
+   - `[0x04 | 0x00]` = `Ok`
+   - `[0x04 | 0x01]` = `AuthFailed`
+   - `[0x04 | 0x02]` = `NotPaired`
+
+---
+
+## 6. Encrypted Transport Frames
+
+- `0x10 ClientData` (direction = `0x01`, encrypted with `c2s_key`)
+- `0x11 ServerData` (direction = `0x02`, encrypted with `s2c_key`)
+
+Wire format:
+```
+[msg_type: u8] [counter: u64 LE] [ciphertext || poly1305_tag(16)]
+```
+- **Nonce (12 bytes)**: `[direction(1), 0x00, 0x00, 0x00, counter_u64_le(8)]`
+- **AAD (9 bytes)**: `[msg_type(1), counter_u64_le(8)]`
+- **Replay Protection**: Counters start at `1` and must be strictly monotonic (`counter > last_rx_counter`).
+- All session keys are wrapped in `ZeroizeOnDrop` and wiped immediately on disconnect.
+
+---
+
+## 7. Encrypted Application Commands
+
+### Phone → ESP32 (inside `0x10 ClientData`)
+- `0x01 TYPE_KEYSTROKES`:
+  ```
+  [0x01] [delay_ms: u8] [count: u16 LE] [(modifier: u8, keycode: u8) * count]
+  ```
+  - Maximum `count`: `512` entries.
+  - Special pause entry: `modifier == 0xFF` instructs the firmware to sleep `(keycode as u32) * 10` ms (e.g. `(0xFF, 20)` = 200 ms delay between username `Tab` and password).
+- `0x02 PING`:
+  `[0x02]`
+- `0x03 ABORT`:
+  `[0x03]` — aborts any currently playing keystroke sequence.
+
+### ESP32 → Phone (inside `0x11 ServerData`)
+- `0x81 ACK`:
+  ```
+  [0x81] [cmd_type: u8] [status: u8] [usb_ready: u8] [fw_major: u8] [fw_minor: u8]
+  ```
+  - `status`: `0x00` OK, `0x01` Busy, `0x02` UsbNotReady, `0x03` Aborted, `0x04` InvalidCommand
+  - `usb_ready`: `0x01` if USB HID interface is configured and active, `0x00` otherwise.
+- `0x8F ERROR`:
+  `[0x8F] [error_code: u8]`

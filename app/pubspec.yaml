@@ -1,0 +1,25 @@
+name: ghost_app
+description: GHOST (Gateway HID Over Secure Tunnel) mobile client for ESP32-S3 USB HID dongle.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_blue_plus: ^1.35.0
+  cryptography: ^2.7.0
+  flutter_secure_storage: ^9.2.2
+  shared_preferences: ^2.3.2
+  http: ^1.2.2
+  uuid: ^4.5.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
