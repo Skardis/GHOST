@@ -136,6 +136,38 @@ Wire format:
   - Saved persistently to ESP32-S3 flash.
 - `0x05 GET_LED_CONFIG`:
   `[0x05]` — returns `0x82 RSP_LED_CONFIG`.
+- `0x06 MOUSE_REPORT`:
+  ```
+  [0x06] [buttons: u8] [dx: i8] [dy: i8] [wheel: i8] [pan: i8]
+  ```
+  - `buttons` bitmask: bit `0` = Left, bit `1` = Right, bit `2` = Middle.
+  - Fire-and-forget (does not emit an ACK response, keeping touchpad latency low).
+- `0x07 CONSUMER_KEY`:
+  ```
+  [0x07] [usage_id: u16 LE]
+  ```
+  - Standard USB HID Consumer Page (`0x0C`) usage ID (e.g. `0x00CD` Play/Pause, `0x00E9` Volume Up, `0x00EA` Volume Down, `0x00E2` Mute, `0x00B5` Next, `0x00B6` Prev).
+- `0x08 SET_JIGGLER`:
+  ```
+  [0x08] [enabled: u8] [interval_secs: u8]
+  ```
+  - `enabled`: `0x00` off, `0x01` active (`±1 px` relative mouse micro-jiggle every `interval_secs`, clamped `5..=255`).
+- `0x09 GET_JIGGLER`:
+  `[0x09]` — returns `0x83 RSP_JIGGLER_STATE`.
+- `0x0A FIDO_RESPONSE`:
+  `[0x0A] [approved: u8 (0|1)]` — approves or denies pending FIDO2 User Presence check.
+- `0x0B SET_DRIVE_MODE`:
+  `[0x0B] [mode: u8 (0=Off, 1=Internal, 2=DirectWifi)] [disk_size_mb: u16 LE]` — switches USB Mass Storage drive mode and returns `0x85 RSP_DRIVE_STATE`.
+- `0x0C GET_DRIVE_STATE`:
+  `[0x0C]` — returns `0x85 RSP_DRIVE_STATE`.
+- `0x0D STORAGE_READ_SECTOR`:
+  `[0x0D] [lba: u32 LE]` — reads one 512-byte sector from Internal Flash FAT16 disk (`0x86 RSP_SECTOR_DATA`).
+- `0x0E STORAGE_WRITE_SECTOR`:
+  `[0x0E] [lba: u32 LE] [data(512)]` — writes one 512-byte sector to Internal Flash disk (`0x81 ACK`).
+- `0x0F STORAGE_FORMAT`:
+  `[0x0F]` — formats the 1.5 MB Internal Flash disk to clean FAT16 (`0x81 ACK`).
+- `0x10 FIDO_LIST_INFO`:
+  `[0x10]` — returns `0x87 RSP_FIDO_INFO`.
 
 ### ESP32 → Phone (inside `0x11 ServerData`)
 - `0x81 ACK`:
@@ -146,5 +178,15 @@ Wire format:
   - `usb_ready`: `0x01` if USB HID interface is configured and active, `0x00` otherwise.
 - `0x82 RSP_LED_CONFIG`:
   `[0x82] [20-byte LedConfig payload]`
+- `0x83 RSP_JIGGLER_STATE`:
+  `[0x83] [enabled: u8] [interval_secs: u8]`
+- `0x84 EVT_FIDO_PROMPT`:
+  `[0x84] [action: u8 (1=MakeCred, 2=GetAssertion, 3=Reset)] [rp_len: u8] [rp_utf8...] [user_len: u8] [user_utf8...]`
+- `0x85 RSP_DRIVE_STATE`:
+  `[0x85] [mode: u8] [mounted: u8] [wifi_ready: u8] [disk_sectors: u32 LE] [ssid_len: u8] [ssid...] [pass_len: u8] [pass...] [token(16)]`
+- `0x86 RSP_SECTOR_DATA`:
+  `[0x86] [lba: u32 LE] [data(512)]`
+- `0x87 RSP_FIDO_INFO`:
+  `[0x87] [resident_count: u8] [max_resident: u8] [sign_counter: u32 LE]`
 - `0x8F ERROR`:
   `[0x8F] [error_code: u8]`

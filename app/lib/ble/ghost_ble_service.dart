@@ -7,6 +7,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../hid/keymap.dart';
+import '../models/fido_drive.dart';
 import '../models/ghost_device.dart';
 import '../models/led_config.dart';
 import '../protocol/crypto.dart';
@@ -19,6 +20,7 @@ class _DongleConn {
     required this.txChar,
     required this.session,
     required this.connStateSub,
+    required this.fidoSub,
     required this.attPayloadSize,
   });
 
@@ -27,6 +29,7 @@ class _DongleConn {
   final BluetoothCharacteristic txChar;
   final GhostSessionClient session;
   final StreamSubscription<BluetoothConnectionState> connStateSub;
+  final StreamSubscription<FidoPromptEvent> fidoSub;
   final int attPayloadSize;
   bool authenticated = false;
   bool usbReady = false;
@@ -51,6 +54,10 @@ class GhostBleService {
 
   final StreamController<void> _stateChanged = StreamController<void>.broadcast();
   Stream<void> get onStateChanged => _stateChanged.stream;
+
+  final StreamController<FidoPromptEvent> _fidoPrompts =
+      StreamController<FidoPromptEvent>.broadcast();
+  Stream<FidoPromptEvent> get onFidoPrompt => _fidoPrompts.stream;
 
   DongleRuntimeState stateFor(String id) {
     final conn = _connections[id];
@@ -202,6 +209,8 @@ class GhostBleService {
     await txChar.setNotifyValue(true);
 
     final session = GhostSessionClient(
+      deviceId: deviceId,
+      deviceName: device.platformName.isNotEmpty ? device.platformName : deviceId,
       sendChunk: (chunk) async {
         final canWriteNoResp = rxChar.properties.writeWithoutResponse;
         await rxChar.write(chunk, withoutResponse: canWriteNoResp);
@@ -209,6 +218,10 @@ class GhostBleService {
       rxChunks: txChar.onValueReceived,
       getAttPayloadSize: () => attPayloadSize,
     );
+
+    final fidoSub = session.onFidoPrompt.listen((evt) {
+      if (!_fidoPrompts.isClosed) _fidoPrompts.add(evt);
+    });
 
     final connStateSub = device.connectionState.listen((state) {
       if (state == BluetoothConnectionState.disconnected) {
@@ -222,6 +235,7 @@ class GhostBleService {
       txChar: txChar,
       session: session,
       connStateSub: connStateSub,
+      fidoSub: fidoSub,
       attPayloadSize: attPayloadSize,
     );
     _connections[deviceId] = conn;
@@ -384,6 +398,227 @@ class GhostBleService {
     required List<PairedGhostDevice> targets,
     required DongleLedConfig config,
   }) async {
+    return _sendCommandToTargets(
+      targets: targets,
+      send: (session) => session.setLedConfig(config),
+    );
+  }
+
+  /// Streams a fire-and-forget mouse report only to already-authenticated targets.
+  Future<void> sendMouseReportToTargets({
+    required Set<String> targetIds,
+    int buttons = 0,
+    int dx = 0,
+    int dy = 0,
+    int wheel = 0,
+    int pan = 0,
+  }) async {
+    final futures = <Future<void>>[];
+    for (final id in targetIds) {
+      final conn = _connections[id];
+      if (conn != null && conn.authenticated) {
+        futures.add(
+          conn.session
+              .sendMouseReport(
+                buttons: buttons,
+                dx: dx,
+                dy: dy,
+                wheel: wheel,
+                pan: pan,
+              )
+              .catchError((_) {}),
+        );
+      }
+    }
+    if (futures.isNotEmpty) {
+      await Future.wait(futures);
+    }
+  }
+
+  Future<List<DongleSendResult>> sendConsumerKeyToTargets({
+    required List<PairedGhostDevice> targets,
+    required int usageId,
+  }) async {
+    return _sendCommandToTargets(
+      targets: targets,
+      send: (session) => session.sendConsumerKey(usageId),
+    );
+  }
+
+  Future<List<DongleSendResult>> setJigglerToTargets({
+    required List<PairedGhostDevice> targets,
+    required bool enabled,
+    required int intervalSecs,
+  }) async {
+    return _sendCommandToTargets(
+      targets: targets,
+      send: (session) =>
+          session.setJiggler(enabled: enabled, intervalSecs: intervalSecs),
+    );
+  }
+
+  /// Sends CMD_SET_MOUSE_ENABLED only to already-authenticated targets
+  /// (never triggers a surprise BLE reconnect when leaving the Touchpad tab).
+  Future<List<DongleSendResult>> setMouseEnabledToTargets({
+    required List<PairedGhostDevice> targets,
+    required bool enabled,
+  }) async {
+    final active = targets.where((t) {
+      final c = _connections[t.id];
+      return c != null && c.authenticated;
+    }).toList();
+    if (active.isEmpty) return const [];
+    return Future.wait(
+      active.map((target) async {
+        final conn = _connections[target.id]!;
+        try {
+          final ack = await conn.session.setMouseEnabled(enabled);
+          conn.usbReady = ack.usbReady;
+          _stateChanged.add(null);
+          return DongleSendResult(
+            deviceId: target.id,
+            deviceName: target.displayName,
+            ack: ack,
+          );
+        } catch (e) {
+          return DongleSendResult(
+            deviceId: target.id,
+            deviceName: target.displayName,
+            error: e.toString(),
+          );
+        }
+      }),
+    );
+  }
+
+  Future<GhostSessionClient> _ensureSession(String deviceId) async {
+    var conn = _connections[deviceId];
+    if (conn == null || !conn.authenticated) {
+      await connectAndAuthenticate(deviceId);
+      conn = _connections[deviceId];
+    }
+    if (conn == null || !conn.authenticated) {
+      throw StateError('Not connected');
+    }
+    return conn.session;
+  }
+
+  Future<({bool enabled, int intervalSecs})> getJiggler(String deviceId) async {
+    final s = await _ensureSession(deviceId);
+    return s.getJiggler();
+  }
+
+  Future<GhostAck> sendFidoResponse(String deviceId, bool approved) async {
+    final s = await _ensureSession(deviceId);
+    return s.sendFidoResponse(approved);
+  }
+
+  Future<FidoInfo> getFidoInfo(String deviceId) async {
+    final s = await _ensureSession(deviceId);
+    return s.getFidoInfo();
+  }
+
+  Future<List<FidoResidentCred>> listFidoResidentCreds(String deviceId) async {
+    final s = await _ensureSession(deviceId);
+    final slots = await s.listFidoSlots();
+    final out = <FidoResidentCred>[];
+    for (final slot in slots.occupiedSlots) {
+      final cred = await s.readFidoCred(slot);
+      if (cred != null) {
+        out.add(cred);
+      }
+    }
+    return out;
+  }
+
+  Future<GhostAck> deleteFidoCred(String deviceId, int slot) async {
+    final s = await _ensureSession(deviceId);
+    return s.deleteFidoCred(slot);
+  }
+
+  Future<({FidoBackupState state, List<FidoResidentCred> creds})> exportFidoBackup(
+    String deviceId,
+  ) async {
+    final s = await _ensureSession(deviceId);
+    final st = await s.exportFidoState();
+    final slots = await s.listFidoSlots();
+    final creds = <FidoResidentCred>[];
+    for (final slot in slots.occupiedSlots) {
+      final cred = await s.readFidoCred(slot);
+      if (cred != null) {
+        creds.add(cred);
+      }
+    }
+    return (state: st, creds: creds);
+  }
+
+  Future<void> importFidoBackup(
+    String deviceId, {
+    required Uint8List masterSecret,
+    required int signCounter,
+    required List<FidoResidentCred> creds,
+  }) async {
+    final s = await _ensureSession(deviceId);
+    final stateAck = await s.importFidoState(
+      masterSecret: masterSecret,
+      signCounter: signCounter,
+      clearCreds: true,
+    );
+    if (stateAck.status != GhostAckStatus.ok) {
+      throw StateError('Failed to import FIDO2 state (${stateAck.status.name})');
+    }
+    for (final cred in creds) {
+      final credAck = await s.importFidoCred(cred);
+      if (credAck.status != GhostAckStatus.ok) {
+        throw StateError(
+          'Failed to import passkey ${cred.rpId} (${credAck.status.name})',
+        );
+      }
+    }
+  }
+
+  Future<GhostAck> resetDongle(String deviceId, int flags) async {
+    final s = await _ensureSession(deviceId);
+    return s.resetDongle(flags);
+  }
+
+  Future<DriveState> setDriveMode(
+    String deviceId,
+    DriveMode mode, {
+    int diskSizeMb = 64,
+  }) async {
+    final s = await _ensureSession(deviceId);
+    return s.setDriveMode(mode, diskSizeMb: diskSizeMb);
+  }
+
+  Future<DriveState> getDriveState(String deviceId) async {
+    final s = await _ensureSession(deviceId);
+    return s.getDriveState();
+  }
+
+  Future<Uint8List> readStorageSector(String deviceId, int lba) async {
+    final s = await _ensureSession(deviceId);
+    return s.readStorageSector(lba);
+  }
+
+  Future<GhostAck> writeStorageSector(
+    String deviceId,
+    int lba,
+    Uint8List sector512,
+  ) async {
+    final s = await _ensureSession(deviceId);
+    return s.writeStorageSector(lba, sector512);
+  }
+
+  Future<GhostAck> formatInternalStorage(String deviceId) async {
+    final s = await _ensureSession(deviceId);
+    return s.formatInternalStorage();
+  }
+
+  Future<List<DongleSendResult>> _sendCommandToTargets({
+    required List<PairedGhostDevice> targets,
+    required Future<GhostAck> Function(GhostSessionClient session) send,
+  }) async {
     if (targets.isEmpty) {
       throw StateError('No target dongles selected');
     }
@@ -402,7 +637,7 @@ class GhostBleService {
               error: 'Not connected',
             );
           }
-          final ack = await conn.session.setLedConfig(config);
+          final ack = await send(conn.session);
           conn.usbReady = ack.usbReady;
           _stateChanged.add(null);
           return DongleSendResult(
@@ -442,6 +677,7 @@ class GhostBleService {
     final conn = _connections.remove(deviceId);
     if (conn == null) return;
     conn.connStateSub.cancel();
+    conn.fidoSub.cancel();
     conn.session.dispose();
     _stateChanged.add(null);
   }
@@ -450,6 +686,7 @@ class GhostBleService {
     for (final id in _connections.keys.toList()) {
       _cleanupConnection(id);
     }
+    _fidoPrompts.close();
     _stateChanged.close();
   }
 }

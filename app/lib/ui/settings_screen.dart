@@ -2,10 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../main.dart';
+import '../models/fido_drive.dart';
 import '../state/app_controller.dart';
 import 'devices_screen.dart';
 import 'layouts_screen.dart';
 import 'led_settings_screen.dart';
+import 'passkeys_screen.dart';
+import 'presets_screen.dart';
 import 'widgets/layout_selector.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -76,6 +79,194 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _openResetDongleDialog() async {
+    final ctrl = widget.controller;
+    final paired = ctrl.pairedDevices;
+    if (paired.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No paired GHOST Dongle')),
+      );
+      return;
+    }
+
+    var targetId = ctrl.selectedTargets.isNotEmpty
+        ? ctrl.selectedTargets.first.id
+        : paired.first.id;
+    var wipePairing = true;
+    var wipeLed = true;
+    var wipeFido = false;
+    var wipeStorage = false;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) {
+          final anySelected = wipePairing || wipeLed || wipeFido || wipeStorage;
+          return AlertDialog(
+            title: const Text('Reset GHOST Dongle'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (paired.length > 1) ...[
+                    DropdownButtonFormField<String>(
+                      initialValue: targetId,
+                      decoration: const InputDecoration(labelText: 'Select Dongle'),
+                      items: paired
+                          .map(
+                            (d) => DropdownMenuItem(
+                              value: d.id,
+                              child: Text(d.displayName),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setDlg(() => targetId = v);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                  ] else ...[
+                    Text(
+                      'Target: ${paired.first.displayName}',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ActionChip(
+                        label: const Text('Keep FIDO2'),
+                        onPressed: () => setDlg(() {
+                          wipePairing = true;
+                          wipeLed = true;
+                          wipeFido = false;
+                          wipeStorage = false;
+                        }),
+                      ),
+                      ActionChip(
+                        label: const Text('Full Factory Reset'),
+                        onPressed: () => setDlg(() {
+                          wipePairing = true;
+                          wipeLed = true;
+                          wipeFido = true;
+                          wipeStorage = true;
+                        }),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text('Pairing Key'),
+                    subtitle: const Text('Unpairs phone & dongle'),
+                    value: wipePairing,
+                    onChanged: (v) => setDlg(() => wipePairing = v ?? false),
+                  ),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text('LED Configuration'),
+                    subtitle: const Text('Restores default colors & brightness'),
+                    value: wipeLed,
+                    onChanged: (v) => setDlg(() => wipeLed = v ?? false),
+                  ),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text('FIDO2 Security Key & Passkeys'),
+                    subtitle: const Text('Erases master secret & all 50 slots'),
+                    value: wipeFido,
+                    onChanged: (v) => setDlg(() => wipeFido = v ?? false),
+                  ),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text('Internal 1.5 MB USB Drive'),
+                    subtitle: const Text('Formats drive & erases stored files'),
+                    value: wipeStorage,
+                    onChanged: (v) => setDlg(() => wipeStorage = v ?? false),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: GhostColors.danger),
+                onPressed: anySelected ? () => Navigator.pop(ctx, true) : null,
+                child: const Text('Continue'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    final selectedNames = <String>[
+      if (wipePairing) 'Pairing Key',
+      if (wipeLed) 'LED Configuration',
+      if (wipeFido) 'FIDO2 Security Key & Passkeys',
+      if (wipeStorage) 'Internal 1.5 MB USB Drive',
+    ];
+    final targetDev = paired.firstWhere((d) => d.id == targetId);
+
+    final finalConfirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Confirm Dongle Wipe'),
+        content: Text(
+          'Erase on ${targetDev.displayName}:\n'
+          '${selectedNames.map((n) => '• $n').join('\n')}\n\n'
+          'This action cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: GhostColors.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Reset Now'),
+          ),
+        ],
+      ),
+    );
+
+    if (finalConfirm != true) return;
+
+    var flags = 0;
+    if (wipePairing) flags |= ResetDongleFlags.pairing;
+    if (wipeLed) flags |= ResetDongleFlags.led;
+    if (wipeFido) flags |= ResetDongleFlags.fido;
+    if (wipeStorage) flags |= ResetDongleFlags.storage;
+
+    try {
+      await ctrl.resetDongle(targetId, flags);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Reset completed on ${targetDev.displayName}')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Reset failed: $e')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -142,6 +333,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ),
+              const SizedBox(height: 8),
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.fingerprint_rounded),
+                  title: const Text('Security Key (FIDO2 / Passkeys)'),
+                  subtitle: Text(
+                    ctrl.fidoInfo == null
+                        ? 'Manage up to 50 resident passkeys & encrypted backups'
+                        : '${ctrl.fidoInfo!.residentCount}/${ctrl.fidoInfo!.maxResident} resident passkeys · ${ctrl.fidoInfo!.signCounter} signatures',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: GhostColors.textSecondary,
+                    ),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => PasskeysScreen(controller: ctrl),
+                    ),
+                  ),
+                ),
+              ),
               const SizedBox(height: 24),
               const Text(
                 'Keyboard',
@@ -167,6 +380,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => LayoutsScreen(controller: ctrl),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.widgets_outlined),
+                  title: const Text('Quick Presets & Home Widget'),
+                  subtitle: Text(
+                    '${ctrl.presets.length} preset(s) · Encrypted sequences & 4×4 Android widget',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: GhostColors.textSecondary,
+                    ),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => PresetsScreen(controller: ctrl),
                     ),
                   ),
                 ),
@@ -250,6 +483,112 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 label: '${s.keystrokeDelayMs} ms',
                 onChanged: (v) => ctrl.updateSettings(
                   s.copyWith(keystrokeDelayMs: v.round()),
+                ),
+              ),
+              const Divider(height: 32),
+              const Text(
+                'Touchpad & Mouse',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: GhostColors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Cursor sensitivity',
+                    style: TextStyle(fontSize: 14),
+                  ),
+                  Text(
+                    '${s.touchpadSensitivity.toStringAsFixed(1)}×',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              Slider(
+                value: s.touchpadSensitivity.clamp(0.5, 4.0),
+                min: 0.5,
+                max: 4.0,
+                divisions: 35,
+                label: '${s.touchpadSensitivity.toStringAsFixed(1)}×',
+                onChanged: (v) => ctrl.updateSettings(
+                  s.copyWith(touchpadSensitivity: v),
+                ),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Scroll speed',
+                    style: TextStyle(fontSize: 14),
+                  ),
+                  Text(
+                    '${s.scrollSensitivity.toStringAsFixed(1)}×',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              Slider(
+                value: s.scrollSensitivity.clamp(0.3, 3.0),
+                min: 0.3,
+                max: 3.0,
+                divisions: 27,
+                label: '${s.scrollSensitivity.toStringAsFixed(1)}×',
+                onChanged: (v) => ctrl.updateSettings(
+                  s.copyWith(scrollSensitivity: v),
+                ),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Natural scrolling',
+                  style: TextStyle(fontSize: 14),
+                ),
+                subtitle: const Text(
+                  'Matches phone & laptop trackpad scroll direction.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: GhostColors.textSecondary,
+                  ),
+                ),
+                value: s.naturalScroll,
+                onChanged: (val) => ctrl.updateSettings(
+                  s.copyWith(naturalScroll: val),
+                ),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Mouse jiggler interval',
+                    style: TextStyle(fontSize: 14),
+                  ),
+                  Text(
+                    '${s.jigglerIntervalSecs} s',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              Slider(
+                value: s.jigglerIntervalSecs.clamp(5, 120).toDouble(),
+                min: 5,
+                max: 120,
+                divisions: 23,
+                label: '${s.jigglerIntervalSecs} s',
+                onChanged: (v) => ctrl.updateSettings(
+                  s.copyWith(jigglerIntervalSecs: v.round()),
                 ),
               ),
               const Divider(height: 32),
@@ -340,6 +679,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ],
+              const Divider(height: 36),
+              const Text(
+                'Danger Zone',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: GhostColors.danger,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Card(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(
+                    color: GhostColors.danger.withValues(alpha: 0.45),
+                  ),
+                ),
+                child: ListTile(
+                  leading: const Icon(
+                    Icons.delete_forever_rounded,
+                    color: GhostColors.danger,
+                  ),
+                  title: const Text(
+                    'Reset GHOST Dongle',
+                    style: TextStyle(color: GhostColors.danger),
+                  ),
+                  subtitle: const Text(
+                    'Selectively wipe pairing, LED config, FIDO2 keys, or internal drive.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: GhostColors.textSecondary,
+                    ),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: _openResetDongleDialog,
+                ),
+              ),
             ],
           );
         },

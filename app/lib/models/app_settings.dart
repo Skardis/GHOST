@@ -9,6 +9,12 @@ class AppSettings {
     this.enabledLayoutIds = BuiltInLayouts.defaultEnabledIds,
     this.pressEnterAfterTyping = true,
     this.keystrokeDelayMs = 12,
+    this.touchpadSensitivity = 1.6,
+    this.scrollSensitivity = 1.0,
+    this.naturalScroll = true,
+    this.jigglerIntervalSecs = 30,
+    this.pointerMode = 'touchpad',
+    this.directWifiCapacityMb = 64,
   });
 
   final bool bitwardenEnabled;
@@ -18,6 +24,17 @@ class AppSettings {
   final List<String> enabledLayoutIds;
   final bool pressEnterAfterTyping;
   final int keystrokeDelayMs;
+  final double touchpadSensitivity;
+  final double scrollSensitivity;
+  final bool naturalScroll;
+  final int jigglerIntervalSecs;
+  final String pointerMode; // 'touchpad' | 'mouse'
+  final int directWifiCapacityMb;
+
+  static int normalizeDriveCapacity(int mb) {
+    if (mb == 128 || mb == 256) return mb;
+    return 64;
+  }
 
   AppSettings copyWith({
     bool? bitwardenEnabled,
@@ -27,7 +44,16 @@ class AppSettings {
     List<String>? enabledLayoutIds,
     bool? pressEnterAfterTyping,
     int? keystrokeDelayMs,
+    double? touchpadSensitivity,
+    double? scrollSensitivity,
+    bool? naturalScroll,
+    int? jigglerIntervalSecs,
+    String? pointerMode,
+    int? directWifiCapacityMb,
   }) {
+    final normalizedMode = pointerMode == 'mouse'
+        ? 'mouse'
+        : (pointerMode == 'touchpad' ? 'touchpad' : this.pointerMode);
     return AppSettings(
       bitwardenEnabled: bitwardenEnabled ?? this.bitwardenEnabled,
       bitwardenServerUrl: bitwardenServerUrl ?? this.bitwardenServerUrl,
@@ -37,6 +63,17 @@ class AppSettings {
       pressEnterAfterTyping:
           pressEnterAfterTyping ?? this.pressEnterAfterTyping,
       keystrokeDelayMs: (keystrokeDelayMs ?? this.keystrokeDelayMs).clamp(2, 50),
+      touchpadSensitivity:
+          (touchpadSensitivity ?? this.touchpadSensitivity).clamp(0.5, 4.0),
+      scrollSensitivity:
+          (scrollSensitivity ?? this.scrollSensitivity).clamp(0.3, 3.0),
+      naturalScroll: naturalScroll ?? this.naturalScroll,
+      jigglerIntervalSecs:
+          (jigglerIntervalSecs ?? this.jigglerIntervalSecs).clamp(5, 120),
+      pointerMode: normalizedMode,
+      directWifiCapacityMb: normalizeDriveCapacity(
+        directWifiCapacityMb ?? this.directWifiCapacityMb,
+      ),
     );
   }
 }

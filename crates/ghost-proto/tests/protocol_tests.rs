@@ -1,7 +1,16 @@
+use ghost_proto::cbor::{CborReader, CborWriter};
 use ghost_proto::command::{
-    decode_command, decode_response, encode_ack, encode_led_config_response,
-    encode_set_led_config, encode_type_keystrokes, AckResponse, AckStatus, Command, Keystroke,
-    LedConfig, LedMode, Response, CMD_TYPE_KEYSTROKES,
+    decode_command, decode_response, encode_ack, encode_consumer_key, encode_drive_state,
+    encode_fido_info_response, encode_fido_prompt, encode_jiggler_state_response,
+    encode_led_config_response, encode_mouse_report, encode_sector_data_response,
+    encode_set_jiggler, encode_set_led_config, encode_set_mouse_enabled, encode_type_keystrokes,
+    encode_fido_cred_empty, encode_fido_cred_response, encode_fido_slots_response,
+    encode_fido_state_response, AckResponse, AckStatus, CMD_FIDO_DELETE_CRED,
+    CMD_FIDO_EXPORT_STATE, CMD_FIDO_IMPORT_CRED, CMD_FIDO_IMPORT_STATE, CMD_FIDO_LIST_SLOTS,
+    CMD_FIDO_READ_CRED, CMD_RESET_DONGLE, RESET_FLAG_FIDO, RESET_FLAG_PAIRING,
+    RSP_FIDO_CRED, RSP_FIDO_SLOTS, RSP_FIDO_STATE,
+    Command, DriveMode, DriveState, FidoAction, FidoInfo, FidoPrompt, JigglerConfig, Keystroke,
+    LedConfig, LedMode, MouseReport, Response, CMD_TYPE_KEYSTROKES, SECTOR_SIZE,
 };
 use ghost_proto::crypto::{
     compute_transcript, derive_pairing_material, derive_session_material, encrypt_frame,
@@ -9,7 +18,7 @@ use ghost_proto::crypto::{
 };
 use ghost_proto::framing::{encode_chunks, ChunkReassembler, FramingError, MAX_MSG_LEN};
 use ghost_proto::session::{ClientSession, ServerSession, SessionError};
-use heapless::Vec;
+use heapless::{String as HeaplessString, Vec};
 
 #[test]
 fn chunk_framing_roundtrip_multiple_mtus() {
@@ -261,6 +270,228 @@ fn led_config_command_and_response_roundtrip() {
 
     let rsp_bytes = encode_led_config_response(&cfg);
     assert_eq!(decode_response(&rsp_bytes).unwrap(), Response::LedConfig(cfg));
+}
+
+#[test]
+fn mouse_consumer_and_jiggler_roundtrip() {
+    let report = MouseReport {
+        buttons: 0x05,
+        dx: -18,
+        dy: 42,
+        wheel: -3,
+        pan: 2,
+    };
+    let mouse_cmd = encode_mouse_report(&report);
+    assert_eq!(decode_command(&mouse_cmd).unwrap(), Command::MouseReport(report));
+
+    let media_cmd = encode_consumer_key(0x00CD);
+    assert_eq!(decode_command(&media_cmd).unwrap(), Command::ConsumerKey(0x00CD));
+
+    let jiggler = JigglerConfig {
+        enabled: true,
+        interval_secs: 45,
+    };
+    let set_jig = encode_set_jiggler(&jiggler);
+    assert_eq!(decode_command(&set_jig).unwrap(), Command::SetJiggler(jiggler));
+    assert_eq!(decode_command(&[0x09]).unwrap(), Command::GetJiggler);
+
+    let rsp_jig = encode_jiggler_state_response(&jiggler);
+    assert_eq!(
+        decode_response(&rsp_jig).unwrap(),
+        Response::JigglerState(jiggler)
+    );
+}
+
+#[test]
+fn cbor_and_fido_drive_roundtrip() {
+    let mut cbor_buf = [0u8; 128];
+    let mut w = CborWriter::new(&mut cbor_buf);
+    w.write_map_header(3).unwrap();
+    w.write_int(1).unwrap();
+    w.write_text("github.com").unwrap();
+    w.write_int(-7).unwrap();
+    w.write_bool(true).unwrap();
+    w.write_text("id").unwrap();
+    w.write_bytes(&[0xAA, 0xBB, 0xCC]).unwrap();
+    let written_len = w.len();
+
+    let mut r = CborReader::new(&cbor_buf[..written_len]);
+    assert_eq!(r.read_map_header().unwrap(), 3);
+    assert_eq!(r.read_int().unwrap(), 1);
+    assert_eq!(r.read_text().unwrap(), "github.com");
+    assert_eq!(r.read_int().unwrap(), -7);
+    assert!(r.read_bool().unwrap());
+    assert_eq!(r.read_text().unwrap(), "id");
+    assert_eq!(r.read_bytes().unwrap(), &[0xAA, 0xBB, 0xCC]);
+
+    // FIDO & Drive command decoding
+    assert_eq!(
+        decode_command(&[0x0A, 0x01]).unwrap(),
+        Command::FidoResponse(true)
+    );
+    assert_eq!(
+        decode_command(&[0x0B, 0x02, 0x80, 0x00]).unwrap(),
+        Command::SetDriveMode {
+            mode: DriveMode::DirectWifi,
+            disk_size_mb: 128
+        }
+    );
+    assert_eq!(
+        decode_command(&[0x0D, 0x05, 0x00, 0x00, 0x00]).unwrap(),
+        Command::StorageReadSector(5)
+    );
+    assert_eq!(
+        decode_command(&encode_set_mouse_enabled(true)).unwrap(),
+        Command::SetMouseEnabled(true)
+    );
+    assert_eq!(
+        decode_command(&encode_set_mouse_enabled(false)).unwrap(),
+        Command::SetMouseEnabled(false)
+    );
+    assert_eq!(
+        decode_command(&[CMD_FIDO_READ_CRED, 7]).unwrap(),
+        Command::FidoReadCred(7)
+    );
+    assert_eq!(
+        decode_command(&[CMD_FIDO_LIST_SLOTS]).unwrap(),
+        Command::FidoListSlots
+    );
+    assert_eq!(
+        decode_command(&[CMD_FIDO_DELETE_CRED, 12]).unwrap(),
+        Command::FidoDeleteCred(12)
+    );
+    assert_eq!(
+        decode_command(&[CMD_FIDO_EXPORT_STATE]).unwrap(),
+        Command::FidoExportState
+    );
+    let mut import_state = [0u8; 38];
+    import_state[0] = CMD_FIDO_IMPORT_STATE;
+    import_state[1..33].copy_from_slice(&[0xAAu8; 32]);
+    import_state[33..37].copy_from_slice(&77u32.to_le_bytes());
+    import_state[37] = 1;
+    assert_eq!(
+        decode_command(&import_state).unwrap(),
+        Command::FidoImportState {
+            master_secret: [0xAAu8; 32],
+            sign_counter: 77,
+            clear_creds: true,
+        }
+    );
+    let mut import_cred = std::vec![CMD_FIDO_IMPORT_CRED];
+    import_cred.extend_from_slice(&[0x11u8; 32]);
+    import_cred.extend_from_slice(&[0x22u8; 16]);
+    import_cred.push(2);
+    import_cred.extend_from_slice(b"u1");
+    import_cred.push(10);
+    import_cred.extend_from_slice(b"github.com");
+    import_cred.push(7);
+    import_cred.extend_from_slice(b"skardis");
+    assert_eq!(
+        decode_command(&import_cred).unwrap(),
+        Command::FidoImportCred {
+            rp_id_hash: [0x11u8; 32],
+            cred_nonce: [0x22u8; 16],
+            user_id: b"u1",
+            rp_id: b"github.com",
+            user_name: b"skardis",
+        }
+    );
+    assert_eq!(
+        decode_command(&[CMD_RESET_DONGLE, RESET_FLAG_PAIRING | RESET_FLAG_FIDO]).unwrap(),
+        Command::ResetDongle(RESET_FLAG_PAIRING | RESET_FLAG_FIDO)
+    );
+
+    // New FIDO response encoders
+    let mut slots_buf: Vec<u8, 64> = Vec::new();
+    encode_fido_slots_response(50, &[0, 3, 49], &mut slots_buf).unwrap();
+    assert_eq!(slots_buf.as_slice(), &[RSP_FIDO_SLOTS, 50, 3, 0, 3, 49]);
+    assert_eq!(encode_fido_cred_empty(4), [RSP_FIDO_CRED, 4, 0]);
+    let mut cred_buf: Vec<u8, 256> = Vec::new();
+    encode_fido_cred_response(
+        2,
+        &[0x33u8; 32],
+        &[0x44u8; 16],
+        b"uid",
+        b"example.com",
+        b"alice",
+        &mut cred_buf,
+    )
+    .unwrap();
+    assert_eq!(cred_buf[0], RSP_FIDO_CRED);
+    assert_eq!(cred_buf[1], 2);
+    assert_eq!(cred_buf[2], 1);
+    let state_rsp = encode_fido_state_response(&[0x55u8; 32], 99);
+    assert_eq!(state_rsp[0], RSP_FIDO_STATE);
+    assert_eq!(&state_rsp[1..33], &[0x55u8; 32]);
+    assert_eq!(
+        u32::from_le_bytes([state_rsp[33], state_rsp[34], state_rsp[35], state_rsp[36]]),
+        99
+    );
+
+    // Response roundtrips
+    let mut rp_id = HeaplessString::new();
+    let _ = rp_id.push_str("github.com");
+    let mut user_name = HeaplessString::new();
+    let _ = user_name.push_str("skardis");
+    let prompt = FidoPrompt {
+        action: FidoAction::MakeCredential,
+        rp_id,
+        user_name,
+    };
+    let mut msg_buf: Vec<u8, 256> = Vec::new();
+    encode_fido_prompt(&prompt, &mut msg_buf).unwrap();
+    assert_eq!(
+        decode_response(&msg_buf).unwrap(),
+        Response::FidoPrompt(prompt)
+    );
+    let dismiss_prompt = FidoPrompt {
+        action: FidoAction::Dismiss,
+        rp_id: HeaplessString::new(),
+        user_name: HeaplessString::new(),
+    };
+    encode_fido_prompt(&dismiss_prompt, &mut msg_buf).unwrap();
+    assert_eq!(
+        decode_response(&msg_buf).unwrap(),
+        Response::FidoPrompt(dismiss_prompt)
+    );
+
+    let mut ssid = HeaplessString::new();
+    let _ = ssid.push_str("GHOST-CA78");
+    let mut pass = HeaplessString::new();
+    let _ = pass.push_str("secretpass123456");
+    let dstate = DriveState {
+        mode: DriveMode::DirectWifi,
+        mounted: true,
+        wifi_ready: true,
+        disk_sectors: 131072,
+        ssid,
+        pass,
+        token: [0x5Au8; 16],
+    };
+    encode_drive_state(&dstate, &mut msg_buf).unwrap();
+    assert_eq!(
+        decode_response(&msg_buf).unwrap(),
+        Response::DriveState(dstate)
+    );
+
+    let info = FidoInfo {
+        resident_count: 3,
+        max_resident: 16,
+        sign_counter: 42,
+    };
+    let info_bytes = encode_fido_info_response(&info);
+    assert_eq!(decode_response(&info_bytes).unwrap(), Response::FidoInfo(info));
+
+    let sec = [0x42u8; SECTOR_SIZE];
+    let mut sec_buf: Vec<u8, 600> = Vec::new();
+    encode_sector_data_response(19, &sec, &mut sec_buf).unwrap();
+    match decode_response(&sec_buf).unwrap() {
+        Response::SectorData { lba, data } => {
+            assert_eq!(lba, 19);
+            assert_eq!(data, &sec[..]);
+        }
+        _ => panic!("expected SectorData"),
+    }
 }
 
 fn hex(bytes: &[u8]) -> std::string::String {

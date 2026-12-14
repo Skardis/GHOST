@@ -1,0 +1,827 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../main.dart';
+import '../state/app_controller.dart';
+
+class TouchpadScreen extends StatefulWidget {
+  const TouchpadScreen({super.key, required this.controller});
+
+  final AppController controller;
+
+  @override
+  State<TouchpadScreen> createState() => _TouchpadScreenState();
+}
+
+class _TouchpadScreenState extends State<TouchpadScreen> {
+  final Map<int, Offset> _pointers = {};
+  final Map<int, Offset> _downPositions = {};
+  final Map<int, double> _maxTravel = {};
+
+  DateTime? _gestureStart;
+  DateTime? _lastSingleTapAt;
+  int _maxFingerCount = 0;
+
+  bool _doubleTapDragPending = false;
+  bool _doubleTapDragActive = false;
+
+  double _threeFingerDx = 0;
+  double _threeFingerDy = 0;
+  bool _threeFingerFired = false;
+
+  bool _mouseLeftDown = false;
+  bool _mouseRightDown = false;
+
+  double _accumDx = 0;
+  double _accumDy = 0;
+  double _accumWheel = 0;
+  double _accumPan = 0;
+  Timer? _flushTimer;
+
+  bool _jigglerBusy = false;
+  bool _connecting = false;
+
+  @override
+  void dispose() {
+    _flushTimer?.cancel();
+    super.dispose();
+  }
+
+  int get _currentButtons {
+    var mask = 0;
+    if (_mouseLeftDown || _doubleTapDragActive) mask |= 0x01;
+    if (_mouseRightDown) mask |= 0x02;
+    return mask;
+  }
+
+  bool get _hasConnectedTarget {
+    final ids = widget.controller.selectedTargetIds;
+    return ids.any(widget.controller.ble.authenticatedIds.contains);
+  }
+
+  void _scheduleFlush() {
+    if (_flushTimer?.isActive ?? false) return;
+    _flushTimer = Timer(const Duration(milliseconds: 20), _flushDeltas);
+  }
+
+  Future<void> _flushDeltas() async {
+    _flushTimer?.cancel();
+    if (!mounted || !_hasConnectedTarget) {
+      _accumDx = 0;
+      _accumDy = 0;
+      _accumWheel = 0;
+      _accumPan = 0;
+      return;
+    }
+
+    final dx = _accumDx.truncate().clamp(-127, 127);
+    final dy = _accumDy.truncate().clamp(-127, 127);
+    final wheel = _accumWheel.truncate().clamp(-127, 127);
+    final pan = _accumPan.truncate().clamp(-127, 127);
+
+    _accumDx -= dx;
+    _accumDy -= dy;
+    _accumWheel -= wheel;
+    _accumPan -= pan;
+
+    if (dx == 0 && dy == 0 && wheel == 0 && pan == 0) return;
+
+    await widget.controller.sendMouseReport(
+      buttons: _currentButtons,
+      dx: dx,
+      dy: dy,
+      wheel: wheel,
+      pan: pan,
+    );
+
+    if (_accumDx.abs() >= 1 ||
+        _accumDy.abs() >= 1 ||
+        _accumWheel.abs() >= 1 ||
+        _accumPan.abs() >= 1) {
+      _scheduleFlush();
+    }
+  }
+
+  Future<void> _sendButtonState() async {
+    if (!_hasConnectedTarget) return;
+    await widget.controller.sendMouseReport(buttons: _currentButtons);
+  }
+
+  Future<void> _sendClick(int buttonBit) async {
+    if (!_hasConnectedTarget) return;
+    HapticFeedback.selectionClick();
+    await widget.controller.sendMouseReport(buttons: _currentButtons | buttonBit);
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+    await widget.controller.sendMouseReport(buttons: _currentButtons);
+  }
+
+  void _onPointerDown(PointerDownEvent e) {
+    final now = DateTime.now();
+    if (_pointers.isEmpty) {
+      _gestureStart = now;
+      _maxFingerCount = 0;
+      _downPositions.clear();
+      _maxTravel.clear();
+
+      if (widget.controller.settings.pointerMode == 'touchpad' &&
+          _lastSingleTapAt != null &&
+          now.difference(_lastSingleTapAt!).inMilliseconds <= 260) {
+        _doubleTapDragPending = true;
+      } else {
+        _doubleTapDragPending = false;
+      }
+      _doubleTapDragActive = false;
+    } else {
+      _doubleTapDragPending = false;
+    }
+
+    _pointers[e.pointer] = e.localPosition;
+    _downPositions[e.pointer] = e.localPosition;
+    _maxTravel[e.pointer] = 0;
+    if (_pointers.length > _maxFingerCount) {
+      _maxFingerCount = _pointers.length;
+    }
+    if (_pointers.length == 3) {
+      _threeFingerDx = 0;
+      _threeFingerDy = 0;
+      _threeFingerFired = false;
+    }
+  }
+
+  void _onPointerMove(PointerMoveEvent e) {
+    final prev = _pointers[e.pointer];
+    if (prev == null) return;
+
+    final delta = e.localPosition - prev;
+    _pointers[e.pointer] = e.localPosition;
+
+    final start = _downPositions[e.pointer] ?? e.localPosition;
+    final dist = (e.localPosition - start).distance;
+    if (dist > (_maxTravel[e.pointer] ?? 0)) {
+      _maxTravel[e.pointer] = dist;
+    }
+
+    if (!_hasConnectedTarget) return;
+
+    final s = widget.controller.settings;
+    final pointerCount = _pointers.length;
+
+    if (pointerCount == 1 && _maxFingerCount < 3) {
+      if (_doubleTapDragPending && !_doubleTapDragActive && dist > 6.0) {
+        _doubleTapDragActive = true;
+        _doubleTapDragPending = false;
+        HapticFeedback.selectionClick();
+        _sendButtonState();
+      }
+      final speed = delta.distance;
+      final accel = 1.0 + (speed / 28.0).clamp(0.0, 1.3);
+      final scale = s.touchpadSensitivity * accel;
+      _accumDx += delta.dx * scale;
+      _accumDy += delta.dy * scale;
+      _scheduleFlush();
+    } else if (pointerCount == 2 &&
+        _maxFingerCount < 3 &&
+        s.pointerMode == 'touchpad') {
+      final scrollSign = s.naturalScroll ? 1.0 : -1.0;
+      final panSign = s.naturalScroll ? -1.0 : 1.0;
+      final scrollScale = 0.22 * s.scrollSensitivity;
+      _accumWheel += (delta.dy / 2.0) * scrollScale * scrollSign;
+      _accumPan += (delta.dx / 2.0) * scrollScale * panSign;
+      _scheduleFlush();
+    } else if (pointerCount == 3 && s.pointerMode == 'touchpad') {
+      _threeFingerDx += delta.dx / 3.0;
+      _threeFingerDy += delta.dy / 3.0;
+      if (!_threeFingerFired &&
+          (_threeFingerDx.abs() >= 42.0 || _threeFingerDy.abs() >= 42.0)) {
+        _threeFingerFired = true;
+        HapticFeedback.mediumImpact();
+        if (_threeFingerDx.abs() > _threeFingerDy.abs()) {
+          // GNOME workspace switch: Ctrl+Alt+Right (0x4F) / Ctrl+Alt+Left (0x50)
+          final goRight =
+              s.naturalScroll ? (_threeFingerDx < 0) : (_threeFingerDx > 0);
+          widget.controller.sendRawKeystroke(0x05, goRight ? 0x4F : 0x50);
+        } else if (_threeFingerDy < 0) {
+          // Swipe up: Super -> GNOME Activities Overview
+          widget.controller.sendRawKeystroke(0x08, 0x00);
+        } else {
+          // Swipe down: Escape -> Exit Overview
+          widget.controller.sendRawKeystroke(0x00, 0x29);
+        }
+      }
+    }
+  }
+
+  void _onPointerUpOrCancel(PointerEvent e) {
+    _pointers.remove(e.pointer);
+
+    if (_pointers.isNotEmpty) return;
+
+    _flushDeltas();
+
+    final start = _gestureStart;
+    final elapsedMs =
+        start != null ? DateTime.now().difference(start).inMilliseconds : 9999;
+    final maxDist = _maxTravel.values.fold<double>(
+      0,
+      (best, v) => v > best ? v : best,
+    );
+
+    if (_doubleTapDragActive) {
+      _doubleTapDragActive = false;
+      _doubleTapDragPending = false;
+      _sendButtonState();
+      return;
+    }
+    _doubleTapDragPending = false;
+
+    if (_maxFingerCount >= 3) {
+      return;
+    }
+
+    final isTouchpad = widget.controller.settings.pointerMode == 'touchpad';
+    if (isTouchpad && elapsedMs <= 220 && maxDist < 12.0 && _maxFingerCount == 1) {
+      _lastSingleTapAt = DateTime.now();
+      _sendClick(0x01);
+    } else if (isTouchpad &&
+        elapsedMs <= 260 &&
+        maxDist < 16.0 &&
+        _maxFingerCount == 2) {
+      _lastSingleTapAt = null;
+      _sendClick(0x02);
+    }
+  }
+
+  Future<void> _connectPrimary() async {
+    final ctrl = widget.controller;
+    final targets =
+        ctrl.selectedTargets.isNotEmpty ? ctrl.selectedTargets : ctrl.pairedDevices;
+    if (targets.isEmpty) {
+      _showToast('Pair a GHOST Dongle in Settings first.');
+      return;
+    }
+    setState(() => _connecting = true);
+    try {
+      for (final t in targets) {
+        await ctrl.connectDevice(t.id);
+      }
+      await ctrl.syncJigglerState();
+      await ctrl.setUsbMouseEnabled(true);
+    } catch (e) {
+      _showToast('$e');
+    } finally {
+      if (mounted) setState(() => _connecting = false);
+    }
+  }
+
+  Future<void> _toggleJiggler() async {
+    if (_jigglerBusy) return;
+    setState(() => _jigglerBusy = true);
+    try {
+      final next = !widget.controller.jigglerEnabled;
+      final results = await widget.controller.setJigglerEnabled(next);
+      if (results.any((r) => r.ok)) {
+        HapticFeedback.selectionClick();
+      } else {
+        final err = results.map((r) => r.error).whereType<String>().join(', ');
+        _showToast(err.isEmpty ? 'Failed to update jiggler' : err);
+      }
+    } catch (e) {
+      _showToast('$e');
+    } finally {
+      if (mounted) setState(() => _jigglerBusy = false);
+    }
+  }
+
+  void _showToast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final ctrl = widget.controller;
+        final s = ctrl.settings;
+        final isMouseMode = s.pointerMode == 'mouse';
+        final connected = _hasConnectedTarget;
+
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+          child: Column(
+            children: [
+              // Compact mode & jiggler toolbar
+              Row(
+                children: [
+                  Expanded(
+                    child: Container(
+                      height: 38,
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        color: GhostColors.surface,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: GhostColors.border),
+                      ),
+                      child: Row(
+                        children: [
+                          _ModeTab(
+                            label: 'Touchpad',
+                            icon: Icons.touch_app_outlined,
+                            selected: !isMouseMode,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              ctrl.updateSettings(
+                                s.copyWith(pointerMode: 'touchpad'),
+                              );
+                            },
+                          ),
+                          _ModeTab(
+                            label: 'Mouse',
+                            icon: Icons.mouse_outlined,
+                            selected: isMouseMode,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              ctrl.updateSettings(
+                                s.copyWith(pointerMode: 'mouse'),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _JigglerChip(
+                    enabled: ctrl.jigglerEnabled,
+                    busy: _jigglerBusy,
+                    intervalSecs: s.jigglerIntervalSecs,
+                    onTap: _toggleJiggler,
+                  ),
+                  if (!connected) ...[
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      height: 38,
+                      child: FilledButton(
+                        onPressed: _connecting ? null : _connectPrimary,
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        child: _connecting
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: GhostColors.bg,
+                                ),
+                              )
+                            : const Text('Connect', style: TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 10),
+              // Main maximum-area touch surface
+              Expanded(
+                child: Listener(
+                  behavior: HitTestBehavior.opaque,
+                  onPointerDown: _onPointerDown,
+                  onPointerMove: _onPointerMove,
+                  onPointerUp: _onPointerUpOrCancel,
+                  onPointerCancel: _onPointerUpOrCancel,
+                  child: Container(
+                    width: double.infinity,
+                    decoration: BoxDecoration(
+                      color: GhostColors.surface,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: _doubleTapDragActive
+                            ? GhostColors.textPrimary
+                            : GhostColors.border,
+                      ),
+                    ),
+                    child: Stack(
+                      children: [
+                        if (!connected)
+                          Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  isMouseMode
+                                      ? Icons.mouse_outlined
+                                      : Icons.touch_app_outlined,
+                                  size: 32,
+                                  color: GhostColors.textSecondary,
+                                ),
+                                const SizedBox(height: 8),
+                                const Text(
+                                  'Tap Connect above to control PC cursor',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: GhostColors.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        Positioned(
+                          left: 14,
+                          right: 14,
+                          bottom: 12,
+                          child: Text(
+                            isMouseMode
+                                ? 'Slide to move cursor'
+                                : 'Tap: Left · 2-finger tap: Right · 2-finger drag: Scroll\nDouble-tap hold: Drag · 3-finger swipe: Workspaces / Overview',
+                            textAlign: TextAlign.center,
+                            softWrap: true,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              height: 1.35,
+                              color: GhostColors.textSecondary
+                                  .withValues(alpha: 0.72),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              if (!isMouseMode) ...[
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 38,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _GnomeQuickButton(
+                          icon: Icons.chevron_left_rounded,
+                          label: 'Desk',
+                          enabled: connected,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            ctrl.sendRawKeystroke(0x05, 0x50);
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _GnomeQuickButton(
+                          icon: Icons.grid_view_rounded,
+                          label: 'Overview',
+                          enabled: connected,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            ctrl.sendRawKeystroke(0x08, 0x00);
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _GnomeQuickButton(
+                          icon: Icons.chevron_right_rounded,
+                          label: 'Desk',
+                          iconAfterLabel: true,
+                          enabled: connected,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            ctrl.sendRawKeystroke(0x05, 0x4F);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (isMouseMode) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 92,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        flex: 3,
+                        child: _MouseHoldButton(
+                          label: 'Left',
+                          pressed: _mouseLeftDown,
+                          onPressChanged: (down) {
+                            _mouseLeftDown = down;
+                            if (down) HapticFeedback.selectionClick();
+                            setState(() {});
+                            _sendButtonState();
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 2,
+                        child: _ScrollWheelStrip(
+                          naturalScroll: s.naturalScroll,
+                          sensitivity: s.scrollSensitivity,
+                          onScrollDelta: (wheelDelta) {
+                            if (!connected) return;
+                            _accumWheel += wheelDelta;
+                            _scheduleFlush();
+                          },
+                          onMiddleClick: () => _sendClick(0x04),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 3,
+                        child: _MouseHoldButton(
+                          label: 'Right',
+                          pressed: _mouseRightDown,
+                          onPressChanged: (down) {
+                            _mouseRightDown = down;
+                            if (down) HapticFeedback.selectionClick();
+                            setState(() {});
+                            _sendButtonState();
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _GnomeQuickButton extends StatelessWidget {
+  const _GnomeQuickButton({
+    required this.icon,
+    required this.label,
+    required this.enabled,
+    required this.onTap,
+    this.iconAfterLabel = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool enabled;
+  final VoidCallback onTap;
+  final bool iconAfterLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = enabled
+        ? GhostColors.textPrimary
+        : GhostColors.textSecondary.withValues(alpha: 0.45);
+    return InkWell(
+      onTap: enabled ? onTap : null,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        height: 38,
+        decoration: BoxDecoration(
+          color: GhostColors.surface,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: GhostColors.border),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: iconAfterLabel
+              ? [
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: fg,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(icon, size: 17, color: fg),
+                ]
+              : [
+                  Icon(icon, size: 17, color: fg),
+                  const SizedBox(width: 4),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: fg,
+                    ),
+                  ),
+                ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ModeTab extends StatelessWidget {
+  const _ModeTab({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          height: double.infinity,
+          decoration: BoxDecoration(
+            color: selected ? GhostColors.surfaceHigh : Colors.transparent,
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 15,
+                color: selected
+                    ? GhostColors.textPrimary
+                    : GhostColors.textSecondary,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: selected
+                      ? GhostColors.textPrimary
+                      : GhostColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _JigglerChip extends StatelessWidget {
+  const _JigglerChip({
+    required this.enabled,
+    required this.busy,
+    required this.intervalSecs,
+    required this.onTap,
+  });
+
+  final bool enabled;
+  final bool busy;
+  final int intervalSecs;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: busy ? null : onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        height: 38,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: enabled ? GhostColors.surfaceHigh : GhostColors.surface,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: enabled ? GhostColors.ready : GhostColors.border,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: enabled ? GhostColors.ready : GhostColors.textSecondary,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              enabled ? 'Jiggler ${intervalSecs}s' : 'Jiggler',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: enabled ? FontWeight.w600 : FontWeight.w400,
+                color: enabled
+                    ? GhostColors.textPrimary
+                    : GhostColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MouseHoldButton extends StatelessWidget {
+  const _MouseHoldButton({
+    required this.label,
+    required this.pressed,
+    required this.onPressChanged,
+  });
+
+  final String label;
+  final bool pressed;
+  final ValueChanged<bool> onPressChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: (_) => onPressChanged(true),
+      onPointerUp: (_) => onPressChanged(false),
+      onPointerCancel: (_) => onPressChanged(false),
+      child: Container(
+        decoration: BoxDecoration(
+          color: pressed ? GhostColors.surfaceHigh : GhostColors.surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: pressed ? GhostColors.textPrimary : GhostColors.border,
+          ),
+        ),
+        child: Center(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color:
+                  pressed ? GhostColors.textPrimary : GhostColors.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ScrollWheelStrip extends StatelessWidget {
+  const _ScrollWheelStrip({
+    required this.naturalScroll,
+    required this.sensitivity,
+    required this.onScrollDelta,
+    required this.onMiddleClick,
+  });
+
+  final bool naturalScroll;
+  final double sensitivity;
+  final ValueChanged<double> onScrollDelta;
+  final VoidCallback onMiddleClick;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onMiddleClick,
+      onVerticalDragUpdate: (d) {
+        final sign = naturalScroll ? 1.0 : -1.0;
+        onScrollDelta(d.delta.dy * 0.25 * sensitivity * sign);
+      },
+      child: Container(
+        decoration: BoxDecoration(
+          color: GhostColors.surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: GhostColors.border),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            for (var i = 0; i < 4; i++) ...[
+              Container(
+                width: 24,
+                height: 2,
+                decoration: BoxDecoration(
+                  color: GhostColors.border,
+                  borderRadius: BorderRadius.circular(1),
+                ),
+              ),
+              if (i < 3) const SizedBox(height: 6),
+            ],
+            const SizedBox(height: 6),
+            const Text(
+              'Scroll',
+              style: TextStyle(fontSize: 10, color: GhostColors.textSecondary),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -1,5 +1,336 @@
 package dev.ghost.ghost_app
 
+import android.app.Activity
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.Uri
+import android.net.wifi.WifiNetworkSpecifier
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.atomic.AtomicBoolean
 
-class MainActivity : FlutterActivity()
+class MainActivity : FlutterActivity() {
+    companion object {
+        private const val WIDGET_CHANNEL = "dev.ghost.ghost_app/widget"
+        private const val WIFI_CHANNEL = "dev.ghost.ghost_app/wifi"
+        private const val FILES_CHANNEL = "dev.ghost.ghost_app/files"
+        private const val REQ_PICK_FILE = 4101
+        private const val REQ_SAVE_FILE = 4102
+
+        @Volatile
+        var activeWidgetChannel: MethodChannel? = null
+    }
+
+    private var widgetMethodChannel: MethodChannel? = null
+    private var pendingPresetId: String? = null
+
+    private var activeWifiCallback: ConnectivityManager.NetworkCallback? = null
+    private var activeWifiNetwork: Network? = null
+    private var activeWifiSsid: String? = null
+    private var pendingWifiResult: MethodChannel.Result? = null
+    private var pendingWifiReplied: AtomicBoolean? = null
+    private var pendingFileResult: MethodChannel.Result? = null
+    private var pendingSaveBytes: ByteArray? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        capturePresetIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val triggeredId = extractPresetId(intent)
+        if (triggeredId != null) {
+            val ch = widgetMethodChannel
+            if (ch != null) {
+                ch.invokeMethod("triggerPreset", triggeredId)
+            } else {
+                pendingPresetId = triggeredId
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        if (activeWidgetChannel === widgetMethodChannel) {
+            activeWidgetChannel = null
+        }
+        disconnectWifiInternal()
+        super.onDestroy()
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        // 1. Home screen widget channel
+        val wChannel = MethodChannel(messenger, WIDGET_CHANNEL)
+        wChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "updateWidget" -> {
+                    val json = call.argument<String>("presetsJson") ?: "[]"
+                    val prefs = getSharedPreferences(
+                        GhostWidgetProvider.PREFS_NAME,
+                        Context.MODE_PRIVATE
+                    )
+                    prefs.edit().putString(GhostWidgetProvider.KEY_PRESETS_JSON, json).apply()
+                    GhostWidgetProvider.refreshAllWidgets(this)
+                    result.success(null)
+                }
+
+                "getPendingPresetId" -> {
+                    val pending = pendingPresetId
+                    pendingPresetId = null
+                    result.success(pending)
+                }
+
+                "requestPinWidget" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val manager = AppWidgetManager.getInstance(this)
+                        if (manager.isRequestPinAppWidgetSupported) {
+                            val provider = ComponentName(this, GhostWidgetProvider::class.java)
+                            val ok = manager.requestPinAppWidget(provider, null, null)
+                            result.success(ok)
+                            return@setMethodCallHandler
+                        }
+                    }
+                    result.success(false)
+                }
+
+                else -> result.notImplemented()
+            }
+        }
+        widgetMethodChannel = wChannel
+        activeWidgetChannel = wChannel
+
+        // 2. Direct Wi-Fi SoftAP bridge channel
+        MethodChannel(messenger, WIFI_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "connectWifiAp" -> {
+                    val ssid = call.argument<String>("ssid") ?: ""
+                    val password = call.argument<String>("password") ?: ""
+                    connectWifiInternal(ssid, password, result)
+                }
+
+                "disconnectWifiAp" -> {
+                    disconnectWifiInternal()
+                    result.success(null)
+                }
+
+                else -> result.notImplemented()
+            }
+        }
+
+        // 3. SAF document picker & storage directory channel
+        MethodChannel(messenger, FILES_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getAppFilesDir" -> {
+                    result.success(filesDir.absolutePath)
+                }
+
+                "pickFile" -> {
+                    if (pendingFileResult != null) {
+                        result.error("BUSY", "File dialog already open", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingFileResult = result
+                    val pickIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    }
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(pickIntent, REQ_PICK_FILE)
+                }
+
+                "saveFile" -> {
+                    if (pendingFileResult != null) {
+                        result.error("BUSY", "File dialog already open", null)
+                        return@setMethodCallHandler
+                    }
+                    val name = call.argument<String>("name") ?: "file.bin"
+                    val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
+                    pendingFileResult = result
+                    pendingSaveBytes = bytes
+                    val createIntent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_TITLE, name)
+                    }
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(createIntent, REQ_SAVE_FILE)
+                }
+
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_FILE) {
+            val res = pendingFileResult ?: return
+            pendingFileResult = null
+            val uri: Uri? = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null) {
+                res.success(null)
+                return
+            }
+            try {
+                val name = queryDisplayName(uri)
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes == null) {
+                    res.success(null)
+                } else {
+                    res.success(mapOf("name" to name, "bytes" to bytes))
+                }
+            } catch (e: Exception) {
+                res.error("PICK_FAILED", e.message, null)
+            }
+        } else if (requestCode == REQ_SAVE_FILE) {
+            val res = pendingFileResult ?: return
+            val bytes = pendingSaveBytes
+            pendingFileResult = null
+            pendingSaveBytes = null
+            val uri: Uri? = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null || bytes == null) {
+                res.success(false)
+                return
+            }
+            try {
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                res.success(true)
+            } catch (e: Exception) {
+                res.error("SAVE_FAILED", e.message, null)
+            }
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String {
+        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val v = cursor.getString(idx)
+                    if (!v.isNullOrBlank()) return v
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "file.bin"
+    }
+
+    private fun connectWifiInternal(
+        ssid: String,
+        password: String,
+        result: MethodChannel.Result
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || ssid.isEmpty()) {
+            result.success(false)
+            return
+        }
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val existingNet = activeWifiNetwork
+        if (activeWifiSsid == ssid && existingNet != null) {
+            cm.bindProcessToNetwork(existingNet)
+            result.success(true)
+            return
+        }
+
+        disconnectWifiInternal()
+        val specifier = WifiNetworkSpecifier.Builder()
+            .setSsid(ssid)
+            .setWpa2Passphrase(password)
+            .build()
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .setNetworkSpecifier(specifier)
+            .build()
+
+        val replied = AtomicBoolean(false)
+        pendingWifiResult = result
+        pendingWifiReplied = replied
+        val mainHandler = Handler(Looper.getMainLooper())
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                activeWifiNetwork = network
+                activeWifiSsid = ssid
+                cm.bindProcessToNetwork(network)
+                if (replied.compareAndSet(false, true)) {
+                    mainHandler.post {
+                        pendingWifiResult = null
+                        result.success(true)
+                    }
+                }
+            }
+
+            override fun onUnavailable() {
+                activeWifiNetwork = null
+                activeWifiSsid = null
+                if (replied.compareAndSet(false, true)) {
+                    mainHandler.post {
+                        pendingWifiResult = null
+                        result.success(false)
+                    }
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (activeWifiNetwork == network) {
+                    activeWifiNetwork = null
+                    activeWifiSsid = null
+                    cm.bindProcessToNetwork(null)
+                }
+            }
+        }
+        activeWifiCallback = cb
+        cm.requestNetwork(request, cb, 15000)
+    }
+
+    private fun disconnectWifiInternal() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        activeWifiNetwork = null
+        activeWifiSsid = null
+        cm.bindProcessToNetwork(null)
+        val cb = activeWifiCallback
+        activeWifiCallback = null
+        if (cb != null) {
+            try {
+                cm.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {
+            }
+        }
+        val pending = pendingWifiResult
+        val replied = pendingWifiReplied
+        pendingWifiResult = null
+        pendingWifiReplied = null
+        if (pending != null && replied != null && replied.compareAndSet(false, true)) {
+            Handler(Looper.getMainLooper()).post { pending.success(false) }
+        }
+    }
+
+    private fun capturePresetIntent(intent: Intent?) {
+        val id = extractPresetId(intent)
+        if (id != null) {
+            pendingPresetId = id
+        }
+    }
+
+    private fun extractPresetId(intent: Intent?): String? {
+        if (intent?.action != GhostWidgetProvider.ACTION_RUN_PRESET) return null
+        val id = intent.getStringExtra(GhostWidgetProvider.EXTRA_PRESET_ID)?.trim()
+        return if (id.isNullOrEmpty()) null else id
+    }
+}

@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), no_std)]
 
+pub mod cbor;
 pub mod command;
 pub mod crypto;
 pub mod framing;
@@ -14,4 +15,4 @@ pub const TX_CHAR_UUID_STR: &str = "67686f73-7401-4000-8000-000000000003";
 
 /// Protocol firmware version advertised in ACK responses.
 pub const FW_VERSION_MAJOR: u8 = 1;
-pub const FW_VERSION_MINOR: u8 = 0;
+pub const FW_VERSION_MINOR: u8 = 5;

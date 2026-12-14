@@ -5,6 +5,7 @@ import '../main.dart';
 import '../models/ghost_device.dart';
 import '../state/app_controller.dart';
 import 'devices_screen.dart';
+import 'presets_screen.dart';
 import 'widgets/ghost_logo.dart';
 import 'widgets/layout_selector.dart';
 
@@ -45,6 +46,27 @@ class _SendScreenState extends State<SendScreen> {
         builder: (_) => DevicesScreen(controller: widget.controller),
       ),
     );
+  }
+
+  void _openPresets() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PresetsScreen(controller: widget.controller),
+      ),
+    );
+  }
+
+  Future<void> _runPreset(String presetId) async {
+    try {
+      final msg = await widget.controller.runPresetById(presetId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Preset error: $e')),
+      );
+    }
   }
 
   Future<void> _send() async {
@@ -219,6 +241,128 @@ class _SendScreenState extends State<SendScreen> {
             ),
           ),
         ],
+        const SizedBox(height: 24),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Quick Presets',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            TextButton.icon(
+              onPressed: _openPresets,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              icon: Icon(
+                ctrl.presets.isEmpty ? Icons.add_rounded : Icons.tune_rounded,
+                size: 16,
+              ),
+              label: Text(ctrl.presets.isEmpty ? 'Add' : 'Manage'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (ctrl.presets.isEmpty)
+          Card(
+            child: ListTile(
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              leading: const Icon(
+                Icons.widgets_outlined,
+                color: GhostColors.textSecondary,
+              ),
+              title: const Text(
+                'Create quick presets & 4×4 home widget',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+              ),
+              subtitle: const Text(
+                'e.g. User → Tab → Pass → Enter in one tap',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: GhostColors.textSecondary,
+                ),
+              ),
+              trailing: const Icon(
+                Icons.chevron_right_rounded,
+                color: GhostColors.textSecondary,
+              ),
+              onTap: _openPresets,
+            ),
+          )
+        else
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: ctrl.presets.length,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              crossAxisSpacing: 8,
+              mainAxisSpacing: 8,
+              mainAxisExtent: 82,
+            ),
+            itemBuilder: (context, index) {
+              final preset = ctrl.presets[index];
+              final busy = ctrl.busyTyping || targets.isEmpty;
+              return Card(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: busy ? null : () => _runPreset(preset.id),
+                  onLongPress: _openPresets,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              presetIconData(preset.iconKey),
+                              size: 16,
+                              color: busy
+                                  ? GhostColors.textSecondary
+                                  : GhostColors.textPrimary,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                preset.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          preset.stepSummary,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: GhostColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
       ],
     );
   }

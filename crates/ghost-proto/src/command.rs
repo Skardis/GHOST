@@ -1,20 +1,191 @@
-use heapless::Vec;
+use heapless::{String as HeaplessString, Vec};
 use zeroize::Zeroize;
 
 pub const MAX_KEYSTROKES: usize = 512;
 pub const PAUSE_MODIFIER: u8 = 0xFF;
+pub const SECTOR_SIZE: usize = 512;
 
 pub const CMD_TYPE_KEYSTROKES: u8 = 0x01;
 pub const CMD_PING: u8 = 0x02;
 pub const CMD_ABORT: u8 = 0x03;
 pub const CMD_SET_LED_CONFIG: u8 = 0x04;
 pub const CMD_GET_LED_CONFIG: u8 = 0x05;
+pub const CMD_MOUSE_REPORT: u8 = 0x06;
+pub const CMD_CONSUMER_KEY: u8 = 0x07;
+pub const CMD_SET_JIGGLER: u8 = 0x08;
+pub const CMD_GET_JIGGLER: u8 = 0x09;
+pub const CMD_FIDO_RESPONSE: u8 = 0x0A;
+pub const CMD_SET_DRIVE_MODE: u8 = 0x0B;
+pub const CMD_GET_DRIVE_STATE: u8 = 0x0C;
+pub const CMD_STORAGE_READ_SECTOR: u8 = 0x0D;
+pub const CMD_STORAGE_WRITE_SECTOR: u8 = 0x0E;
+pub const CMD_STORAGE_FORMAT: u8 = 0x0F;
+pub const CMD_FIDO_LIST_INFO: u8 = 0x10;
+pub const CMD_SET_MOUSE_ENABLED: u8 = 0x11;
+pub const CMD_FIDO_READ_CRED: u8 = 0x12;
+pub const CMD_FIDO_LIST_SLOTS: u8 = 0x13;
+pub const CMD_FIDO_DELETE_CRED: u8 = 0x14;
+pub const CMD_FIDO_EXPORT_STATE: u8 = 0x15;
+pub const CMD_FIDO_IMPORT_STATE: u8 = 0x16;
+pub const CMD_FIDO_IMPORT_CRED: u8 = 0x17;
+pub const CMD_RESET_DONGLE: u8 = 0x18;
+
+pub const RESET_FLAG_PAIRING: u8 = 0x01;
+pub const RESET_FLAG_LED: u8 = 0x02;
+pub const RESET_FLAG_FIDO: u8 = 0x04;
+pub const RESET_FLAG_STORAGE: u8 = 0x08;
 
 pub const RSP_ACK: u8 = 0x81;
 pub const RSP_LED_CONFIG: u8 = 0x82;
+pub const RSP_JIGGLER_STATE: u8 = 0x83;
+pub const EVT_FIDO_PROMPT: u8 = 0x84;
+pub const RSP_DRIVE_STATE: u8 = 0x85;
+pub const RSP_SECTOR_DATA: u8 = 0x86;
+pub const RSP_FIDO_INFO: u8 = 0x87;
+pub const RSP_FIDO_CRED: u8 = 0x88;
+pub const RSP_FIDO_SLOTS: u8 = 0x89;
+pub const RSP_FIDO_STATE: u8 = 0x8A;
 pub const RSP_ERROR: u8 = 0x8F;
 
 pub const LED_CONFIG_LEN: usize = 20;
+pub const MOUSE_REPORT_LEN: usize = 5;
+pub const JIGGLER_CONFIG_LEN: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FidoAction {
+    MakeCredential = 1,
+    GetAssertion = 2,
+    Reset = 3,
+    Dismiss = 4,
+}
+
+impl FidoAction {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            1 => Some(Self::MakeCredential),
+            2 => Some(Self::GetAssertion),
+            3 => Some(Self::Reset),
+            4 => Some(Self::Dismiss),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FidoPrompt {
+    pub action: FidoAction,
+    pub rp_id: HeaplessString<64>,
+    pub user_name: HeaplessString<64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FidoInfo {
+    pub resident_count: u8,
+    pub max_resident: u8,
+    pub sign_counter: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum DriveMode {
+    #[default]
+    Off = 0,
+    InternalFlash = 1,
+    DirectWifi = 2,
+}
+
+impl DriveMode {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Off),
+            1 => Some(Self::InternalFlash),
+            2 => Some(Self::DirectWifi),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DriveState {
+    pub mode: DriveMode,
+    pub mounted: bool,
+    pub wifi_ready: bool,
+    pub disk_sectors: u32,
+    pub ssid: HeaplessString<32>,
+    pub pass: HeaplessString<32>,
+    pub token: [u8; 16],
+}
+
+/// Relative USB HID mouse report + vertical wheel & horizontal AC pan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MouseReport {
+    pub buttons: u8,
+    pub dx: i8,
+    pub dy: i8,
+    pub wheel: i8,
+    pub pan: i8,
+}
+
+impl MouseReport {
+    pub fn encode(&self) -> [u8; MOUSE_REPORT_LEN] {
+        [
+            self.buttons,
+            self.dx as u8,
+            self.dy as u8,
+            self.wheel as u8,
+            self.pan as u8,
+        ]
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
+        if bytes.len() != MOUSE_REPORT_LEN {
+            return Err(CodecError::InvalidLength);
+        }
+        Ok(Self {
+            buttons: bytes[0] & 0x07,
+            dx: bytes[1] as i8,
+            dy: bytes[2] as i8,
+            wheel: bytes[3] as i8,
+            pan: bytes[4] as i8,
+        })
+    }
+}
+
+/// Hardware mouse jiggler runtime configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JigglerConfig {
+    pub enabled: bool,
+    pub interval_secs: u8,
+}
+
+impl Default for JigglerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_secs: 30,
+        }
+    }
+}
+
+impl JigglerConfig {
+    pub fn encode(&self) -> [u8; JIGGLER_CONFIG_LEN] {
+        [
+            if self.enabled { 1 } else { 0 },
+            self.interval_secs.clamp(5, 255),
+        ]
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
+        if bytes.len() != JIGGLER_CONFIG_LEN {
+            return Err(CodecError::InvalidLength);
+        }
+        Ok(Self {
+            enabled: bytes[0] != 0,
+            interval_secs: bytes[1].clamp(5, 255),
+        })
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -150,6 +321,41 @@ pub enum Command<'a> {
     Abort,
     SetLedConfig(LedConfig),
     GetLedConfig,
+    MouseReport(MouseReport),
+    ConsumerKey(u16),
+    SetJiggler(JigglerConfig),
+    GetJiggler,
+    FidoResponse(bool),
+    SetDriveMode {
+        mode: DriveMode,
+        disk_size_mb: u16,
+    },
+    GetDriveState,
+    StorageReadSector(u32),
+    StorageWriteSector {
+        lba: u32,
+        data: &'a [u8],
+    },
+    StorageFormat,
+    FidoListInfo,
+    SetMouseEnabled(bool),
+    FidoReadCred(u8),
+    FidoListSlots,
+    FidoDeleteCred(u8),
+    FidoExportState,
+    FidoImportState {
+        master_secret: [u8; 32],
+        sign_counter: u32,
+        clear_creds: bool,
+    },
+    FidoImportCred {
+        rp_id_hash: [u8; 32],
+        cred_nonce: [u8; 16],
+        user_id: &'a [u8],
+        rp_id: &'a [u8],
+        user_name: &'a [u8],
+    },
+    ResetDongle(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,10 +367,15 @@ pub struct AckResponse {
     pub fw_minor: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Response {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Response<'a> {
     Ack(AckResponse),
     LedConfig(LedConfig),
+    JigglerState(JigglerConfig),
+    FidoPrompt(FidoPrompt),
+    DriveState(DriveState),
+    SectorData { lba: u32, data: &'a [u8] },
+    FidoInfo(FidoInfo),
     Error(u8),
 }
 
@@ -251,8 +462,306 @@ pub fn decode_command(data: &[u8]) -> Result<Command<'_>, CodecError> {
             }
             Ok(Command::GetLedConfig)
         }
+        CMD_MOUSE_REPORT => {
+            if data.len() != 1 + MOUSE_REPORT_LEN {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::MouseReport(MouseReport::decode(&data[1..])?))
+        }
+        CMD_CONSUMER_KEY => {
+            if data.len() != 3 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::ConsumerKey(u16::from_le_bytes([data[1], data[2]])))
+        }
+        CMD_SET_JIGGLER => {
+            if data.len() != 1 + JIGGLER_CONFIG_LEN {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::SetJiggler(JigglerConfig::decode(&data[1..])?))
+        }
+        CMD_GET_JIGGLER => {
+            if data.len() != 1 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::GetJiggler)
+        }
+        CMD_FIDO_RESPONSE => {
+            if data.len() != 2 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::FidoResponse(data[1] != 0))
+        }
+        CMD_SET_DRIVE_MODE => {
+            if data.len() != 4 {
+                return Err(CodecError::InvalidLength);
+            }
+            let mode = DriveMode::from_u8(data[1]).ok_or(CodecError::UnknownTag)?;
+            let disk_size_mb = u16::from_le_bytes([data[2], data[3]]);
+            Ok(Command::SetDriveMode { mode, disk_size_mb })
+        }
+        CMD_GET_DRIVE_STATE => {
+            if data.len() != 1 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::GetDriveState)
+        }
+        CMD_STORAGE_READ_SECTOR => {
+            if data.len() != 5 {
+                return Err(CodecError::InvalidLength);
+            }
+            let lba = u32::from_le_bytes([data[1], data[2], data[3], data[4]]);
+            Ok(Command::StorageReadSector(lba))
+        }
+        CMD_STORAGE_WRITE_SECTOR => {
+            if data.len() != 5 + SECTOR_SIZE {
+                return Err(CodecError::InvalidLength);
+            }
+            let lba = u32::from_le_bytes([data[1], data[2], data[3], data[4]]);
+            Ok(Command::StorageWriteSector {
+                lba,
+                data: &data[5..],
+            })
+        }
+        CMD_STORAGE_FORMAT => {
+            if data.len() != 1 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::StorageFormat)
+        }
+        CMD_FIDO_LIST_INFO => {
+            if data.len() != 1 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::FidoListInfo)
+        }
+        CMD_SET_MOUSE_ENABLED => {
+            if data.len() != 2 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::SetMouseEnabled(data[1] != 0))
+        }
+        CMD_FIDO_READ_CRED => {
+            if data.len() != 2 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::FidoReadCred(data[1]))
+        }
+        CMD_FIDO_LIST_SLOTS => {
+            if data.len() != 1 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::FidoListSlots)
+        }
+        CMD_FIDO_DELETE_CRED => {
+            if data.len() != 2 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::FidoDeleteCred(data[1]))
+        }
+        CMD_FIDO_EXPORT_STATE => {
+            if data.len() != 1 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::FidoExportState)
+        }
+        CMD_FIDO_IMPORT_STATE => {
+            if data.len() != 38 {
+                return Err(CodecError::InvalidLength);
+            }
+            let mut master_secret = [0u8; 32];
+            master_secret.copy_from_slice(&data[1..33]);
+            let sign_counter = u32::from_le_bytes([data[33], data[34], data[35], data[36]]);
+            let clear_creds = data[37] != 0;
+            Ok(Command::FidoImportState {
+                master_secret,
+                sign_counter,
+                clear_creds,
+            })
+        }
+        CMD_FIDO_IMPORT_CRED => {
+            if data.len() < 52 {
+                return Err(CodecError::Truncated);
+            }
+            let mut rp_id_hash = [0u8; 32];
+            let mut cred_nonce = [0u8; 16];
+            rp_id_hash.copy_from_slice(&data[1..33]);
+            cred_nonce.copy_from_slice(&data[33..49]);
+            let mut pos = 49;
+            let u_len = data[pos] as usize;
+            pos += 1;
+            if u_len > 32 || pos + u_len + 2 > data.len() {
+                return Err(CodecError::InvalidLength);
+            }
+            let user_id = &data[pos..pos + u_len];
+            pos += u_len;
+            let r_len = data[pos] as usize;
+            pos += 1;
+            if r_len > 48 || pos + r_len + 1 > data.len() {
+                return Err(CodecError::InvalidLength);
+            }
+            let rp_id = &data[pos..pos + r_len];
+            pos += r_len;
+            let n_len = data[pos] as usize;
+            pos += 1;
+            if n_len > 48 || pos + n_len != data.len() {
+                return Err(CodecError::InvalidLength);
+            }
+            let user_name = &data[pos..pos + n_len];
+            Ok(Command::FidoImportCred {
+                rp_id_hash,
+                cred_nonce,
+                user_id,
+                rp_id,
+                user_name,
+            })
+        }
+        CMD_RESET_DONGLE => {
+            if data.len() != 2 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::ResetDongle(data[1]))
+        }
         _ => Err(CodecError::UnknownTag),
     }
+}
+
+pub fn encode_set_mouse_enabled(enabled: bool) -> [u8; 2] {
+    [CMD_SET_MOUSE_ENABLED, enabled as u8]
+}
+
+pub fn encode_fido_prompt<const N: usize>(
+    prompt: &FidoPrompt,
+    out: &mut Vec<u8, N>,
+) -> Result<(), CodecError> {
+    out.clear();
+    let rp_bytes = prompt.rp_id.as_bytes();
+    let user_bytes = prompt.user_name.as_bytes();
+    let rp_len = rp_bytes.len().min(64);
+    let user_len = user_bytes.len().min(64);
+    out.push(EVT_FIDO_PROMPT).map_err(|_| CodecError::BufferFull)?;
+    out.push(prompt.action as u8).map_err(|_| CodecError::BufferFull)?;
+    out.push(rp_len as u8).map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(&rp_bytes[..rp_len])
+        .map_err(|_| CodecError::BufferFull)?;
+    out.push(user_len as u8).map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(&user_bytes[..user_len])
+        .map_err(|_| CodecError::BufferFull)?;
+    Ok(())
+}
+
+pub fn encode_drive_state<const N: usize>(
+    state: &DriveState,
+    out: &mut Vec<u8, N>,
+) -> Result<(), CodecError> {
+    out.clear();
+    let ssid = state.ssid.as_bytes();
+    let pass = state.pass.as_bytes();
+    let ssid_len = ssid.len().min(32);
+    let pass_len = pass.len().min(32);
+    out.push(RSP_DRIVE_STATE).map_err(|_| CodecError::BufferFull)?;
+    out.push(state.mode as u8).map_err(|_| CodecError::BufferFull)?;
+    out.push(if state.mounted { 1 } else { 0 })
+        .map_err(|_| CodecError::BufferFull)?;
+    out.push(if state.wifi_ready { 1 } else { 0 })
+        .map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(&state.disk_sectors.to_le_bytes())
+        .map_err(|_| CodecError::BufferFull)?;
+    out.push(ssid_len as u8).map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(&ssid[..ssid_len])
+        .map_err(|_| CodecError::BufferFull)?;
+    out.push(pass_len as u8).map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(&pass[..pass_len])
+        .map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(&state.token)
+        .map_err(|_| CodecError::BufferFull)?;
+    Ok(())
+}
+
+pub fn encode_sector_data_response<const N: usize>(
+    lba: u32,
+    sector: &[u8; SECTOR_SIZE],
+    out: &mut Vec<u8, N>,
+) -> Result<(), CodecError> {
+    out.clear();
+    out.push(RSP_SECTOR_DATA).map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(&lba.to_le_bytes())
+        .map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(sector)
+        .map_err(|_| CodecError::BufferFull)?;
+    Ok(())
+}
+
+pub fn encode_fido_info_response(info: &FidoInfo) -> [u8; 7] {
+    let cnt = info.sign_counter.to_le_bytes();
+    [
+        RSP_FIDO_INFO,
+        info.resident_count,
+        info.max_resident,
+        cnt[0],
+        cnt[1],
+        cnt[2],
+        cnt[3],
+    ]
+}
+
+pub fn encode_fido_slots_response<const N: usize>(
+    max_slots: u8,
+    occupied: &[u8],
+    out: &mut Vec<u8, N>,
+) -> Result<(), CodecError> {
+    out.clear();
+    let count = occupied.len().min(255);
+    out.push(RSP_FIDO_SLOTS).map_err(|_| CodecError::BufferFull)?;
+    out.push(max_slots).map_err(|_| CodecError::BufferFull)?;
+    out.push(count as u8).map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(&occupied[..count])
+        .map_err(|_| CodecError::BufferFull)?;
+    Ok(())
+}
+
+pub fn encode_fido_cred_empty(slot: u8) -> [u8; 3] {
+    [RSP_FIDO_CRED, slot, 0]
+}
+
+pub fn encode_fido_cred_response<const N: usize>(
+    slot: u8,
+    rp_id_hash: &[u8; 32],
+    cred_nonce: &[u8; 16],
+    user_id: &[u8],
+    rp_id: &[u8],
+    user_name: &[u8],
+    out: &mut Vec<u8, N>,
+) -> Result<(), CodecError> {
+    let u_len = user_id.len().min(32);
+    let r_len = rp_id.len().min(48);
+    let n_len = user_name.len().min(48);
+    out.clear();
+    out.push(RSP_FIDO_CRED).map_err(|_| CodecError::BufferFull)?;
+    out.push(slot).map_err(|_| CodecError::BufferFull)?;
+    out.push(1).map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(rp_id_hash)
+        .map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(cred_nonce)
+        .map_err(|_| CodecError::BufferFull)?;
+    out.push(u_len as u8).map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(&user_id[..u_len])
+        .map_err(|_| CodecError::BufferFull)?;
+    out.push(r_len as u8).map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(&rp_id[..r_len])
+        .map_err(|_| CodecError::BufferFull)?;
+    out.push(n_len as u8).map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(&user_name[..n_len])
+        .map_err(|_| CodecError::BufferFull)?;
+    Ok(())
+}
+
+pub fn encode_fido_state_response(master_secret: &[u8; 32], sign_counter: u32) -> [u8; 37] {
+    let mut out = [0u8; 37];
+    out[0] = RSP_FIDO_STATE;
+    out[1..33].copy_from_slice(master_secret);
+    out[33..37].copy_from_slice(&sign_counter.to_le_bytes());
+    out
 }
 
 pub fn encode_set_led_config(cfg: &LedConfig) -> [u8; 1 + LED_CONFIG_LEN] {
@@ -265,6 +774,32 @@ pub fn encode_set_led_config(cfg: &LedConfig) -> [u8; 1 + LED_CONFIG_LEN] {
 pub fn encode_led_config_response(cfg: &LedConfig) -> [u8; 1 + LED_CONFIG_LEN] {
     let mut out = [0u8; 1 + LED_CONFIG_LEN];
     out[0] = RSP_LED_CONFIG;
+    out[1..].copy_from_slice(&cfg.encode());
+    out
+}
+
+pub fn encode_mouse_report(report: &MouseReport) -> [u8; 1 + MOUSE_REPORT_LEN] {
+    let mut out = [0u8; 1 + MOUSE_REPORT_LEN];
+    out[0] = CMD_MOUSE_REPORT;
+    out[1..].copy_from_slice(&report.encode());
+    out
+}
+
+pub fn encode_consumer_key(usage_id: u16) -> [u8; 3] {
+    let le = usage_id.to_le_bytes();
+    [CMD_CONSUMER_KEY, le[0], le[1]]
+}
+
+pub fn encode_set_jiggler(cfg: &JigglerConfig) -> [u8; 1 + JIGGLER_CONFIG_LEN] {
+    let mut out = [0u8; 1 + JIGGLER_CONFIG_LEN];
+    out[0] = CMD_SET_JIGGLER;
+    out[1..].copy_from_slice(&cfg.encode());
+    out
+}
+
+pub fn encode_jiggler_state_response(cfg: &JigglerConfig) -> [u8; 1 + JIGGLER_CONFIG_LEN] {
+    let mut out = [0u8; 1 + JIGGLER_CONFIG_LEN];
+    out[0] = RSP_JIGGLER_STATE;
     out[1..].copy_from_slice(&cfg.encode());
     out
 }
@@ -284,7 +819,7 @@ pub fn encode_error(code: u8) -> [u8; 2] {
     [RSP_ERROR, code]
 }
 
-pub fn decode_response(data: &[u8]) -> Result<Response, CodecError> {
+pub fn decode_response(data: &[u8]) -> Result<Response<'_>, CodecError> {
     if data.is_empty() {
         return Err(CodecError::Empty);
     }
@@ -307,6 +842,102 @@ pub fn decode_response(data: &[u8]) -> Result<Response, CodecError> {
                 return Err(CodecError::InvalidLength);
             }
             Ok(Response::LedConfig(LedConfig::decode(&data[1..])?))
+        }
+        RSP_JIGGLER_STATE => {
+            if data.len() != 1 + JIGGLER_CONFIG_LEN {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Response::JigglerState(JigglerConfig::decode(&data[1..])?))
+        }
+        EVT_FIDO_PROMPT => {
+            if data.len() < 4 {
+                return Err(CodecError::Truncated);
+            }
+            let action = FidoAction::from_u8(data[1]).ok_or(CodecError::UnknownTag)?;
+            let rp_len = data[2] as usize;
+            let mut pos = 3;
+            if rp_len > 64 || pos + rp_len + 1 > data.len() {
+                return Err(CodecError::InvalidLength);
+            }
+            let rp_str = core::str::from_utf8(&data[pos..pos + rp_len])
+                .map_err(|_| CodecError::UnknownTag)?;
+            pos += rp_len;
+            let user_len = data[pos] as usize;
+            pos += 1;
+            if user_len > 64 || pos + user_len != data.len() {
+                return Err(CodecError::InvalidLength);
+            }
+            let user_str = core::str::from_utf8(&data[pos..pos + user_len])
+                .map_err(|_| CodecError::UnknownTag)?;
+            let mut rp_id = HeaplessString::new();
+            let _ = rp_id.push_str(rp_str);
+            let mut user_name = HeaplessString::new();
+            let _ = user_name.push_str(user_str);
+            Ok(Response::FidoPrompt(FidoPrompt {
+                action,
+                rp_id,
+                user_name,
+            }))
+        }
+        RSP_DRIVE_STATE => {
+            if data.len() < 10 + 16 {
+                return Err(CodecError::Truncated);
+            }
+            let mode = DriveMode::from_u8(data[1]).ok_or(CodecError::UnknownTag)?;
+            let mounted = data[2] != 0;
+            let wifi_ready = data[3] != 0;
+            let disk_sectors = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+            let ssid_len = data[8] as usize;
+            let mut pos = 9;
+            if ssid_len > 32 || pos + ssid_len + 1 + 16 > data.len() {
+                return Err(CodecError::InvalidLength);
+            }
+            let ssid_str = core::str::from_utf8(&data[pos..pos + ssid_len])
+                .map_err(|_| CodecError::UnknownTag)?;
+            pos += ssid_len;
+            let pass_len = data[pos] as usize;
+            pos += 1;
+            if pass_len > 32 || pos + pass_len + 16 != data.len() {
+                return Err(CodecError::InvalidLength);
+            }
+            let pass_str = core::str::from_utf8(&data[pos..pos + pass_len])
+                .map_err(|_| CodecError::UnknownTag)?;
+            pos += pass_len;
+            let mut token = [0u8; 16];
+            token.copy_from_slice(&data[pos..pos + 16]);
+            let mut ssid = HeaplessString::new();
+            let _ = ssid.push_str(ssid_str);
+            let mut pass = HeaplessString::new();
+            let _ = pass.push_str(pass_str);
+            Ok(Response::DriveState(DriveState {
+                mode,
+                mounted,
+                wifi_ready,
+                disk_sectors,
+                ssid,
+                pass,
+                token,
+            }))
+        }
+        RSP_SECTOR_DATA => {
+            if data.len() != 5 + SECTOR_SIZE {
+                return Err(CodecError::InvalidLength);
+            }
+            let lba = u32::from_le_bytes([data[1], data[2], data[3], data[4]]);
+            Ok(Response::SectorData {
+                lba,
+                data: &data[5..],
+            })
+        }
+        RSP_FIDO_INFO => {
+            if data.len() != 7 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Response::FidoInfo(FidoInfo {
+                resident_count: data[1],
+                max_resident: data[2],
+                sign_counter: u32::from_le_bytes([data[3], data[4], data[5], data[6]]),
+            }))
         }
         RSP_ERROR => {
             if data.len() != 2 {

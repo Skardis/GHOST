@@ -10,7 +10,7 @@ board-s3-zero = []
 
 [dependencies]
 esp-hal = { version = "~1.2.0", features = ["esp32s3", "unstable", "log-04"] }
-esp-radio = { version = "=1.0.0-beta.1", features = ["esp32s3", "ble", "unstable", "log-04"] }
+esp-radio = { version = "=1.0.0-beta.1", features = ["esp32s3", "ble", "wifi", "coex", "unstable", "log-04"] }
 esp-rtos = { version = "0.4.0", features = ["esp32s3", "embassy", "esp-radio", "esp-alloc", "log-04"] }
 esp-alloc = "0.11.0"
 esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32s3"] }
@@ -22,7 +22,8 @@ smart-leds = "0.4"
 
 trouble-host = { version = "0.7.0", default-features = false, features = ["peripheral", "gatt", "derive", "default-packet-pool"] }
 bt-hci = "0.9"
-embassy-usb = "0.6.0"
+embassy-usb = { version = "0.6.0", features = ["max-handler-count-8", "max-interface-count-6"] }
+embassy-net = { version = "0.9", features = ["proto-ipv4", "tcp", "udp", "medium-ethernet"] }
 embassy-executor = "0.10"
 embassy-time = "0.5"
 embassy-sync = "0.8"
@@ -31,6 +32,10 @@ static_cell = "2"
 embedded-storage = "0.3"
 heapless = { version = "0.9", default-features = false }
 zeroize = { version = "1.8", default-features = false }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+sha2 = { version = "0.10", default-features = false }
+hmac = { version = "0.12", default-features = false }
+hkdf = { version = "0.12", default-features = false }
 log = "0.4"
 
 ghost-proto = { path = "../crates/ghost-proto", default-features = false }

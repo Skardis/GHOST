@@ -1,17 +1,41 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../bitwarden/bw_client.dart';
 import '../ble/ghost_ble_service.dart';
 import '../hid/keymap.dart';
 import '../models/app_settings.dart';
+import '../models/fido_drive.dart';
 import '../models/ghost_device.dart';
 import '../models/led_config.dart';
+import '../models/macro_preset.dart';
 import '../models/vault_item.dart';
+import '../protocol/fido_backup.dart';
 import '../protocol/ghost_session.dart';
+import '../services/native_bridge.dart';
+import '../services/widget_bridge.dart';
+import '../storage/fat_fs.dart';
+import '../storage/wifi_bridge_client.dart';
+
+class BleInternalSectorStore implements SectorStore {
+  BleInternalSectorStore(this.ble, this.deviceId);
+
+  final GhostBleService ble;
+  final String deviceId;
+
+  @override
+  Future<Uint8List> readSector(int lba) => ble.readStorageSector(deviceId, lba);
+
+  @override
+  Future<void> writeSector(int lba, Uint8List sector512) async {
+    await ble.writeStorageSector(deviceId, lba, sector512);
+  }
+}
 
 class AppController extends ChangeNotifier {
   AppController({
@@ -19,8 +43,16 @@ class AppController extends ChangeNotifier {
     BitwardenClient? bitwardenClient,
   })  : ble = bleService ?? GhostBleService(),
         vault = bitwardenClient ?? BitwardenClient() {
-    _bleSub = ble.onStateChanged.listen((_) => notifyListeners());
+    _bleSub = ble.onStateChanged.listen((_) {
+      if (!ble.isAnyAuthenticated) {
+        _usbMouseEnabled = false;
+      }
+      notifyListeners();
+    });
+    wifiBridge.addListener(_onWifiBridgeChanged);
   }
+
+  void _onWifiBridgeChanged() => notifyListeners();
 
   static const _prefBwEnabled = 'bw_enabled';
   static const _prefBwUrl = 'bw_server_url';
@@ -30,11 +62,34 @@ class AppController extends ChangeNotifier {
   static const _prefCustomLayouts = 'custom_layouts_json';
   static const _prefPressEnter = 'press_enter_after_typing';
   static const _prefDelay = 'keystroke_delay_ms';
+  static const _prefTouchSens = 'touchpad_sensitivity';
+  static const _prefScrollSens = 'scroll_sensitivity';
+  static const _prefNaturalScroll = 'natural_scroll';
+  static const _prefJigglerInterval = 'jiggler_interval_secs';
+  static const _prefPointerMode = 'pointer_mode';
+  static const _prefDirectDriveMb = 'ghost_direct_drive_mb';
+  static const _securePresetsKey = 'ghost_macro_presets_v1';
 
   final GhostBleService ble;
   final BitwardenClient vault;
+  final WifiBridgeClient wifiBridge = WifiBridgeClient();
+  final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
 
   late final StreamSubscription<void> _bleSub;
+
+  Stream<FidoPromptEvent> get onFidoPrompt => ble.onFidoPrompt;
+
+  FidoInfo? _fidoInfo;
+  FidoInfo? get fidoInfo => _fidoInfo;
+
+  DriveState? _driveState;
+  DriveState? get driveState => _driveState;
+
+  int get directDriveSizeMb => _settings.directWifiCapacityMb;
+
+  bool _driveBusy = false;
+  bool get driveBusy => _driveBusy;
+  int _driveSwitchToken = 0;
 
   AppSettings _settings = const AppSettings();
   AppSettings get settings => _settings;
@@ -82,12 +137,24 @@ class AppController extends ChangeNotifier {
 
   bool _busyTyping = false;
   bool get busyTyping => _busyTyping;
+  Timer? _typingTimer;
+  int _abortGeneration = 0;
 
   String? _lastStatusMessage;
   String? get lastStatusMessage => _lastStatusMessage;
 
   DongleLedConfig _lastLedConfig = DongleLedConfig.defaults();
   DongleLedConfig get lastLedConfig => _lastLedConfig;
+
+  bool _jigglerEnabled = false;
+  bool get jigglerEnabled => _jigglerEnabled;
+
+  bool _usbMouseEnabled = false;
+  bool get usbMouseEnabled => _usbMouseEnabled;
+  Timer? _mouseSyncTimer;
+
+  List<MacroPreset> _presets = const [];
+  List<MacroPreset> get presets => _presets;
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
@@ -127,7 +194,18 @@ class AppController extends ChangeNotifier {
       enabledLayoutIds: enabled,
       pressEnterAfterTyping: prefs.getBool(_prefPressEnter) ?? true,
       keystrokeDelayMs: (prefs.getInt(_prefDelay) ?? 12).clamp(2, 50),
+      touchpadSensitivity: (prefs.getDouble(_prefTouchSens) ?? 1.6).clamp(0.5, 4.0),
+      scrollSensitivity: (prefs.getDouble(_prefScrollSens) ?? 1.0).clamp(0.3, 3.0),
+      naturalScroll: prefs.getBool(_prefNaturalScroll) ?? true,
+      jigglerIntervalSecs: (prefs.getInt(_prefJigglerInterval) ?? 30).clamp(5, 120),
+      pointerMode: prefs.getString(_prefPointerMode) == 'mouse'
+          ? 'mouse'
+          : 'touchpad',
+      directWifiCapacityMb: AppSettings.normalizeDriveCapacity(
+        prefs.getInt(_prefDirectDriveMb) ?? 64,
+      ),
     );
+    await loadPresets();
     await refreshPairedDevices();
   }
 
@@ -160,6 +238,12 @@ class AppController extends ChangeNotifier {
     await prefs.setStringList(_prefEnabledLayouts, _settings.enabledLayoutIds);
     await prefs.setBool(_prefPressEnter, _settings.pressEnterAfterTyping);
     await prefs.setInt(_prefDelay, _settings.keystrokeDelayMs);
+    await prefs.setDouble(_prefTouchSens, _settings.touchpadSensitivity);
+    await prefs.setDouble(_prefScrollSens, _settings.scrollSensitivity);
+    await prefs.setBool(_prefNaturalScroll, _settings.naturalScroll);
+    await prefs.setInt(_prefJigglerInterval, _settings.jigglerIntervalSecs);
+    await prefs.setString(_prefPointerMode, _settings.pointerMode);
+    await prefs.setInt(_prefDirectDriveMb, _settings.directWifiCapacityMb);
   }
 
   Future<void> toggleLayoutEnabled(String id) async {
@@ -285,13 +369,28 @@ class AppController extends ChangeNotifier {
       throw StateError('No GHOST Dongle selected');
     }
 
+    _typingTimer?.cancel();
+    _typingTimer = null;
+    final gen = _abortGeneration;
+
+    final delayMs = _settings.keystrokeDelayMs.clamp(2, 100);
+    var estimatedMs = 350;
+    for (final ks in keystrokes) {
+      if (ks.modifier == 0xFF) {
+        estimatedMs += ks.keycode * 10;
+      } else {
+        estimatedMs += delayMs * 2;
+      }
+    }
+
     _busyTyping = true;
     notifyListeners();
+    var keepBusyForTimer = false;
     try {
       final results = await ble.sendKeystrokesToTargets(
         targets: targets,
         keystrokes: keystrokes,
-        delayMs: _settings.keystrokeDelayMs,
+        delayMs: delayMs,
       );
 
       final okCount = results.where((r) => r.ok).length;
@@ -312,18 +411,40 @@ class AppController extends ChangeNotifier {
       } else {
         _lastStatusMessage = 'Sent to $okCount / ${results.length} dongles';
       }
+
+      if (gen == _abortGeneration && okCount > 0 && estimatedMs > 400) {
+        keepBusyForTimer = true;
+        _typingTimer = Timer(Duration(milliseconds: estimatedMs), () {
+          _typingTimer = null;
+          if (_busyTyping) {
+            _busyTyping = false;
+            notifyListeners();
+          }
+        });
+      }
       return results;
     } finally {
-      _busyTyping = false;
+      if (!keepBusyForTimer) {
+        _busyTyping = false;
+      }
       notifyListeners();
     }
   }
 
   Future<void> abortTyping() async {
-    await ble.abortTargets(_selectedTargetIds);
+    _abortGeneration++;
+    _typingTimer?.cancel();
+    _typingTimer = null;
     _busyTyping = false;
-    _lastStatusMessage = 'Abort sent';
+    _lastStatusMessage = 'Aborting...';
     notifyListeners();
+    try {
+      await ble.abortTargets(_selectedTargetIds);
+      _lastStatusMessage = 'Abort sent';
+    } finally {
+      _busyTyping = false;
+      notifyListeners();
+    }
   }
 
   Future<DongleLedConfig> fetchLedConfig() async {
@@ -351,6 +472,472 @@ class AppController extends ChangeNotifier {
     }
     notifyListeners();
     return results;
+  }
+
+  Future<void> sendMouseReport({
+    int buttons = 0,
+    int dx = 0,
+    int dy = 0,
+    int wheel = 0,
+    int pan = 0,
+  }) async {
+    await ble.sendMouseReportToTargets(
+      targetIds: _selectedTargetIds,
+      buttons: buttons,
+      dx: dx,
+      dy: dy,
+      wheel: wheel,
+      pan: pan,
+    );
+  }
+
+  Future<List<DongleSendResult>> sendConsumerKey(int usageId) async {
+    final targets = selectedTargets;
+    if (targets.isEmpty) {
+      throw StateError('No GHOST Dongle selected');
+    }
+    return ble.sendConsumerKeyToTargets(targets: targets, usageId: usageId);
+  }
+
+  Future<List<DongleSendResult>> sendRawKeystroke(int modifier, int keycode) {
+    final targets = selectedTargets;
+    if (targets.isEmpty) {
+      throw StateError('No GHOST Dongle selected');
+    }
+    return ble.sendKeystrokesToTargets(
+      targets: targets,
+      keystrokes: [HidKeystroke(modifier, keycode)],
+      delayMs: _settings.keystrokeDelayMs,
+    );
+  }
+
+  Future<void> syncJigglerState() async {
+    final targets = selectedTargets.isNotEmpty ? selectedTargets : _pairedDevices;
+    if (targets.isEmpty) return;
+    final state = await ble.getJiggler(targets.first.id);
+    _jigglerEnabled = state.enabled;
+    notifyListeners();
+  }
+
+  Future<List<DongleSendResult>> setJigglerEnabled(bool enabled) async {
+    final targets = selectedTargets.isNotEmpty ? selectedTargets : _pairedDevices;
+    if (targets.isEmpty) {
+      throw StateError('No GHOST Dongle paired');
+    }
+    final results = await ble.setJigglerToTargets(
+      targets: targets,
+      enabled: enabled,
+      intervalSecs: _settings.jigglerIntervalSecs,
+    );
+    if (results.any((r) => r.ok)) {
+      _jigglerEnabled = enabled;
+      if (enabled) {
+        _usbMouseEnabled = true;
+      }
+      notifyListeners();
+    }
+    return results;
+  }
+
+  Future<void> setUsbMouseEnabled(bool enabled) async {
+    if (!ble.isAnyAuthenticated) {
+      if (_usbMouseEnabled) {
+        _usbMouseEnabled = false;
+        notifyListeners();
+      }
+      return;
+    }
+    if (_usbMouseEnabled == enabled) return;
+    _usbMouseEnabled = enabled;
+    notifyListeners();
+    final targets = selectedTargets.isNotEmpty ? selectedTargets : _pairedDevices;
+    await ble.setMouseEnabledToTargets(targets: targets, enabled: enabled);
+  }
+
+  void syncTouchpadTabActive(bool active) {
+    _mouseSyncTimer?.cancel();
+    _mouseSyncTimer = Timer(const Duration(milliseconds: 250), () {
+      _mouseSyncTimer = null;
+      if (active) {
+        if (ble.isAnyAuthenticated) {
+          unawaited(setUsbMouseEnabled(true));
+        }
+      } else {
+        if (!_jigglerEnabled && _usbMouseEnabled) {
+          unawaited(setUsbMouseEnabled(false));
+        }
+      }
+    });
+  }
+
+  Future<void> loadPresets() async {
+    try {
+      final raw = await _secureStorage.read(key: _securePresetsKey);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw) as List<dynamic>;
+        _presets = decoded
+            .map((e) => MacroPreset.fromJson(e as Map<String, dynamic>))
+            .toList();
+      } else {
+        _presets = const [];
+      }
+    } catch (_) {
+      _presets = const [];
+    }
+    await WidgetBridge.instance.syncPresets(_presets);
+  }
+
+  Future<void> _savePresetsAndSyncWidget() async {
+    await _secureStorage.write(
+      key: _securePresetsKey,
+      value: jsonEncode(_presets.map((p) => p.toJson()).toList()),
+    );
+    await WidgetBridge.instance.syncPresets(_presets);
+    notifyListeners();
+  }
+
+  Future<void> addOrUpdatePreset(MacroPreset preset) async {
+    final idx = _presets.indexWhere((p) => p.id == preset.id);
+    final next = List<MacroPreset>.from(_presets);
+    if (idx >= 0) {
+      next[idx] = preset;
+    } else {
+      next.add(preset);
+    }
+    _presets = next;
+    await _savePresetsAndSyncWidget();
+  }
+
+  Future<void> deletePreset(String id) async {
+    _presets = _presets.where((p) => p.id != id).toList();
+    await _savePresetsAndSyncWidget();
+  }
+
+  Future<void> reorderPresets(int oldIndex, int newIndex) async {
+    final next = List<MacroPreset>.from(_presets);
+    if (oldIndex < newIndex) newIndex -= 1;
+    final item = next.removeAt(oldIndex);
+    next.insert(newIndex, item);
+    _presets = next;
+    await _savePresetsAndSyncWidget();
+  }
+
+  Future<void> syncHomeWidget() => WidgetBridge.instance.syncPresets(_presets);
+
+  Future<bool> requestPinHomeWidget() => WidgetBridge.instance.requestPinWidget();
+
+  Future<String> runPresetById(String presetId) async {
+    final match = _presets.where((p) => p.id == presetId);
+    if (match.isEmpty) {
+      return 'Preset not found';
+    }
+    final preset = match.first;
+    final layout =
+        preset.layoutId != null ? layoutById(preset.layoutId!) : defaultLayout;
+    final encoded = preset.encode(layout);
+    if (encoded.keystrokes.isEmpty) {
+      return '${preset.name}: Preset has no keystrokes';
+    }
+    if (encoded.keystrokes.length > 512) {
+      return '${preset.name}: Exceeds 512 keystroke limit';
+    }
+    final results = await sendKeystrokesToSelected(encoded.keystrokes);
+    if (results.length == 1) {
+      final r = results.first;
+      return r.error != null
+          ? '${preset.name}: ${r.error}'
+          : '${preset.name}: ${r.ack!.status.name}';
+    }
+    final okCount = results.where((r) => r.ok).length;
+    return '${preset.name}: Sent to $okCount / ${results.length} dongles';
+  }
+
+  String _primaryTargetId() {
+    final targets = selectedTargets.isNotEmpty ? selectedTargets : _pairedDevices;
+    if (targets.isEmpty) {
+      throw StateError('No GHOST Dongle paired');
+    }
+    return targets.first.id;
+  }
+
+  Future<void> respondToFidoPrompt(String deviceId, bool approved) async {
+    await ble.sendFidoResponse(deviceId, approved);
+    await refreshFidoInfo();
+  }
+
+  Future<FidoInfo> refreshFidoInfo([String? deviceId]) async {
+    final id = deviceId ?? _primaryTargetId();
+    final info = await ble.getFidoInfo(id);
+    _fidoInfo = info;
+    notifyListeners();
+    return info;
+  }
+
+  Future<List<FidoResidentCred>> listFidoResidentCreds(String deviceId) {
+    return ble.listFidoResidentCreds(deviceId);
+  }
+
+  Future<void> deleteFidoCred(String deviceId, int slot) async {
+    final ack = await ble.deleteFidoCred(deviceId, slot);
+    if (ack.status != GhostAckStatus.ok) {
+      throw StateError('Delete passkey failed: ${ack.status.name}');
+    }
+    await refreshFidoInfo(deviceId);
+  }
+
+  Future<Uint8List> exportEncryptedFidoBackup(
+    String deviceId,
+    String passphrase,
+  ) async {
+    final raw = await ble.exportFidoBackup(deviceId);
+    try {
+      return await FidoBackupCrypto.encryptBackup(
+        masterSecret: raw.state.masterSecret,
+        signCounter: raw.state.signCounter,
+        creds: raw.creds,
+        passphrase: passphrase,
+      );
+    } finally {
+      raw.state.masterSecret.fillRange(0, raw.state.masterSecret.length, 0);
+    }
+  }
+
+  Future<void> importEncryptedFidoBackup(
+    String deviceId,
+    FidoBackupBundle bundle,
+  ) async {
+    try {
+      await ble.importFidoBackup(
+        deviceId,
+        masterSecret: bundle.masterSecret,
+        signCounter: bundle.signCounter,
+        creds: bundle.creds,
+      );
+      await refreshFidoInfo(deviceId);
+    } finally {
+      bundle.masterSecret.fillRange(0, bundle.masterSecret.length, 0);
+    }
+  }
+
+  Future<void> resetDongle(String deviceId, int flags) async {
+    final ack = await ble.resetDongle(deviceId, flags);
+    if (ack.status != GhostAckStatus.ok) {
+      throw StateError('Dongle reset failed: ${ack.status.name}');
+    }
+    if ((flags & ResetDongleFlags.led) != 0) {
+      _lastLedConfig = DongleLedConfig.defaults();
+    }
+    if ((flags & ResetDongleFlags.fido) != 0) {
+      _fidoInfo = null;
+    }
+    if ((flags & ResetDongleFlags.storage) != 0 &&
+        _driveState?.mode == DriveMode.internalFlash) {
+      _driveState = null;
+    }
+    if ((flags & ResetDongleFlags.pairing) != 0) {
+      await forgetDevice(deviceId);
+      _lastStatusMessage = 'Dongle reset & unpaired';
+    } else {
+      if ((flags & ResetDongleFlags.fido) != 0) {
+        try {
+          await refreshFidoInfo(deviceId);
+        } catch (_) {}
+      }
+      _lastStatusMessage = 'Dongle reset completed';
+    }
+    notifyListeners();
+  }
+
+  Future<DriveState> refreshDriveState() async {
+    final st = await ble.getDriveState(_primaryTargetId());
+    _driveState = st;
+    notifyListeners();
+    return st;
+  }
+
+  Future<DriveState> setDriveMode(DriveMode mode, {int? diskSizeMb}) async {
+    final targetId = _primaryTargetId();
+    final sizeMb = AppSettings.normalizeDriveCapacity(
+      diskSizeMb ?? _settings.directWifiCapacityMb,
+    );
+    if (diskSizeMb != null && sizeMb != _settings.directWifiCapacityMb) {
+      unawaited(updateSettings(_settings.copyWith(directWifiCapacityMb: sizeMb)));
+    }
+    final switchToken = ++_driveSwitchToken;
+    _driveBusy = true;
+    notifyListeners();
+    try {
+      if (mode != DriveMode.directWifi) {
+        await wifiBridge.stop();
+        await NativeBridge.disconnectWifiAp();
+      }
+
+      final st = await ble.setDriveMode(
+        targetId,
+        mode,
+        diskSizeMb: sizeMb,
+      );
+      if (_driveSwitchToken != switchToken) {
+        return _driveState ?? st;
+      }
+      _driveState = st;
+
+      if (mode == DriveMode.directWifi && st.ssid.isNotEmpty) {
+        final dir = await NativeBridge.getAppFilesDir() ?? Directory.systemTemp.path;
+        final imgFile = File('$dir/ghost_bridge_disk.img');
+        final sectors = st.diskSectors > 0 ? st.diskSectors : sizeMb * 2048;
+        final apOk = await NativeBridge.connectWifiAp(st.ssid, st.pass);
+        if (_driveSwitchToken != switchToken) {
+          return _driveState ?? st;
+        }
+        if (!apOk) {
+          throw StateError(
+            'Could not join Wi-Fi ${st.ssid}. Approve the Wi-Fi prompt or connect manually.',
+          );
+        }
+        await wifiBridge.start(
+          imageFile: imgFile,
+          totalSectors: sectors,
+          token: st.token,
+        );
+        if (_driveSwitchToken == switchToken) {
+          _driveState = await ble.getDriveState(targetId);
+        }
+      }
+
+      return _driveState!;
+    } finally {
+      if (_driveSwitchToken == switchToken) {
+        _driveBusy = false;
+      }
+      notifyListeners();
+    }
+  }
+
+  Future<void> cancelDriveSwitch() async {
+    _driveSwitchToken++;
+    _driveBusy = false;
+    unawaited(wifiBridge.stop());
+    unawaited(NativeBridge.disconnectWifiAp());
+    notifyListeners();
+    try {
+      final targetId = _primaryTargetId();
+      _driveState = await ble.setDriveMode(targetId, DriveMode.off);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> reconnectWifiBridge() async {
+    final targetId = _primaryTargetId();
+    final st = _driveState ?? await refreshDriveState();
+    if (st.mode != DriveMode.directWifi || st.ssid.isEmpty) {
+      await setDriveMode(DriveMode.directWifi);
+      return;
+    }
+    final switchToken = ++_driveSwitchToken;
+    _driveBusy = true;
+    notifyListeners();
+    try {
+      final dir = await NativeBridge.getAppFilesDir() ?? Directory.systemTemp.path;
+      final imgFile = File('$dir/ghost_bridge_disk.img');
+      final sectors = st.diskSectors > 0
+          ? st.diskSectors
+          : _settings.directWifiCapacityMb * 2048;
+      final apOk = await NativeBridge.connectWifiAp(st.ssid, st.pass);
+      if (_driveSwitchToken != switchToken || !apOk) {
+        if (!apOk) {
+          throw StateError('Could not connect to Wi-Fi ${st.ssid}');
+        }
+        return;
+      }
+      await wifiBridge.start(
+        imageFile: imgFile,
+        totalSectors: sectors,
+        token: st.token,
+      );
+      if (_driveSwitchToken == switchToken) {
+        _driveState = await ble.getDriveState(targetId);
+      }
+    } finally {
+      if (_driveSwitchToken == switchToken) {
+        _driveBusy = false;
+      }
+      notifyListeners();
+    }
+  }
+
+  Future<FatVolume> _activeFatVolume() async {
+    final st = _driveState ?? await refreshDriveState();
+    if (st.mode == DriveMode.internalFlash) {
+      return FatVolume(BleInternalSectorStore(ble, _primaryTargetId()));
+    } else if (st.mode == DriveMode.directWifi) {
+      final vol = wifiBridge.createFatVolume();
+      if (vol != null) return vol;
+      final dir = await NativeBridge.getAppFilesDir() ?? Directory.systemTemp.path;
+      final imgFile = File('$dir/ghost_bridge_disk.img');
+      final sectors = st.diskSectors > 0
+          ? st.diskSectors
+          : _settings.directWifiCapacityMb * 2048;
+      await wifiBridge.ensureImageFormatted(imageFile: imgFile, totalSectors: sectors);
+      return wifiBridge.createFatVolume()!;
+    }
+    throw StateError('Turn on Internal or Direct Wi-Fi mode first');
+  }
+
+  Future<List<FatFileEntry>> listActiveDriveFiles() async {
+    final vol = await _activeFatVolume();
+    return vol.listRootFiles();
+  }
+
+  Future<Uint8List> downloadDriveFile(FatFileEntry entry) async {
+    final vol = await _activeFatVolume();
+    return vol.readFile(entry);
+  }
+
+  Future<void> uploadDriveFile(String name, Uint8List bytes) async {
+    final vol = await _activeFatVolume();
+    await vol.writeFile(name, bytes);
+    final st = _driveState;
+    if (st != null && st.mode == DriveMode.internalFlash) {
+      // Poke dongle so PC sees fresh directory if mounted
+      await ble.setDriveMode(_primaryTargetId(), DriveMode.internalFlash);
+    }
+  }
+
+  Future<void> deleteDriveFile(FatFileEntry entry) async {
+    final vol = await _activeFatVolume();
+    await vol.deleteFile(entry);
+    final st = _driveState;
+    if (st != null && st.mode == DriveMode.internalFlash) {
+      await ble.setDriveMode(_primaryTargetId(), DriveMode.internalFlash);
+    }
+  }
+
+  Future<void> formatActiveDrive() async {
+    final st = _driveState ?? await refreshDriveState();
+    if (st.mode == DriveMode.internalFlash) {
+      await ble.formatInternalStorage(_primaryTargetId());
+    } else if (st.mode == DriveMode.directWifi) {
+      final dir = await NativeBridge.getAppFilesDir() ?? Directory.systemTemp.path;
+      final imgFile = File('$dir/ghost_bridge_disk.img');
+      final sectors = st.diskSectors > 0
+          ? st.diskSectors
+          : _settings.directWifiCapacityMb * 2048;
+      await wifiBridge.ensureImageFormatted(
+        imageFile: imgFile,
+        totalSectors: sectors,
+        force: true,
+      );
+      if (st.ssid.isNotEmpty) {
+        await wifiBridge.start(
+          imageFile: imgFile,
+          totalSectors: sectors,
+          token: st.token,
+        );
+      }
+    } else {
+      throw StateError('Select a drive mode first');
+    }
   }
 
   Future<void> loginAndSyncVault({
@@ -384,7 +971,12 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _typingTimer?.cancel();
+    _mouseSyncTimer?.cancel();
     _bleSub.cancel();
+    wifiBridge.removeListener(_onWifiBridgeChanged);
+    unawaited(wifiBridge.stop());
+    unawaited(NativeBridge.disconnectWifiAp());
     ble.dispose();
     vault.lock();
     super.dispose();

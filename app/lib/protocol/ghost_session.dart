@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import '../hid/keymap.dart';
+import '../models/fido_drive.dart';
 import '../models/led_config.dart';
 import 'crypto.dart';
 import 'framing.dart';
@@ -58,6 +60,8 @@ class GhostSessionClient {
     required Future<void> Function(Uint8List chunk) sendChunk,
     required Stream<List<int>> rxChunks,
     required int Function() getAttPayloadSize,
+    this.deviceId = '',
+    this.deviceName = 'GHOST',
   })  : _sendChunk = sendChunk,
         _getAttPayloadSize = getAttPayloadSize {
     _sub = rxChunks.listen(_onIncomingChunk);
@@ -65,28 +69,104 @@ class GhostSessionClient {
 
   final Future<void> Function(Uint8List chunk) _sendChunk;
   final int Function() _getAttPayloadSize;
+  final String deviceId;
+  final String deviceName;
 
   late final StreamSubscription<List<int>> _sub;
   final ChunkReassembler _reassembler = ChunkReassembler();
-  final StreamController<Uint8List> _messages =
+  final StreamController<Uint8List> _handshakeMsgs =
       StreamController<Uint8List>.broadcast();
+  final StreamController<Uint8List> _rpcReplies =
+      StreamController<Uint8List>.broadcast();
+  final StreamController<FidoPromptEvent> _fidoPrompts =
+      StreamController<FidoPromptEvent>.broadcast();
+
+  Stream<FidoPromptEvent> get onFidoPrompt => _fidoPrompts.stream;
 
   Uint8List? _c2sKey;
   Uint8List? _s2cKey;
   int _txCounter = 0;
   int _rxCounter = 0;
+  Future<void> _txChain = Future<void>.value();
+  Future<void> _rxChain = Future<void>.value();
 
   bool get isAuthenticated => _c2sKey != null && _s2cKey != null;
+
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _txChain = _txChain.then((_) async {
+      try {
+        final result = await action();
+        if (!completer.isCompleted) completer.complete(result);
+      } catch (e, st) {
+        if (!completer.isCompleted) completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
 
   void _onIncomingChunk(List<int> chunk) {
     try {
       final msg = _reassembler.feed(chunk);
-      if (msg != null) {
-        _messages.add(msg);
+      if (msg == null) return;
+      if (!isAuthenticated) {
+        if (!_handshakeMsgs.isClosed) _handshakeMsgs.add(msg);
+      } else {
+        _rxChain = _rxChain.then((_) => _processEncryptedServerFrame(msg));
       }
     } catch (e) {
-      _messages.addError(e);
+      if (!isAuthenticated) {
+        if (!_handshakeMsgs.isClosed) _handshakeMsgs.addError(e);
+      } else {
+        if (!_rpcReplies.isClosed) _rpcReplies.addError(e);
+      }
     }
+  }
+
+  Future<void> _processEncryptedServerFrame(Uint8List frame) async {
+    final s2c = _s2cKey;
+    if (s2c == null) return;
+    try {
+      final (plain, nextCounter) = await GhostCrypto.decryptFrame(
+        key: s2c,
+        direction: GhostProtoConst.dirServerToClient,
+        expectedMsgType: GhostProtoConst.msgServerData,
+        lastRxCounter: _rxCounter,
+        frame: frame,
+      );
+      _rxCounter = nextCounter;
+      if (plain.isNotEmpty && plain[0] == 0x84) {
+        final evt = _decodeFidoPrompt(plain);
+        if (evt != null && !_fidoPrompts.isClosed) {
+          _fidoPrompts.add(evt);
+        }
+      } else if (!_rpcReplies.isClosed) {
+        _rpcReplies.add(plain);
+      }
+    } catch (e) {
+      if (!_rpcReplies.isClosed) _rpcReplies.addError(e);
+    }
+  }
+
+  FidoPromptEvent? _decodeFidoPrompt(Uint8List data) {
+    if (data.length < 4 || data[0] != 0x84) return null;
+    final action = FidoAction.fromCode(data[1]);
+    final rpLen = data[2];
+    var pos = 3;
+    if (pos + rpLen + 1 > data.length) return null;
+    final rpId = utf8.decode(data.sublist(pos, pos + rpLen), allowMalformed: true);
+    pos += rpLen;
+    final userLen = data[pos];
+    pos += 1;
+    if (pos + userLen > data.length) return null;
+    final userName = utf8.decode(data.sublist(pos, pos + userLen), allowMalformed: true);
+    return FidoPromptEvent(
+      deviceId: deviceId,
+      deviceName: deviceName,
+      action: action,
+      rpId: rpId,
+      userName: userName,
+    );
   }
 
   Future<void> _sendMessage(Uint8List msg) async {
@@ -97,12 +177,10 @@ class GhostSessionClient {
     }
   }
 
-  Future<Uint8List> _waitForMessage(Duration timeout) {
-    return _messages.stream.first.timeout(timeout);
+  Future<Uint8List> _waitForHandshakeMsg(Duration timeout) {
+    return _handshakeMsgs.stream.first.timeout(timeout);
   }
 
-  /// Runs interactive pairing with physical BOOT confirmation on ESP32-S3.
-  /// [onSasReady] is called with the 6-digit SAS code so UI can display it.
   Future<Uint8List> pair({
     required void Function(String sasCode) onSasReady,
     Duration confirmTimeout = const Duration(seconds: 65),
@@ -114,7 +192,7 @@ class GhostSessionClient {
     hello[0] = GhostProtoConst.msgPairHello;
     hello.setRange(1, 33, phonePk);
 
-    final replyFuture = _waitForMessage(const Duration(seconds: 10));
+    final replyFuture = _waitForHandshakeMsg(const Duration(seconds: 10));
     await _sendMessage(hello);
     final reply = await replyFuture;
 
@@ -138,8 +216,7 @@ class GhostSessionClient {
 
     onSasReady(derived.sasCode);
 
-    // Wait for physical BOOT button press confirmation from ESP32-S3
-    final complete = await _waitForMessage(confirmTimeout);
+    final complete = await _waitForHandshakeMsg(confirmTimeout);
     if (complete.length != 2 || complete[0] != GhostProtoConst.msgPairComplete) {
       derived.pairingKey.fillRange(0, derived.pairingKey.length, 0);
       throw const FormatException('Invalid PairComplete response');
@@ -152,7 +229,6 @@ class GhostSessionClient {
     return derived.pairingKey;
   }
 
-  /// Authenticates this BLE connection using the stored 32-byte `pairingKey`.
   Future<void> authenticate(Uint8List pairingKey) async {
     final kp = await GhostCrypto.generateX25519KeyPair();
     final cPk = await GhostCrypto.x25519PublicBytes(kp);
@@ -163,7 +239,7 @@ class GhostSessionClient {
     clientHello.setRange(1, 33, cPk);
     clientHello.setRange(33, 49, cNonce);
 
-    final serverHelloFuture = _waitForMessage(const Duration(seconds: 10));
+    final serverHelloFuture = _waitForHandshakeMsg(const Duration(seconds: 10));
     await _sendMessage(clientHello);
     final serverHello = await serverHelloFuture;
 
@@ -207,7 +283,7 @@ class GhostSessionClient {
     clientAuthMsg[0] = GhostProtoConst.msgClientAuth;
     clientAuthMsg.setRange(1, 33, derived.clientAuth);
 
-    final authResFuture = _waitForMessage(const Duration(seconds: 10));
+    final authResFuture = _waitForHandshakeMsg(const Duration(seconds: 10));
     await _sendMessage(clientAuthMsg);
     final authRes = await authResFuture;
 
@@ -233,7 +309,7 @@ class GhostSessionClient {
       throw ArgumentError('Maximum 512 keystrokes per command');
     }
     final plain = Uint8List(4 + keystrokes.length * 2);
-    plain[0] = 0x01; // CMD_TYPE_KEYSTROKES
+    plain[0] = 0x01;
     plain[1] = delayMs.clamp(2, 100);
     plain[2] = keystrokes.length & 0xFF;
     plain[3] = (keystrokes.length >> 8) & 0xFF;
@@ -248,13 +324,9 @@ class GhostSessionClient {
     }
   }
 
-  Future<GhostAck> ping() async {
-    return _sendEncryptedCommand(Uint8List.fromList([0x02]));
-  }
+  Future<GhostAck> ping() => _sendEncryptedCommand(Uint8List.fromList([0x02]));
 
-  Future<GhostAck> abort() async {
-    return _sendEncryptedCommand(Uint8List.fromList([0x03]));
-  }
+  Future<GhostAck> abort() => _sendEncryptedCommand(Uint8List.fromList([0x03]));
 
   Future<GhostAck> setLedConfig(DongleLedConfig config) async {
     final plain = Uint8List.fromList([0x04, ...config.toBytes()]);
@@ -275,35 +347,294 @@ class GhostSessionClient {
     return DongleLedConfig.fromBytes(rspPlain.sublist(1));
   }
 
-  Future<Uint8List> _sendEncryptedRaw(Uint8List plainCmd) async {
-    final c2s = _c2sKey;
-    final s2c = _s2cKey;
-    if (c2s == null || s2c == null) {
-      throw StateError('Session not authenticated');
+  Future<void> sendMouseReport({
+    int buttons = 0,
+    int dx = 0,
+    int dy = 0,
+    int wheel = 0,
+    int pan = 0,
+  }) async {
+    final plain = Uint8List.fromList([
+      0x06,
+      buttons & 0x07,
+      dx.clamp(-127, 127) & 0xFF,
+      dy.clamp(-127, 127) & 0xFF,
+      wheel.clamp(-127, 127) & 0xFF,
+      pan.clamp(-127, 127) & 0xFF,
+    ]);
+    await _serialized(() async {
+      final c2s = _c2sKey;
+      if (c2s == null) {
+        throw StateError('Session not authenticated');
+      }
+      _txCounter += 1;
+      final frame = await GhostCrypto.encryptFrame(
+        key: c2s,
+        direction: GhostProtoConst.dirClientToServer,
+        msgType: GhostProtoConst.msgClientData,
+        counter: _txCounter,
+        plaintext: plain,
+      );
+      await _sendMessage(frame);
+    });
+  }
+
+  Future<GhostAck> sendConsumerKey(int usageId) {
+    final plain = Uint8List.fromList([0x07, usageId & 0xFF, (usageId >> 8) & 0xFF]);
+    return _sendEncryptedCommand(plain);
+  }
+
+  Future<GhostAck> setJiggler({
+    required bool enabled,
+    required int intervalSecs,
+  }) {
+    final plain = Uint8List.fromList([
+      0x08,
+      enabled ? 1 : 0,
+      intervalSecs.clamp(5, 255),
+    ]);
+    return _sendEncryptedCommand(plain);
+  }
+
+  Future<({bool enabled, int intervalSecs})> getJiggler() async {
+    final rspPlain = await _sendEncryptedRaw(Uint8List.fromList([0x09]));
+    if (rspPlain.isEmpty) throw const FormatException('Empty server response');
+    if (rspPlain[0] == 0x8F && rspPlain.length >= 2) {
+      throw GhostAuthException('Device returned protocol error 0x${rspPlain[1].toRadixString(16)}');
     }
-
-    _txCounter += 1;
-    final frame = await GhostCrypto.encryptFrame(
-      key: c2s,
-      direction: GhostProtoConst.dirClientToServer,
-      msgType: GhostProtoConst.msgClientData,
-      counter: _txCounter,
-      plaintext: plainCmd,
+    if (rspPlain[0] != 0x83 || rspPlain.length != 3) {
+      throw const FormatException('Unexpected jiggler state response');
+    }
+    return (
+      enabled: rspPlain[1] != 0,
+      intervalSecs: rspPlain[2].clamp(5, 255),
     );
+  }
 
-    final rspFuture = _waitForMessage(const Duration(seconds: 10));
-    await _sendMessage(frame);
-    final rspFrame = await rspFuture;
+  Future<GhostAck> sendFidoResponse(bool approved) {
+    return _sendEncryptedCommand(Uint8List.fromList([0x0A, approved ? 1 : 0]));
+  }
 
-    final (rspPlain, newRxCounter) = await GhostCrypto.decryptFrame(
-      key: s2c,
-      direction: GhostProtoConst.dirServerToClient,
-      expectedMsgType: GhostProtoConst.msgServerData,
-      lastRxCounter: _rxCounter,
-      frame: rspFrame,
+  Future<GhostAck> setMouseEnabled(bool enabled) {
+    return _sendEncryptedCommand(Uint8List.fromList([0x11, enabled ? 1 : 0]));
+  }
+
+  Future<FidoInfo> getFidoInfo() async {
+    final rsp = await _sendEncryptedRaw(Uint8List.fromList([0x10]));
+    if (rsp.isEmpty || rsp[0] != 0x87 || rsp.length != 7) {
+      throw const FormatException('Unexpected FIDO info response');
+    }
+    final bd = ByteData.sublistView(rsp);
+    return FidoInfo(
+      residentCount: rsp[1],
+      maxResident: rsp[2],
+      signCounter: bd.getUint32(3, Endian.little),
     );
-    _rxCounter = newRxCounter;
-    return rspPlain;
+  }
+
+  Future<({int maxSlots, List<int> occupiedSlots})> listFidoSlots() async {
+    final rsp = await _sendEncryptedRaw(Uint8List.fromList([0x13]));
+    if (rsp.length < 3 || rsp[0] != 0x89) {
+      throw const FormatException('Unexpected FIDO slots response');
+    }
+    final maxSlots = rsp[1];
+    final count = rsp[2];
+    if (rsp.length < 3 + count) {
+      throw const FormatException('Truncated FIDO slots response');
+    }
+    return (
+      maxSlots: maxSlots,
+      occupiedSlots: rsp.sublist(3, 3 + count).toList(),
+    );
+  }
+
+  Future<FidoResidentCred?> readFidoCred(int slot) async {
+    final rsp = await _sendEncryptedRaw(Uint8List.fromList([0x12, slot & 0xFF]));
+    if (rsp.length < 3 || rsp[0] != 0x88) {
+      throw const FormatException('Unexpected FIDO credential response');
+    }
+    if (rsp[2] == 0) return null;
+    if (rsp.length < 54) {
+      throw const FormatException('Truncated FIDO credential payload');
+    }
+    final rpIdHash = Uint8List.fromList(rsp.sublist(3, 35));
+    final credNonce = Uint8List.fromList(rsp.sublist(35, 51));
+    var pos = 51;
+    final uLen = rsp[pos++];
+    final userId = Uint8List.fromList(rsp.sublist(pos, pos + uLen));
+    pos += uLen;
+    final rLen = rsp[pos++];
+    final rpId = utf8.decode(rsp.sublist(pos, pos + rLen), allowMalformed: true);
+    pos += rLen;
+    final nLen = rsp[pos++];
+    final userName =
+        utf8.decode(rsp.sublist(pos, pos + nLen), allowMalformed: true);
+    return FidoResidentCred(
+      slot: rsp[1],
+      rpIdHash: rpIdHash,
+      credNonce: credNonce,
+      userId: userId,
+      rpId: rpId,
+      userName: userName,
+    );
+  }
+
+  Future<GhostAck> deleteFidoCred(int slot) {
+    return _sendEncryptedCommand(Uint8List.fromList([0x14, slot & 0xFF]));
+  }
+
+  Future<FidoBackupState> exportFidoState() async {
+    final rsp = await _sendEncryptedRaw(Uint8List.fromList([0x15]));
+    if (rsp.length != 37 || rsp[0] != 0x8A) {
+      throw const FormatException('Unexpected FIDO export state response');
+    }
+    final bd = ByteData.sublistView(rsp);
+    return FidoBackupState(
+      masterSecret: Uint8List.fromList(rsp.sublist(1, 33)),
+      signCounter: bd.getUint32(33, Endian.little),
+    );
+  }
+
+  Future<GhostAck> importFidoState({
+    required Uint8List masterSecret,
+    required int signCounter,
+    required bool clearCreds,
+  }) {
+    if (masterSecret.length != 32) {
+      throw ArgumentError('masterSecret must be 32 bytes');
+    }
+    final plain = Uint8List(38);
+    plain[0] = 0x16;
+    plain.setRange(1, 33, masterSecret);
+    ByteData.sublistView(plain).setUint32(33, signCounter, Endian.little);
+    plain[37] = clearCreds ? 1 : 0;
+    return _sendEncryptedCommand(plain);
+  }
+
+  Future<GhostAck> importFidoCred(FidoResidentCred cred) {
+    final rpBytes = _fitUtf8(cred.rpId, 48);
+    final nameBytes = _fitUtf8(cred.userName, 48);
+    final uLen = cred.userId.length.clamp(0, 32);
+    final plain = BytesBuilder(copy: false)
+      ..addByte(0x17)
+      ..add(cred.rpIdHash.sublist(0, 32))
+      ..add(cred.credNonce.sublist(0, 16))
+      ..addByte(uLen)
+      ..add(cred.userId.sublist(0, uLen))
+      ..addByte(rpBytes.length)
+      ..add(rpBytes)
+      ..addByte(nameBytes.length)
+      ..add(nameBytes);
+    return _sendEncryptedCommand(plain.takeBytes());
+  }
+
+  Future<GhostAck> resetDongle(int flags) {
+    return _sendEncryptedCommand(Uint8List.fromList([0x18, flags & 0xFF]));
+  }
+
+  static List<int> _fitUtf8(String s, int maxBytes) {
+    var out = utf8.encode(s);
+    if (out.length <= maxBytes) return out;
+    var trimmed = s;
+    while (trimmed.isNotEmpty) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+      out = utf8.encode(trimmed);
+      if (out.length <= maxBytes) return out;
+    }
+    return const [];
+  }
+
+  Future<DriveState> setDriveMode(DriveMode mode, {int diskSizeMb = 64}) async {
+    final plain = Uint8List(4);
+    plain[0] = 0x0B;
+    plain[1] = mode.code;
+    plain[2] = diskSizeMb & 0xFF;
+    plain[3] = (diskSizeMb >> 8) & 0xFF;
+    final rsp = await _sendEncryptedRaw(plain);
+    return _decodeDriveState(rsp);
+  }
+
+  Future<DriveState> getDriveState() async {
+    final rsp = await _sendEncryptedRaw(Uint8List.fromList([0x0C]));
+    return _decodeDriveState(rsp);
+  }
+
+  Future<Uint8List> readStorageSector(int lba) async {
+    final plain = Uint8List(5);
+    plain[0] = 0x0D;
+    ByteData.sublistView(plain).setUint32(1, lba, Endian.little);
+    final rsp = await _sendEncryptedRaw(plain);
+    if (rsp.length != 517 || rsp[0] != 0x86) {
+      throw const FormatException('Unexpected sector read response');
+    }
+    return Uint8List.fromList(rsp.sublist(5));
+  }
+
+  Future<GhostAck> writeStorageSector(int lba, Uint8List sector512) {
+    if (sector512.length != 512) {
+      throw ArgumentError('Sector must be 512 bytes');
+    }
+    final plain = Uint8List(517);
+    plain[0] = 0x0E;
+    ByteData.sublistView(plain).setUint32(1, lba, Endian.little);
+    plain.setRange(5, 517, sector512);
+    return _sendEncryptedCommand(plain);
+  }
+
+  Future<GhostAck> formatInternalStorage() {
+    return _sendEncryptedCommand(Uint8List.fromList([0x0F]));
+  }
+
+  DriveState _decodeDriveState(Uint8List data) {
+    if (data.length < 26 || data[0] != 0x85) {
+      throw const FormatException('Unexpected drive state response');
+    }
+    final bd = ByteData.sublistView(data);
+    final mode = DriveMode.fromCode(data[1]);
+    final mounted = data[2] != 0;
+    final wifiReady = data[3] != 0;
+    final diskSectors = bd.getUint32(4, Endian.little);
+    final ssidLen = data[8];
+    var pos = 9;
+    final ssid = utf8.decode(data.sublist(pos, pos + ssidLen), allowMalformed: true);
+    pos += ssidLen;
+    final passLen = data[pos];
+    pos += 1;
+    final pass = utf8.decode(data.sublist(pos, pos + passLen), allowMalformed: true);
+    pos += passLen;
+    final token = Uint8List.fromList(data.sublist(pos, pos + 16));
+    return DriveState(
+      mode: mode,
+      mounted: mounted,
+      wifiReady: wifiReady,
+      diskSectors: diskSectors,
+      ssid: ssid,
+      pass: pass,
+      token: token,
+    );
+  }
+
+  Future<Uint8List> _sendEncryptedRaw(Uint8List plainCmd) {
+    return _serialized(() async {
+      final c2s = _c2sKey;
+      final s2c = _s2cKey;
+      if (c2s == null || s2c == null) {
+        throw StateError('Session not authenticated');
+      }
+
+      _txCounter += 1;
+      final frame = await GhostCrypto.encryptFrame(
+        key: c2s,
+        direction: GhostProtoConst.dirClientToServer,
+        msgType: GhostProtoConst.msgClientData,
+        counter: _txCounter,
+        plaintext: plainCmd,
+      );
+
+      final rspFuture = _rpcReplies.stream.first.timeout(const Duration(seconds: 12));
+      await _sendMessage(frame);
+      return rspFuture;
+    });
   }
 
   Future<GhostAck> _sendEncryptedCommand(Uint8List plainCmd) async {
@@ -335,6 +666,8 @@ class GhostSessionClient {
     _s2cKey = null;
     _reassembler.reset();
     _sub.cancel();
-    _messages.close();
+    _handshakeMsgs.close();
+    _rpcReplies.close();
+    _fidoPrompts.close();
   }
 }

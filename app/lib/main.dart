@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'state/app_controller.dart';
 import 'ui/home_shell.dart';
@@ -8,6 +9,27 @@ Future<void> main() async {
   final controller = AppController();
   await controller.init();
   runApp(GhostApp(controller: controller));
+}
+
+@pragma('vm:entry-point')
+Future<void> ghostWidgetBackgroundMain() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final controller = AppController();
+  await controller.init();
+  const bgChannel = MethodChannel('dev.ghost.ghost_app/widget_bg');
+  bgChannel.setMethodCallHandler((call) async {
+    if (call.method == 'runPreset') {
+      final id = call.arguments as String?;
+      if (id == null || id.isEmpty) return 'Invalid preset';
+      try {
+        return await controller.runPresetById(id);
+      } catch (e) {
+        return 'Preset error: $e';
+      }
+    }
+    return null;
+  });
+  await bgChannel.invokeMethod<void>('ready');
 }
 
 class GhostColors {

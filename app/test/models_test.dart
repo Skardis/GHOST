@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ghost_app/hid/keymap.dart';
+import 'package:ghost_app/models/app_settings.dart';
 import 'package:ghost_app/models/ghost_device.dart';
 import 'package:ghost_app/models/led_config.dart';
+import 'package:ghost_app/models/macro_preset.dart';
 
 void main() {
   group('PairedGhostDevice', () {
@@ -46,6 +49,92 @@ void main() {
       expect(decoded.mode, DongleLedMode.activityOnly);
       expect(decoded.brightness, 75);
       expect(decoded.colors[3].toARGB32(), 0xFF112233);
+    });
+  });
+
+  group('AppSettings', () {
+    test('Clamps pointer and jiggler settings safely', () {
+      const base = AppSettings();
+      expect(base.pointerMode, 'touchpad');
+      expect(base.touchpadSensitivity, 1.6);
+      expect(base.jigglerIntervalSecs, 30);
+
+      final updated = base.copyWith(
+        touchpadSensitivity: 9.0,
+        scrollSensitivity: 0.1,
+        naturalScroll: false,
+        jigglerIntervalSecs: 2,
+        pointerMode: 'mouse',
+      );
+      expect(updated.touchpadSensitivity, 4.0);
+      expect(updated.scrollSensitivity, 0.3);
+      expect(updated.naturalScroll, false);
+      expect(updated.jigglerIntervalSecs, 5);
+      expect(updated.pointerMode, 'mouse');
+    });
+  });
+
+  group('MacroPreset', () {
+    test('Roundtrips JSON and strips secrets from widget metadata', () {
+      const preset = MacroPreset(
+        id: 'school-1',
+        name: 'School PC',
+        iconKey: 'school',
+        layoutId: 'cz_qwertz',
+        showOnWidget: true,
+        steps: [
+          MacroStep(type: MacroStepType.text, value: 'student123'),
+          MacroStep(type: MacroStepType.key, value: 'tab'),
+          MacroStep(type: MacroStepType.delay, delayMs: 250),
+          MacroStep(type: MacroStepType.secret, value: 'MySuperSecret!'),
+          MacroStep(type: MacroStepType.key, value: 'enter'),
+        ],
+      );
+
+      final parsed = MacroPreset.fromJson(preset.toJson());
+      expect(parsed.id, 'school-1');
+      expect(parsed.name, 'School PC');
+      expect(parsed.iconKey, 'school');
+      expect(parsed.layoutId, 'cz_qwertz');
+      expect(parsed.steps.length, 5);
+      expect(parsed.steps[3].value, 'MySuperSecret!');
+
+      final widgetJson = preset.toWidgetMetadataJson();
+      final serializedWidget = widgetJson.toString();
+      expect(widgetJson['id'], 'school-1');
+      expect(widgetJson['name'], 'School PC');
+      expect(widgetJson['summary'], 'Text · ⇥ · 250ms · Pass · ↵');
+      expect(serializedWidget.contains('student123'), isFalse);
+      expect(serializedWidget.contains('MySuperSecret!'), isFalse);
+    });
+
+    test('Encodes login, secret-only, chunked delays, and Win+L cleanly', () {
+      const preset = MacroPreset(
+        id: 'macro-2',
+        name: 'Full Sequence',
+        steps: [
+          MacroStep(type: MacroStepType.text, value: 'ab'),
+          MacroStep(type: MacroStepType.key, value: 'tab'),
+          MacroStep(type: MacroStepType.delay, delayMs: 3000),
+          MacroStep(type: MacroStepType.secret, value: 'Z'),
+          MacroStep(type: MacroStepType.key, value: 'win_l'),
+        ],
+      );
+
+      final encoded = preset.encode(BuiltInLayouts.usQwerty);
+      expect(encoded.hasUnmappable, isFalse);
+      expect(
+        encoded.keystrokes,
+        [
+          const HidKeystroke(0x00, 0x04), // 'a'
+          const HidKeystroke(0x00, 0x05), // 'b'
+          HidKeymap.tab,
+          HidKeystroke.pauseMs(2550),
+          HidKeystroke.pauseMs(450),
+          const HidKeystroke(0x02, 0x1D), // 'Z'
+          const HidKeystroke(0x08, 0x0F), // Win+L
+        ],
+      );
     });
   });
 }
