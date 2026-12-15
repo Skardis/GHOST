@@ -53,7 +53,32 @@ class GhostBleService {
   final Set<String> _connectingIds = {};
   final Map<String, StreamSubscription<BluetoothConnectionState>> _autoWatchSubs = {};
   final Set<String> _autoWatchIds = {};
+  final Set<String> _autoConnectArmedIds = {};
   final Set<String> _autoAuthInFlight = {};
+
+  Stream<BluetoothAdapterState> get adapterState => FlutterBluePlus.adapterState;
+
+  Future<bool> waitForBluetoothOn({
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
+    try {
+      if (FlutterBluePlus.adapterStateNow == BluetoothAdapterState.on) {
+        return true;
+      }
+      final state = await FlutterBluePlus.adapterState
+          .where(
+            (s) =>
+                s == BluetoothAdapterState.on ||
+                s == BluetoothAdapterState.off ||
+                s == BluetoothAdapterState.unauthorized,
+          )
+          .first
+          .timeout(timeout);
+      return state == BluetoothAdapterState.on;
+    } catch (_) {
+      return FlutterBluePlus.adapterStateNow == BluetoothAdapterState.on;
+    }
+  }
 
   void Function(String deviceId, GhostAck ack)? onAutoConnected;
 
@@ -181,22 +206,33 @@ class GhostBleService {
   Future<void> findAndNotifyKnownDevices({
     required Set<String> targetIds,
     required void Function(String deviceId) onFound,
-    Duration timeout = const Duration(milliseconds: 2500),
+    Duration timeout = const Duration(milliseconds: 3000),
   }) async {
     if (targetIds.isEmpty) return;
     try {
-      if (FlutterBluePlus.adapterStateNow != BluetoothAdapterState.on ||
-          FlutterBluePlus.isScanningNow) {
+      if (!await waitForBluetoothOn() || FlutterBluePlus.isScanningNow) {
         return;
       }
 
+      final lowerToOrig = {for (final id in targetIds) id.toLowerCase(): id};
       final found = <String>{};
+
+      for (final d in FlutterBluePlus.connectedDevices) {
+        final orig = lowerToOrig[d.remoteId.str.toLowerCase()];
+        if (orig != null && found.add(orig)) {
+          onFound(orig);
+        }
+      }
+      if (found.length == lowerToOrig.length) {
+        return;
+      }
+
       final sub = FlutterBluePlus.scanResults.listen((results) {
         for (final r in results) {
-          final id = r.device.remoteId.str;
-          if (targetIds.contains(id) && found.add(id)) {
-            onFound(id);
-            if (found.length == targetIds.length) {
+          final orig = lowerToOrig[r.device.remoteId.str.toLowerCase()];
+          if (orig != null && found.add(orig)) {
+            onFound(orig);
+            if (found.length == lowerToOrig.length) {
               unawaited(FlutterBluePlus.stopScan().catchError((_) {}));
               break;
             }
@@ -299,9 +335,15 @@ class GhostBleService {
   }
 
   Future<_DongleConn> _connectRaw(String deviceId) async {
+    final wasArmed = _autoConnectArmedIds.remove(deviceId);
     await _disconnectActiveOnly(deviceId);
 
     final device = BluetoothDevice.fromId(deviceId);
+    if (wasArmed && !device.isConnected) {
+      try {
+        await device.disconnect(queue: false);
+      } catch (_) {}
+    }
     if (!device.isConnected) {
       await device.connect(timeout: const Duration(seconds: 12), autoConnect: false);
     }
@@ -331,48 +373,59 @@ class GhostBleService {
   }
 
   Future<void> enablePassiveAutoConnect(String deviceId) async {
-    if (_autoWatchIds.contains(deviceId)) return;
-    _autoWatchIds.add(deviceId);
-
     final device = BluetoothDevice.fromId(deviceId);
-    await _autoWatchSubs.remove(deviceId)?.cancel();
-    _autoWatchSubs[deviceId] = device.connectionState.listen((state) {
-      if (state == BluetoothConnectionState.connected) {
-        final conn = _connections[deviceId];
-        if (conn?.authenticated != true &&
-            !_connectingIds.contains(deviceId) &&
-            !_autoAuthInFlight.contains(deviceId)) {
-          unawaited(_completeAutoConnect(device, deviceId));
+    if (_autoWatchIds.add(deviceId)) {
+      await _autoWatchSubs.remove(deviceId)?.cancel();
+      _autoWatchSubs[deviceId] = device.connectionState.listen((state) {
+        if (state == BluetoothConnectionState.connected) {
+          _autoConnectArmedIds.remove(deviceId);
+          final conn = _connections[deviceId];
+          if (conn?.authenticated != true &&
+              !_connectingIds.contains(deviceId) &&
+              !_autoAuthInFlight.contains(deviceId)) {
+            unawaited(_completeAutoConnect(device, deviceId));
+          }
+        } else if (state == BluetoothConnectionState.disconnected) {
+          _autoConnectArmedIds.remove(deviceId);
+          _cleanupConnection(deviceId);
+          if (_autoWatchIds.contains(deviceId) &&
+              FlutterBluePlus.adapterStateNow == BluetoothAdapterState.on) {
+            unawaited(
+              Future<void>.delayed(const Duration(milliseconds: 500), () async {
+                if (_autoWatchIds.contains(deviceId) &&
+                    !device.isConnected &&
+                    !_connectingIds.contains(deviceId) &&
+                    _autoConnectArmedIds.add(deviceId) &&
+                    FlutterBluePlus.adapterStateNow == BluetoothAdapterState.on) {
+                  try {
+                    await device.connect(mtu: null, autoConnect: true);
+                  } catch (_) {
+                    _autoConnectArmedIds.remove(deviceId);
+                  }
+                }
+              }),
+            );
+          }
         }
-      } else if (state == BluetoothConnectionState.disconnected) {
-        _cleanupConnection(deviceId);
-        if (_autoWatchIds.contains(deviceId) &&
-            FlutterBluePlus.adapterStateNow == BluetoothAdapterState.on) {
-          unawaited(
-            Future<void>.delayed(const Duration(milliseconds: 500), () async {
-              if (_autoWatchIds.contains(deviceId) &&
-                  !device.isConnected &&
-                  FlutterBluePlus.adapterStateNow == BluetoothAdapterState.on) {
-                try {
-                  await device.connect(mtu: null, autoConnect: true);
-                } catch (_) {}
-              }
-            }),
-          );
-        }
-      }
-    });
+      });
+    }
 
     if (device.isConnected) {
+      _autoConnectArmedIds.remove(deviceId);
       if (_connections[deviceId]?.authenticated != true &&
           !_connectingIds.contains(deviceId) &&
           !_autoAuthInFlight.contains(deviceId)) {
         unawaited(_completeAutoConnect(device, deviceId));
       }
-    } else if (FlutterBluePlus.adapterStateNow == BluetoothAdapterState.on) {
+    } else if (!_connectingIds.contains(deviceId) &&
+        !_autoConnectArmedIds.contains(deviceId) &&
+        FlutterBluePlus.adapterStateNow == BluetoothAdapterState.on) {
+      _autoConnectArmedIds.add(deviceId);
       try {
         await device.connect(mtu: null, autoConnect: true);
-      } catch (_) {}
+      } catch (_) {
+        _autoConnectArmedIds.remove(deviceId);
+      }
     }
   }
 
@@ -417,6 +470,7 @@ class GhostBleService {
     bool disconnect = false,
   }) async {
     _autoWatchIds.remove(deviceId);
+    _autoConnectArmedIds.remove(deviceId);
     await _autoWatchSubs.remove(deviceId)?.cancel();
     if (disconnect) {
       _cleanupConnection(deviceId);

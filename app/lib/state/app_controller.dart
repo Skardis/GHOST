@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -235,6 +236,7 @@ class AppController extends ChangeNotifier {
   bool _autoScanInFlight = false;
   bool get isAutoScanning => _autoScanInFlight;
   final Set<String> _manuallyDisconnectedIds = {};
+  StreamSubscription<BluetoothAdapterState>? _adapterStateSub;
 
   bool _busyTyping = false;
   bool get busyTyping => _busyTyping;
@@ -333,6 +335,17 @@ class AppController extends ChangeNotifier {
     if (_settings.autoCheckUpdates) {
       unawaited(checkLatestFirmwareRelease(silent: true));
       unawaited(checkLatestAppRelease(silent: true));
+    }
+
+    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+      await _adapterStateSub?.cancel();
+      _adapterStateSub = ble.adapterState.listen((state) {
+        if (state == BluetoothAdapterState.on &&
+            _autoConnectRunning &&
+            !_autoConnectSuspended) {
+          unawaited(_armPassiveAutoConnectAndWarmup());
+        }
+      });
     }
   }
 
@@ -483,33 +496,39 @@ class AppController extends ChangeNotifier {
   Future<void> _armPassiveAutoConnectAndWarmup() async {
     if (!_autoConnectRunning || _pairedDevices.isEmpty) return;
 
+    final btOn = await ble.waitForBluetoothOn();
+    if (!btOn || !_autoConnectRunning) return;
+
     final unconnected = <String>{};
     for (final dev in _pairedDevices) {
       if (_manuallyDisconnectedIds.contains(dev.id)) continue;
-      await ble.enablePassiveAutoConnect(dev.id);
       final st = ble.stateFor(dev.id);
       if (!st.authenticated && !st.connecting) {
         unconnected.add(dev.id);
       }
     }
 
-    if (unconnected.isEmpty ||
-        _autoConnectSuspended ||
-        _autoScanInFlight ||
-        _busyTyping) {
-      return;
+    if (unconnected.isNotEmpty &&
+        !_autoConnectSuspended &&
+        !_autoScanInFlight &&
+        !_busyTyping) {
+      _autoScanInFlight = true;
+      notifyListeners();
+      try {
+        await ble.findAndNotifyKnownDevices(
+          targetIds: unconnected,
+          onFound: (id) => unawaited(_connectDiscoveredWarmup(id)),
+        );
+      } finally {
+        _autoScanInFlight = false;
+        notifyListeners();
+      }
     }
 
-    _autoScanInFlight = true;
-    notifyListeners();
-    try {
-      await ble.findAndNotifyKnownDevices(
-        targetIds: unconnected,
-        onFound: (id) => unawaited(_connectDiscoveredWarmup(id)),
-      );
-    } finally {
-      _autoScanInFlight = false;
-      notifyListeners();
+    if (!_autoConnectRunning) return;
+    for (final dev in _pairedDevices) {
+      if (_manuallyDisconnectedIds.contains(dev.id)) continue;
+      await ble.enablePassiveAutoConnect(dev.id);
     }
   }
 
@@ -1476,6 +1495,7 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _autoConnectRunning = false;
+    _adapterStateSub?.cancel();
     _typingTimer?.cancel();
     _mouseSyncTimer?.cancel();
     _bleSub.cancel();
