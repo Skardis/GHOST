@@ -87,6 +87,18 @@ jobs:
             dist/ghost-android.apk
             dist/SHA256SUMS-app.txt
 
+      - name: Check if GitHub Release already exists
+        id: check_rel
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish Android APK to GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
@@ -94,4 +106,4 @@ jobs:
           files: |
             dist/ghost-android.apk
             dist/SHA256SUMS-app.txt
-          generate_release_notes: true
+          generate_release_notes: ${{ steps.check_rel.outputs.exists != 'true' }}
