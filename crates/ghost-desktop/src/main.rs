@@ -52,6 +52,9 @@ fn main() {
             gpui_component::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
 
+            #[cfg(target_os = "linux")]
+            tracing::info!("GPUI compositor: {}", cx.compositor_name());
+
             let bounds = Bounds::centered(None, size(px(980.), px(680.)), cx);
             let backend_win = backend.clone();
             let shell_rx_win = Arc::clone(&shell_rx);
@@ -63,6 +66,7 @@ fn main() {
                         title: Some("GHOST".into()),
                         ..Default::default()
                     }),
+                    app_id: Some("dev.ghost.desktop".to_string()),
                     ..Default::default()
                 },
                 |window, cx| {
@@ -72,9 +76,10 @@ fn main() {
                     cx.new(|cx| Root::new(view, window, cx))
                 },
             );
-            cx.spawn(async move |_| {
+            cx.spawn(async move |cx| {
                 if let Err(err) = open_task.await {
                     tracing::error!("Failed to open GHOST window: {err:#}");
+                    let _ = cx.update(|cx| cx.quit());
                 }
             })
             .detach();

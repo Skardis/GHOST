@@ -8,7 +8,7 @@ description = "GHOST (Gateway HID Over Secure Tunnel) cross-platform GPUI deskto
 ghost-proto = { path = "../ghost-proto" }
 
 gpui = "0.3.0"
-gpui_platform = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11", "font-kit"] }
 gpui-component = "1.0.0"
 
 btleplug = "0.13.6"
