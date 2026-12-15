@@ -45,9 +45,8 @@ private class GhostWidgetFactory(
         }
         val item = items[position]
         val views = RemoteViews(context.packageName, R.layout.widget_preset_tile)
-        views.setTextViewText(R.id.tile_badge, badgeForIcon(item.iconKey))
+        views.setImageViewResource(R.id.tile_icon, GhostWidgetProvider.iconResForKey(item.iconKey))
         views.setTextViewText(R.id.tile_title, item.name)
-        views.setTextViewText(R.id.tile_summary, item.summary)
 
         val fillInIntent = Intent().apply {
             putExtra(GhostWidgetProvider.EXTRA_PRESET_ID, item.id)
@@ -97,16 +96,5 @@ private class GhostWidgetFactory(
             // Keep empty list on malformed cache.
         }
         items = parsed
-    }
-
-    private fun badgeForIcon(iconKey: String): String = when (iconKey) {
-        "school" -> "EDU"
-        "work" -> "WRK"
-        "terminal" -> ">_"
-        "lock" -> "LCK"
-        "home" -> "HOM"
-        "bolt" -> "ACT"
-        "star" -> "PIN"
-        else -> "KEY"
     }
 }

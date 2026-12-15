@@ -65,7 +65,7 @@
         <receiver
             android:name=".GhostWidgetProvider"
             android:exported="true"
-            android:label="GHOST Presets">
+            android:label="GHOST Grid (4×4)">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="dev.ghost.ghost_app.RUN_PRESET" />
@@ -73,6 +73,32 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/ghost_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".GhostWidgetMediumProvider"
+            android:exported="true"
+            android:label="GHOST Bar (4×2)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="dev.ghost.ghost_app.RUN_PRESET" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/ghost_widget_info_medium" />
+        </receiver>
+
+        <receiver
+            android:name=".GhostWidgetSmallProvider"
+            android:exported="true"
+            android:label="GHOST Compact (2×2)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="dev.ghost.ghost_app.RUN_PRESET" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/ghost_widget_info_small" />
         </receiver>
 
         <service
