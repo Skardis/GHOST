@@ -157,6 +157,14 @@ class FirmwareUpdateService {
       : _client = client ?? http.Client();
 
   static const String defaultRepo = 'Skardis/GHOST';
+  static final RegExp repoPattern = RegExp(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$');
+
+  static bool isValidRepo(String raw) => repoPattern.hasMatch(raw.trim());
+
+  static String normalizeRepo(String raw) {
+    final trimmed = raw.trim();
+    return isValidRepo(trimmed) ? trimmed : defaultRepo;
+  }
 
   final http.Client _client;
 

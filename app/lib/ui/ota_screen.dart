@@ -280,51 +280,159 @@ class _OtaScreenState extends State<OtaScreen> {
     return '${kbps.toStringAsFixed(1)} KB/s';
   }
 
-  Future<void> _editGithubToken() async {
+  Future<void> _openGithubSourceDialog() async {
+    final ctrl = widget.controller;
+    final repoCtrl = TextEditingController(text: ctrl.settings.githubRepo);
     final tokenCtrl = TextEditingController();
-    final saved = await showDialog<String?>(
+    var isPrivate = ctrl.settings.githubRepoPrivate;
+    var obscureToken = true;
+    var clearToken = false;
+    String? validationError;
+
+    final result = await showDialog<
+        ({String repo, bool isPrivate, String token, bool clearToken})?>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('GitHub Token (Private Repo)'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Optional fine-grained PAT with Contents: Read on Skardis/GHOST. Stored securely on your phone.',
-              style: TextStyle(fontSize: 12, color: GhostColors.textSecondary),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('GitHub Release Source'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: repoCtrl,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  onChanged: (_) => setDlg(() => validationError = null),
+                  decoration: InputDecoration(
+                    labelText: 'Repository (owner/repo)',
+                    helperText: 'e.g. ${FirmwareUpdateService.defaultRepo}',
+                    errorText: validationError,
+                    suffixIcon: repoCtrl.text.trim() !=
+                            FirmwareUpdateService.defaultRepo
+                        ? TextButton(
+                            onPressed: () => setDlg(() {
+                              repoCtrl.text = FirmwareUpdateService.defaultRepo;
+                              validationError = null;
+                            }),
+                            child: const Text('Reset'),
+                          )
+                        : null,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Repository Visibility',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: GhostColors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment<bool>(
+                        value: false,
+                        icon: Icon(Icons.public_rounded, size: 16),
+                        label: Text('Public'),
+                      ),
+                      ButtonSegment<bool>(
+                        value: true,
+                        icon: Icon(Icons.lock_outline_rounded, size: 16),
+                        label: Text('Private'),
+                      ),
+                    ],
+                    selected: {isPrivate},
+                    onSelectionChanged: (sel) {
+                      setDlg(() => isPrivate = sel.first);
+                    },
+                  ),
+                ),
+                if (isPrivate) ...[
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: tokenCtrl,
+                    obscureText: obscureToken,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    onChanged: (_) {
+                      if (clearToken) setDlg(() => clearToken = false);
+                    },
+                    decoration: InputDecoration(
+                      labelText: 'GitHub Token (PAT)',
+                      hintText: (ctrl.hasGithubToken && !clearToken)
+                          ? 'Saved — leave empty to keep'
+                          : 'github_pat_...',
+                      helperText: 'Fine-grained PAT with Contents: Read',
+                      suffixIcon: IconButton(
+                        tooltip: obscureToken ? 'Show' : 'Hide',
+                        icon: Icon(
+                          obscureToken
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                          size: 18,
+                        ),
+                        onPressed: () =>
+                            setDlg(() => obscureToken = !obscureToken),
+                      ),
+                    ),
+                  ),
+                  if (ctrl.hasGithubToken && !clearToken) ...[
+                    const SizedBox(height: 4),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: () => setDlg(() {
+                          tokenCtrl.clear();
+                          clearToken = true;
+                        }),
+                        child: const Text('Clear saved token'),
+                      ),
+                    ),
+                  ],
+                ],
+              ],
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: tokenCtrl,
-              obscureText: true,
-              autofocus: true,
-              decoration: const InputDecoration(
-                labelText: 'github_pat_...',
-              ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final repo = repoCtrl.text.trim();
+                if (!FirmwareUpdateService.isValidRepo(repo)) {
+                  setDlg(() {
+                    validationError = 'Enter repository as owner/repo';
+                  });
+                  return;
+                }
+                Navigator.pop(ctx, (
+                  repo: repo,
+                  isPrivate: isPrivate,
+                  token: tokenCtrl.text.trim(),
+                  clearToken: clearToken,
+                ));
+              },
+              child: const Text('Save'),
             ),
           ],
         ),
-        actions: [
-          if (widget.controller.hasGithubToken)
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, ''),
-              child: const Text('Clear'),
-            ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, tokenCtrl.text.trim()),
-            child: const Text('Save'),
-          ),
-        ],
       ),
     );
+    repoCtrl.dispose();
     tokenCtrl.dispose();
-    if (saved == null || !mounted) return;
-    await widget.controller.setGithubToken(saved);
+    if (result == null || !mounted) return;
+    await widget.controller.updateGithubSource(
+      repo: result.repo,
+      isPrivate: result.isPrivate,
+      token: result.token,
+      clearToken: result.clearToken,
+    );
   }
 
   Widget _buildGitHubReleaseCard(AppController ctrl) {
@@ -369,10 +477,13 @@ class _OtaScreenState extends State<OtaScreen> {
         ],
       );
     } else if (noRelease && release == null) {
+      final repo = ctrl.settings.githubRepo;
       bodyContent = Text(
-        ctrl.hasGithubToken
-            ? 'No releases published on ${FirmwareUpdateService.defaultRepo} yet. You can still flash a local .bin image below.'
-            : 'No public release found on ${FirmwareUpdateService.defaultRepo}. If the repository is private, make it public or add a read-only GitHub token below.',
+        ctrl.settings.githubRepoPrivate
+            ? (ctrl.hasGithubToken
+                ? 'No releases published on $repo yet (or token lacks access). You can still flash a local .bin image below.'
+                : 'No releases found on $repo. Tap the settings icon above to add a read-only GitHub token or switch to Public.')
+            : 'No public release found on $repo. If the repository is private, tap the settings icon above to set it to Private and add a token.',
         style: const TextStyle(fontSize: 12, color: GhostColors.textSecondary),
       );
     } else if (release == null) {
@@ -502,25 +613,61 @@ class _OtaScreenState extends State<OtaScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
+            padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Row(
+                Row(
                   children: [
-                    Icon(Icons.cloud_sync_rounded, size: 18),
-                    SizedBox(width: 8),
-                    Text(
-                      'GitHub Releases (${FirmwareUpdateService.defaultRepo})',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: _isBusy ? null : _openGithubSourceDialog,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.cloud_sync_rounded, size: 18),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  'GitHub Releases (${ctrl.settings.githubRepo})',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              if (ctrl.settings.githubRepoPrivate) ...[
+                                const SizedBox(width: 6),
+                                Icon(
+                                  Icons.lock_outline_rounded,
+                                  size: 14,
+                                  color: ctrl.hasGithubToken
+                                      ? GhostColors.ready
+                                      : GhostColors.textSecondary,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
                       ),
+                    ),
+                    IconButton(
+                      tooltip: 'GitHub source settings',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _isBusy ? null : _openGithubSourceDialog,
+                      icon: const Icon(Icons.settings_outlined, size: 19),
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                bodyContent,
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: bodyContent,
+                ),
               ],
             ),
           ),
@@ -542,26 +689,6 @@ class _OtaScreenState extends State<OtaScreen> {
                       unawaited(ctrl.checkLatestFirmwareRelease(silent: true));
                     }
                   },
-          ),
-          const Divider(height: 1),
-          ListTile(
-            dense: true,
-            leading: const Icon(Icons.key_rounded, size: 18),
-            title: const Text(
-              'GitHub token (private repo)',
-              style: TextStyle(fontSize: 13),
-            ),
-            subtitle: Text(
-              ctrl.hasGithubToken ? 'Configured' : 'Not set (public repo only)',
-              style: TextStyle(
-                fontSize: 11,
-                color: ctrl.hasGithubToken
-                    ? GhostColors.ready
-                    : GhostColors.textSecondary,
-              ),
-            ),
-            trailing: const Icon(Icons.chevron_right_rounded, size: 18),
-            onTap: _isBusy ? null : _editGithubToken,
           ),
         ],
       ),

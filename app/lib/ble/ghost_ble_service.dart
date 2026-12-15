@@ -51,6 +51,11 @@ class GhostBleService {
 
   final Map<String, _DongleConn> _connections = {};
   final Set<String> _connectingIds = {};
+  final Map<String, StreamSubscription<BluetoothConnectionState>> _autoWatchSubs = {};
+  final Set<String> _autoWatchIds = {};
+  final Set<String> _autoAuthInFlight = {};
+
+  void Function(String deviceId, GhostAck ack)? onAutoConnected;
 
   final StreamController<void> _stateChanged = StreamController<void>.broadcast();
   Stream<void> get onStateChanged => _stateChanged.stream;
@@ -216,12 +221,10 @@ class GhostBleService {
     }
   }
 
-  Future<_DongleConn> _connectRaw(String deviceId) async {
-    await disconnectDevice(deviceId);
-
-    final device = BluetoothDevice.fromId(deviceId);
-    await device.connect(timeout: const Duration(seconds: 12), autoConnect: false);
-
+  Future<_DongleConn> _setupSessionOnConnectedDevice(
+    BluetoothDevice device,
+    String deviceId,
+  ) async {
     var attPayloadSize = 20;
     if (Platform.isAndroid) {
       try {
@@ -283,6 +286,157 @@ class GhostBleService {
     );
     _connections[deviceId] = conn;
     return conn;
+  }
+
+  Future<void> _disconnectActiveOnly(String deviceId) async {
+    final conn = _connections[deviceId];
+    _cleanupConnection(deviceId);
+    if (conn != null) {
+      try {
+        await conn.device.disconnect();
+      } catch (_) {}
+    }
+  }
+
+  Future<_DongleConn> _connectRaw(String deviceId) async {
+    await _disconnectActiveOnly(deviceId);
+
+    final device = BluetoothDevice.fromId(deviceId);
+    if (!device.isConnected) {
+      await device.connect(timeout: const Duration(seconds: 12), autoConnect: false);
+    }
+    return _setupSessionOnConnectedDevice(device, deviceId);
+  }
+
+  Future<GhostAck> _attachAndAuthenticate(
+    BluetoothDevice device,
+    String deviceId,
+    Uint8List psk,
+  ) async {
+    final existing = _connections[deviceId];
+    if (existing != null && existing.authenticated) {
+      final ack = await existing.session.ping();
+      existing.usbReady = ack.usbReady;
+      _stateChanged.add(null);
+      return ack;
+    }
+
+    _cleanupConnection(deviceId);
+    final conn = await _setupSessionOnConnectedDevice(device, deviceId);
+    await conn.session.authenticate(psk);
+    conn.authenticated = true;
+    final ack = await conn.session.ping();
+    conn.usbReady = ack.usbReady;
+    return ack;
+  }
+
+  Future<void> enablePassiveAutoConnect(String deviceId) async {
+    if (_autoWatchIds.contains(deviceId)) return;
+    _autoWatchIds.add(deviceId);
+
+    final device = BluetoothDevice.fromId(deviceId);
+    await _autoWatchSubs.remove(deviceId)?.cancel();
+    _autoWatchSubs[deviceId] = device.connectionState.listen((state) {
+      if (state == BluetoothConnectionState.connected) {
+        final conn = _connections[deviceId];
+        if (conn?.authenticated != true &&
+            !_connectingIds.contains(deviceId) &&
+            !_autoAuthInFlight.contains(deviceId)) {
+          unawaited(_completeAutoConnect(device, deviceId));
+        }
+      } else if (state == BluetoothConnectionState.disconnected) {
+        _cleanupConnection(deviceId);
+        if (_autoWatchIds.contains(deviceId) &&
+            FlutterBluePlus.adapterStateNow == BluetoothAdapterState.on) {
+          unawaited(
+            Future<void>.delayed(const Duration(milliseconds: 500), () async {
+              if (_autoWatchIds.contains(deviceId) &&
+                  !device.isConnected &&
+                  FlutterBluePlus.adapterStateNow == BluetoothAdapterState.on) {
+                try {
+                  await device.connect(mtu: null, autoConnect: true);
+                } catch (_) {}
+              }
+            }),
+          );
+        }
+      }
+    });
+
+    if (device.isConnected) {
+      if (_connections[deviceId]?.authenticated != true &&
+          !_connectingIds.contains(deviceId) &&
+          !_autoAuthInFlight.contains(deviceId)) {
+        unawaited(_completeAutoConnect(device, deviceId));
+      }
+    } else if (FlutterBluePlus.adapterStateNow == BluetoothAdapterState.on) {
+      try {
+        await device.connect(mtu: null, autoConnect: true);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _completeAutoConnect(
+    BluetoothDevice device,
+    String deviceId,
+  ) async {
+    if (_autoAuthInFlight.contains(deviceId) ||
+        _connectingIds.contains(deviceId) ||
+        !_autoWatchIds.contains(deviceId)) {
+      return;
+    }
+    final existing = _connections[deviceId];
+    if (existing != null && existing.authenticated) return;
+
+    final pskB64 =
+        await _secureStorage.read(key: '$_keyPairingKeyPrefix$deviceId');
+    if (pskB64 == null || pskB64.isEmpty) return;
+
+    final psk = Uint8List.fromList(base64Decode(pskB64));
+    _autoAuthInFlight.add(deviceId);
+    _connectingIds.add(deviceId);
+    _stateChanged.add(null);
+    try {
+      final ack = await _attachAndAuthenticate(device, deviceId, psk);
+      onAutoConnected?.call(deviceId, ack);
+    } catch (_) {
+      _cleanupConnection(deviceId);
+      try {
+        await device.disconnect(queue: false);
+      } catch (_) {}
+    } finally {
+      psk.fillRange(0, psk.length, 0);
+      _autoAuthInFlight.remove(deviceId);
+      _connectingIds.remove(deviceId);
+      _stateChanged.add(null);
+    }
+  }
+
+  Future<void> disablePassiveAutoConnect(
+    String deviceId, {
+    bool disconnect = false,
+  }) async {
+    _autoWatchIds.remove(deviceId);
+    await _autoWatchSubs.remove(deviceId)?.cancel();
+    if (disconnect) {
+      _cleanupConnection(deviceId);
+      try {
+        await BluetoothDevice.fromId(deviceId).disconnect(queue: false);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> disableAllPassiveAutoConnect({
+    bool disconnectUnauthenticated = true,
+  }) async {
+    final ids = _autoWatchIds.toList();
+    for (final id in ids) {
+      final isAuthed = _connections[id]?.authenticated ?? false;
+      await disablePassiveAutoConnect(
+        id,
+        disconnect: disconnectUnauthenticated && !isAuthed,
+      );
+    }
   }
 
   /// Pairs with [deviceId], invoking [onSasReady] with the 6-digit SAS code
@@ -349,14 +503,16 @@ class GhostBleService {
     _connectingIds.add(deviceId);
     _stateChanged.add(null);
     try {
-      final conn = await _connectRaw(deviceId);
-      await conn.session.authenticate(psk);
-      conn.authenticated = true;
-      final ack = await conn.session.ping();
-      conn.usbReady = ack.usbReady;
-      return ack;
+      final device = BluetoothDevice.fromId(deviceId);
+      if (!device.isConnected) {
+        await device.connect(
+          timeout: const Duration(seconds: 12),
+          autoConnect: false,
+        );
+      }
+      return await _attachAndAuthenticate(device, deviceId, psk);
     } catch (e) {
-      await disconnectDevice(deviceId);
+      await _disconnectActiveOnly(deviceId);
       rethrow;
     } finally {
       psk.fillRange(0, psk.length, 0);
@@ -735,13 +891,8 @@ class GhostBleService {
   }
 
   Future<void> disconnectDevice(String deviceId) async {
-    final conn = _connections[deviceId];
-    _cleanupConnection(deviceId);
-    if (conn != null) {
-      try {
-        await conn.device.disconnect();
-      } catch (_) {}
-    }
+    await disablePassiveAutoConnect(deviceId, disconnect: true);
+    await _disconnectActiveOnly(deviceId);
   }
 
   Future<void> disconnectAll() async {
@@ -761,6 +912,11 @@ class GhostBleService {
   }
 
   void dispose() {
+    for (final sub in _autoWatchSubs.values) {
+      sub.cancel();
+    }
+    _autoWatchSubs.clear();
+    _autoWatchIds.clear();
     for (final id in _connections.keys.toList()) {
       _cleanupConnection(id);
     }

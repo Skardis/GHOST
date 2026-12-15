@@ -75,6 +75,42 @@ void main() {
   });
 
   group('FirmwareUpdateService HTTP flows', () {
+    test('validates and normalizes owner/repo format', () {
+      expect(FirmwareUpdateService.isValidRepo('Skardis/GHOST'), isTrue);
+      expect(FirmwareUpdateService.isValidRepo('other-user/my_fork.1'), isTrue);
+      expect(FirmwareUpdateService.isValidRepo('invalid'), isFalse);
+      expect(FirmwareUpdateService.isValidRepo('a/b/c'), isFalse);
+      expect(FirmwareUpdateService.isValidRepo(''), isFalse);
+
+      expect(
+        FirmwareUpdateService.normalizeRepo('  OtherUser/GHOST-fork  '),
+        'OtherUser/GHOST-fork',
+      );
+      expect(
+        FirmwareUpdateService.normalizeRepo('bad repo'),
+        FirmwareUpdateService.defaultRepo,
+      );
+    });
+
+    test('supports custom fork repository URL', () async {
+      final forkClient = MockClient((req) async {
+        expect(req.url.path, '/repos/OtherUser/GHOST-fork/releases/latest');
+        expect(req.headers.containsKey('Authorization'), isFalse);
+        return http.Response(
+          jsonEncode({
+            'tag_name': 'v1.9',
+            'name': 'Fork Release',
+            'assets': [],
+          }),
+          200,
+        );
+      });
+      final rel = await FirmwareUpdateService(client: forkClient)
+          .fetchLatestRelease(repo: 'OtherUser/GHOST-fork');
+      expect(rel, isNotNull);
+      expect(rel!.version, const FirmwareVersion(1, 9));
+    });
+
     test('fetchLatestRelease handles 200, 404, 401, and 500 with auth token',
         () async {
       final okClient = MockClient((req) async {

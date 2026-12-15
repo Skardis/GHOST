@@ -17,6 +17,8 @@ class AppSettings {
     this.directWifiCapacityMb = 64,
     this.appLockEnabled = false,
     this.autoCheckUpdates = true,
+    this.githubRepo = 'Skardis/GHOST',
+    this.githubRepoPrivate = false,
   });
 
   final bool bitwardenEnabled;
@@ -34,6 +36,8 @@ class AppSettings {
   final int directWifiCapacityMb;
   final bool appLockEnabled;
   final bool autoCheckUpdates;
+  final String githubRepo;
+  final bool githubRepoPrivate;
 
   static int normalizeDriveCapacity(int mb) {
     if (mb == 128 || mb == 256) return mb;
@@ -56,10 +60,16 @@ class AppSettings {
     int? directWifiCapacityMb,
     bool? appLockEnabled,
     bool? autoCheckUpdates,
+    String? githubRepo,
+    bool? githubRepoPrivate,
   }) {
     final normalizedMode = pointerMode == 'mouse'
         ? 'mouse'
         : (pointerMode == 'touchpad' ? 'touchpad' : this.pointerMode);
+    final normalizedRepo =
+        (githubRepo != null && githubRepo.trim().isNotEmpty)
+            ? githubRepo.trim()
+            : this.githubRepo;
     return AppSettings(
       bitwardenEnabled: bitwardenEnabled ?? this.bitwardenEnabled,
       bitwardenServerUrl: bitwardenServerUrl ?? this.bitwardenServerUrl,
@@ -82,6 +92,8 @@ class AppSettings {
       ),
       appLockEnabled: appLockEnabled ?? this.appLockEnabled,
       autoCheckUpdates: autoCheckUpdates ?? this.autoCheckUpdates,
+      githubRepo: normalizedRepo,
+      githubRepoPrivate: githubRepoPrivate ?? this.githubRepoPrivate,
     );
   }
 }

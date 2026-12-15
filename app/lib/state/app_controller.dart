@@ -53,6 +53,7 @@ class AppController extends ChangeNotifier {
       }
       notifyListeners();
     });
+    ble.onAutoConnected = _onDeviceAuthenticated;
     wifiBridge.addListener(_onWifiBridgeChanged);
   }
 
@@ -74,6 +75,8 @@ class AppController extends ChangeNotifier {
   static const _prefDirectDriveMb = 'ghost_direct_drive_mb';
   static const _prefAppLock = 'ghost_app_lock_enabled';
   static const _prefAutoCheckUpdates = 'ghost_auto_check_updates';
+  static const _prefGithubRepo = 'ghost_github_repo';
+  static const _prefGithubRepoPrivate = 'ghost_github_repo_private';
   static const _securePresetsKey = 'ghost_macro_presets_v1';
   static const _secureGithubTokenKey = 'ghost_github_pat';
 
@@ -212,13 +215,11 @@ class AppController extends ChangeNotifier {
     return picked.isNotEmpty ? picked : connected;
   }
 
-  Timer? _autoConnectTimer;
   bool _autoConnectRunning = false;
   bool _autoConnectSuspended = false;
   bool _autoScanInFlight = false;
   bool get isAutoScanning => _autoScanInFlight;
   final Set<String> _manuallyDisconnectedIds = {};
-  final Map<String, DateTime> _connectRetryAfter = {};
 
   bool _busyTyping = false;
   bool get busyTyping => _busyTyping;
@@ -291,6 +292,10 @@ class AppController extends ChangeNotifier {
       ),
       appLockEnabled: prefs.getBool(_prefAppLock) ?? false,
       autoCheckUpdates: prefs.getBool(_prefAutoCheckUpdates) ?? true,
+      githubRepo: FirmwareUpdateService.normalizeRepo(
+        prefs.getString(_prefGithubRepo) ?? FirmwareUpdateService.defaultRepo,
+      ),
+      githubRepoPrivate: prefs.getBool(_prefGithubRepoPrivate) ?? false,
     );
     await loadPresets();
     await refreshPairedDevices();
@@ -344,6 +349,8 @@ class AppController extends ChangeNotifier {
     await prefs.setInt(_prefDirectDriveMb, _settings.directWifiCapacityMb);
     await prefs.setBool(_prefAppLock, _settings.appLockEnabled);
     await prefs.setBool(_prefAutoCheckUpdates, _settings.autoCheckUpdates);
+    await prefs.setString(_prefGithubRepo, _settings.githubRepo);
+    await prefs.setBool(_prefGithubRepoPrivate, _settings.githubRepoPrivate);
   }
 
   Future<void> toggleLayoutEnabled(String id) async {
@@ -428,60 +435,53 @@ class AppController extends ChangeNotifier {
 
   void startAutoConnectMonitor() {
     _autoConnectRunning = true;
-    _autoConnectTimer ??= Timer.periodic(
-      const Duration(seconds: 6),
-      (_) => unawaited(_runAutoConnectPass()),
-    );
-    unawaited(_runAutoConnectPass());
+    unawaited(_armPassiveAutoConnectAndWarmup());
   }
 
   void stopAutoConnectMonitor() {
     _autoConnectRunning = false;
-    _autoConnectTimer?.cancel();
-    _autoConnectTimer = null;
+    unawaited(ble.disableAllPassiveAutoConnect(disconnectUnauthenticated: true));
   }
 
   void setAutoConnectSuspended(bool suspended) {
     _autoConnectSuspended = suspended;
     if (!suspended && _autoConnectRunning) {
-      unawaited(_runAutoConnectPass());
+      unawaited(_armPassiveAutoConnectAndWarmup());
     }
   }
 
   Future<void> triggerReconnectScan() async {
     _manuallyDisconnectedIds.clear();
-    _connectRetryAfter.clear();
     _autoConnectRunning = true;
-    await _runAutoConnectPass();
+    await _armPassiveAutoConnectAndWarmup();
   }
 
-  Future<void> _runAutoConnectPass() async {
-    if (!_autoConnectRunning ||
-        _autoConnectSuspended ||
-        _autoScanInFlight ||
-        _busyTyping ||
-        _pairedDevices.isEmpty) {
-      return;
+  Future<void> _armPassiveAutoConnectAndWarmup() async {
+    if (!_autoConnectRunning || _pairedDevices.isEmpty) return;
+
+    final unconnected = <String>{};
+    for (final dev in _pairedDevices) {
+      if (_manuallyDisconnectedIds.contains(dev.id)) continue;
+      await ble.enablePassiveAutoConnect(dev.id);
+      final st = ble.stateFor(dev.id);
+      if (!st.authenticated && !st.connecting) {
+        unconnected.add(dev.id);
+      }
     }
 
-    final now = DateTime.now();
-    final candidates = <String>{};
-    for (final dev in _pairedDevices) {
-      final st = ble.stateFor(dev.id);
-      if (st.authenticated || st.connecting) continue;
-      if (_manuallyDisconnectedIds.contains(dev.id)) continue;
-      final retryAt = _connectRetryAfter[dev.id];
-      if (retryAt != null && now.isBefore(retryAt)) continue;
-      candidates.add(dev.id);
+    if (unconnected.isEmpty ||
+        _autoConnectSuspended ||
+        _autoScanInFlight ||
+        _busyTyping) {
+      return;
     }
-    if (candidates.isEmpty) return;
 
     _autoScanInFlight = true;
     notifyListeners();
     try {
       await ble.findAndNotifyKnownDevices(
-        targetIds: candidates,
-        onFound: (id) => unawaited(_autoConnectOne(id)),
+        targetIds: unconnected,
+        onFound: (id) => unawaited(_connectDiscoveredWarmup(id)),
       );
     } finally {
       _autoScanInFlight = false;
@@ -489,21 +489,17 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> _autoConnectOne(String id) async {
+  Future<void> _connectDiscoveredWarmup(String id) async {
     if (_manuallyDisconnectedIds.contains(id) || _autoConnectSuspended) return;
     final st = ble.stateFor(id);
     if (st.authenticated || st.connecting) return;
     try {
       await connectDevice(id);
-    } catch (_) {
-      _connectRetryAfter[id] = DateTime.now().add(const Duration(seconds: 15));
-    }
+    } catch (_) {}
   }
 
-  Future<void> connectDevice(String id) async {
+  void _onDeviceAuthenticated(String id, GhostAck ack) {
     _manuallyDisconnectedIds.remove(id);
-    _connectRetryAfter.remove(id);
-    final ack = await ble.connectAndAuthenticate(id);
     final connectedIds = connectedDevices.map((d) => d.id).toSet();
     if (_selectedTargetIds.intersection(connectedIds).isEmpty) {
       _selectedTargetIds = {id};
@@ -514,6 +510,15 @@ class AppController extends ChangeNotifier {
         'Connected (FW v${ack.fwMajor}.${ack.fwMinor}, USB ${ack.usbReady ? "Ready" : "Not connected"})';
     notifyListeners();
     unawaited(_refreshDeviceOtaState(id));
+  }
+
+  Future<void> connectDevice(String id) async {
+    _manuallyDisconnectedIds.remove(id);
+    final ack = await ble.connectAndAuthenticate(id);
+    _onDeviceAuthenticated(id, ack);
+    if (_autoConnectRunning) {
+      unawaited(ble.enablePassiveAutoConnect(id));
+    }
   }
 
   Future<void> disconnectDevice(String id) async {
@@ -528,7 +533,6 @@ class AppController extends ChangeNotifier {
     required void Function(String sasCode) onSasReady,
   }) async {
     _manuallyDisconnectedIds.remove(deviceId);
-    _connectRetryAfter.remove(deviceId);
     await ble.pairAndSave(
       deviceId: deviceId,
       deviceName: deviceName,
@@ -538,6 +542,9 @@ class AppController extends ChangeNotifier {
     _selectedTargetIds = {..._selectedTargetIds, deviceId};
     _lastStatusMessage = 'Paired & connected to $deviceName';
     notifyListeners();
+    if (_autoConnectRunning) {
+      unawaited(ble.enablePassiveAutoConnect(deviceId));
+    }
     unawaited(_refreshDeviceOtaState(deviceId));
   }
 
@@ -873,22 +880,44 @@ class AppController extends ChangeNotifier {
     await refreshFidoInfo(deviceId);
   }
 
-  Future<void> setGithubToken(String? token) async {
-    final trimmed = token?.trim();
-    if (trimmed == null || trimmed.isEmpty) {
+  String? get _effectiveGithubToken =>
+      _settings.githubRepoPrivate ? _githubToken : null;
+
+  Future<void> updateGithubSource({
+    required String repo,
+    required bool isPrivate,
+    String? token,
+    bool clearToken = false,
+  }) async {
+    final normalized = FirmwareUpdateService.normalizeRepo(repo);
+    if (clearToken) {
       _githubToken = null;
       await _secureStorage.delete(key: _secureGithubTokenKey);
-    } else {
+    } else if (token != null && token.trim().isNotEmpty) {
+      final trimmed = token.trim();
       _githubToken = trimmed;
       await _secureStorage.write(key: _secureGithubTokenKey, value: trimmed);
     }
+
+    await updateSettings(
+      _settings.copyWith(
+        githubRepo: normalized,
+        githubRepoPrivate: isPrivate,
+      ),
+    );
     _lastReleaseCheckAt = null;
+    _latestRelease = null;
+    _noReleasePublished = false;
+    _releaseCheckError = null;
     notifyListeners();
     await checkLatestFirmwareRelease(force: true);
   }
 
   Future<Map<String, String>> fetchReleaseChecksums(GitHubReleaseAsset asset) {
-    return firmwareUpdates.fetchChecksums(asset, authToken: _githubToken);
+    return firmwareUpdates.fetchChecksums(
+      asset,
+      authToken: _effectiveGithubToken,
+    );
   }
 
   Future<Uint8List> downloadReleaseFirmware(
@@ -902,7 +931,7 @@ class AppController extends ChangeNotifier {
       onProgress: onProgress,
       isCancelled: isCancelled,
       expectedSha256: expectedSha256,
-      authToken: _githubToken,
+      authToken: _effectiveGithubToken,
     );
   }
 
@@ -926,7 +955,8 @@ class AppController extends ChangeNotifier {
 
     try {
       final rel = await firmwareUpdates.fetchLatestRelease(
-        authToken: _githubToken,
+        repo: _settings.githubRepo,
+        authToken: _effectiveGithubToken,
       );
       _latestRelease = rel;
       _noReleasePublished = rel == null;
@@ -1340,7 +1370,7 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
-    _autoConnectTimer?.cancel();
+    _autoConnectRunning = false;
     _typingTimer?.cancel();
     _mouseSyncTimer?.cancel();
     _bleSub.cancel();
