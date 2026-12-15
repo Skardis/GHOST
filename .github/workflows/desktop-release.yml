@@ -2,12 +2,6 @@ name: Desktop App Build & Release
 
 on:
   push:
-    branches:
-      - main
-    paths:
-      - "crates/ghost-desktop/**"
-      - "crates/ghost-proto/**"
-      - ".github/workflows/desktop-release.yml"
     tags:
       - "v*"
       - "desktop-v*"

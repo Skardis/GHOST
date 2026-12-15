@@ -2,11 +2,6 @@ name: Android App Build & Release
 
 on:
   push:
-    branches:
-      - main
-    paths:
-      - "app/**"
-      - ".github/workflows/android-release.yml"
     tags:
       - "v*"
       - "app-v*"
