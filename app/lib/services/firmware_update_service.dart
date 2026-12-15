@@ -56,10 +56,12 @@ class GitHubReleaseAsset {
     required this.name,
     required this.downloadUrl,
     required this.size,
+    this.apiUrl = '',
   });
 
   final String name;
   final String downloadUrl;
+  final String apiUrl;
   final int size;
 }
 
@@ -112,12 +114,14 @@ class GitHubFirmwareRelease {
         if (item is! Map<String, dynamic>) continue;
         final assetName = (item['name'] as String?)?.trim() ?? '';
         final url = (item['browser_download_url'] as String?)?.trim() ?? '';
+        final apiUrl = (item['url'] as String?)?.trim() ?? '';
         final size = (item['size'] as num?)?.toInt() ?? 0;
-        if (assetName.isEmpty || url.isEmpty) continue;
+        if (assetName.isEmpty || (url.isEmpty && apiUrl.isEmpty)) continue;
 
         final parsed = GitHubReleaseAsset(
           name: assetName,
           downloadUrl: url,
+          apiUrl: apiUrl,
           size: size,
         );
         final lower = assetName.toLowerCase();
@@ -161,18 +165,27 @@ class FirmwareUpdateService {
     'User-Agent': 'GHOST-App',
   };
 
-  static const Map<String, String> _downloadHeaders = {
-    'User-Agent': 'GHOST-App',
-  };
+  String? _normalizeToken(String? authToken) {
+    final trimmed = authToken?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    return trimmed;
+  }
 
   Future<GitHubFirmwareRelease?> fetchLatestRelease({
     String repo = defaultRepo,
+    String? authToken,
   }) async {
     final uri = Uri.https('api.github.com', '/repos/$repo/releases/latest');
+    final token = _normalizeToken(authToken);
+    final headers = <String, String>{
+      ..._jsonHeaders,
+      if (token != null) 'Authorization': 'Bearer $token',
+    };
+
     final http.Response resp;
     try {
       resp = await _client
-          .get(uri, headers: _jsonHeaders)
+          .get(uri, headers: headers)
           .timeout(const Duration(seconds: 10));
     } on TimeoutException {
       throw FirmwareUpdateException('GitHub update check timed out.');
@@ -182,6 +195,11 @@ class FirmwareUpdateService {
 
     if (resp.statusCode == 404) {
       return null;
+    }
+    if (resp.statusCode == 401 || resp.statusCode == 403) {
+      throw FirmwareUpdateException(
+        'GitHub token rejected or missing Contents: Read permission (HTTP ${resp.statusCode}).',
+      );
     }
     if (resp.statusCode != 200) {
       throw FirmwareUpdateException(
@@ -208,28 +226,100 @@ class FirmwareUpdateService {
     }
   }
 
-  Future<Map<String, String>> fetchChecksums(String downloadUrl) async {
-    final uri = Uri.parse(downloadUrl);
-    final http.Response resp;
-    try {
-      resp = await _client
-          .get(uri, headers: _downloadHeaders)
-          .timeout(const Duration(seconds: 10));
-    } on TimeoutException {
-      throw FirmwareUpdateException('Checksum download timed out.');
-    } catch (e) {
-      throw FirmwareUpdateException('Failed to download SHA256SUMS.txt: $e');
+  Future<http.StreamedResponse> _sendAssetRequest(
+    GitHubReleaseAsset asset, {
+    String? authToken,
+  }) async {
+    final token = _normalizeToken(authToken);
+    if (token != null) {
+      final initialUri = Uri.parse(
+        asset.apiUrl.isNotEmpty ? asset.apiUrl : asset.downloadUrl,
+      );
+      final req = http.Request('GET', initialUri)
+        ..followRedirects = false
+        ..headers.addAll({
+          'User-Agent': 'GHOST-App',
+          'Authorization': 'Bearer $token',
+          'Accept': 'application/octet-stream',
+        });
+
+      final http.StreamedResponse resp;
+      try {
+        resp = await _client.send(req).timeout(const Duration(seconds: 15));
+      } on TimeoutException {
+        throw FirmwareUpdateException('GitHub asset request timed out.');
+      } catch (e) {
+        throw FirmwareUpdateException('GitHub asset request failed: $e');
+      }
+
+      if (resp.statusCode == 301 ||
+          resp.statusCode == 302 ||
+          resp.statusCode == 303 ||
+          resp.statusCode == 307 ||
+          resp.statusCode == 308) {
+        final location = resp.headers['location'];
+        await resp.stream.drain<void>().catchError((_) {});
+        if (location == null || location.isEmpty) {
+          throw FirmwareUpdateException(
+            'GitHub asset redirect missing target URL.',
+          );
+        }
+        final redirectUri = initialUri.resolve(location);
+        final redirectReq = http.Request('GET', redirectUri)
+          ..headers.addAll({'User-Agent': 'GHOST-App'});
+        try {
+          return await _client
+              .send(redirectReq)
+              .timeout(const Duration(seconds: 15));
+        } on TimeoutException {
+          throw FirmwareUpdateException('Firmware download timed out.');
+        } catch (e) {
+          throw FirmwareUpdateException('Firmware download failed: $e');
+        }
+      }
+
+      return resp;
     }
 
+    final targetUri = Uri.parse(
+      asset.downloadUrl.isNotEmpty ? asset.downloadUrl : asset.apiUrl,
+    );
+    final req = http.Request('GET', targetUri)
+      ..headers.addAll({'User-Agent': 'GHOST-App'});
+    try {
+      return await _client.send(req).timeout(const Duration(seconds: 15));
+    } on TimeoutException {
+      throw FirmwareUpdateException('Firmware download timed out.');
+    } catch (e) {
+      throw FirmwareUpdateException('Firmware download failed: $e');
+    }
+  }
+
+  Future<Map<String, String>> fetchChecksums(
+    GitHubReleaseAsset asset, {
+    String? authToken,
+  }) async {
+    final resp = await _sendAssetRequest(asset, authToken: authToken);
+    final bodyBytes = await resp.stream.toBytes().timeout(
+      const Duration(seconds: 10),
+      onTimeout: () =>
+          throw FirmwareUpdateException('Checksum download timed out.'),
+    );
+    if (resp.statusCode == 401 || resp.statusCode == 403) {
+      throw FirmwareUpdateException(
+        'GitHub token rejected or missing Contents: Read permission (HTTP ${resp.statusCode}).',
+      );
+    }
     if (resp.statusCode != 200) {
       throw FirmwareUpdateException(
         'Failed to fetch SHA256SUMS.txt (HTTP ${resp.statusCode}).',
       );
     }
 
+    final body = utf8.decode(bodyBytes, allowMalformed: true);
     final lineRe = RegExp(r'^\s*([a-fA-F0-9]{64})\s+\*?(.+?)\s*$');
     final result = <String, String>{};
-    for (final line in LineSplitter.split(resp.body)) {
+    for (final line in LineSplitter.split(body)) {
       final match = lineRe.firstMatch(line);
       if (match == null) continue;
       final hash = match.group(1)!.toLowerCase();
@@ -246,19 +336,16 @@ class FirmwareUpdateService {
     void Function(int received, int total)? onProgress,
     bool Function()? isCancelled,
     String? expectedSha256,
+    String? authToken,
   }) async {
-    final uri = Uri.parse(asset.downloadUrl);
-    final req = http.Request('GET', uri)..headers.addAll(_downloadHeaders);
+    final resp = await _sendAssetRequest(asset, authToken: authToken);
 
-    final http.StreamedResponse resp;
-    try {
-      resp = await _client.send(req).timeout(const Duration(seconds: 15));
-    } on TimeoutException {
-      throw FirmwareUpdateException('Firmware download timed out.');
-    } catch (e) {
-      throw FirmwareUpdateException('Firmware download failed: $e');
+    if (resp.statusCode == 401 || resp.statusCode == 403) {
+      await resp.stream.drain<void>().catchError((_) {});
+      throw FirmwareUpdateException(
+        'GitHub token rejected or missing Contents: Read permission (HTTP ${resp.statusCode}).',
+      );
     }
-
     if (resp.statusCode != 200) {
       await resp.stream.drain<void>().catchError((_) {});
       throw FirmwareUpdateException(

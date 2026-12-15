@@ -75,6 +75,7 @@ class AppController extends ChangeNotifier {
   static const _prefAppLock = 'ghost_app_lock_enabled';
   static const _prefAutoCheckUpdates = 'ghost_auto_check_updates';
   static const _securePresetsKey = 'ghost_macro_presets_v1';
+  static const _secureGithubTokenKey = 'ghost_github_pat';
 
   final GhostBleService ble;
   final BitwardenClient vault;
@@ -125,6 +126,8 @@ class AppController extends ChangeNotifier {
   String? get releaseCheckError => _releaseCheckError;
   bool _noReleasePublished = false;
   bool get noReleasePublished => _noReleasePublished;
+  String? _githubToken;
+  bool get hasGithubToken => _githubToken != null && _githubToken!.isNotEmpty;
 
   bool hasFirmwareUpdateFor(String deviceId) {
     final release = _latestRelease;
@@ -182,16 +185,40 @@ class AppController extends ChangeNotifier {
   List<PairedGhostDevice> _pairedDevices = const [];
   List<PairedGhostDevice> get pairedDevices => _pairedDevices;
 
+  List<PairedGhostDevice> get connectedDevices => _pairedDevices
+      .where((d) => ble.stateFor(d.id).authenticated)
+      .toList();
+
   Set<String> _selectedTargetIds = {};
   Set<String> get selectedTargetIds => _selectedTargetIds;
 
-  bool get isAllTargetsSelected =>
-      _pairedDevices.isNotEmpty &&
-      _pairedDevices.every((d) => _selectedTargetIds.contains(d.id));
+  bool get isAllTargetsSelected {
+    final pool = connectedDevices;
+    if (pool.isNotEmpty) {
+      return pool.every((d) => _selectedTargetIds.contains(d.id));
+    }
+    return false;
+  }
 
   List<PairedGhostDevice> get selectedTargets => _pairedDevices
       .where((d) => _selectedTargetIds.contains(d.id))
       .toList();
+
+  List<PairedGhostDevice> get activeTargets {
+    final connected = connectedDevices;
+    if (connected.isEmpty) return const [];
+    final picked =
+        connected.where((d) => _selectedTargetIds.contains(d.id)).toList();
+    return picked.isNotEmpty ? picked : connected;
+  }
+
+  Timer? _autoConnectTimer;
+  bool _autoConnectRunning = false;
+  bool _autoConnectSuspended = false;
+  bool _autoScanInFlight = false;
+  bool get isAutoScanning => _autoScanInFlight;
+  final Set<String> _manuallyDisconnectedIds = {};
+  final Map<String, DateTime> _connectRetryAfter = {};
 
   bool _busyTyping = false;
   bool get busyTyping => _busyTyping;
@@ -267,6 +294,14 @@ class AppController extends ChangeNotifier {
     );
     await loadPresets();
     await refreshPairedDevices();
+    try {
+      final token = await _secureStorage.read(key: _secureGithubTokenKey);
+      _githubToken = (token != null && token.trim().isNotEmpty)
+          ? token.trim()
+          : null;
+    } catch (_) {
+      _githubToken = null;
+    }
     if (_settings.autoCheckUpdates) {
       unawaited(checkLatestFirmwareRelease(silent: true));
     }
@@ -362,8 +397,11 @@ class AppController extends ChangeNotifier {
   }
 
   void toggleTarget(String id) {
-    if (_selectedTargetIds.contains(id)) {
-      if (_selectedTargetIds.length > 1) {
+    final pool = connectedDevices;
+    final poolIds = pool.map((d) => d.id).toSet();
+    final activeSelected = _selectedTargetIds.intersection(poolIds);
+    if (activeSelected.contains(id)) {
+      if (activeSelected.length > 1) {
         _selectedTargetIds = {..._selectedTargetIds}..remove(id);
       }
     } else {
@@ -373,10 +411,12 @@ class AppController extends ChangeNotifier {
   }
 
   void selectAllTargets() {
-    if (isAllTargetsSelected && _pairedDevices.isNotEmpty) {
-      _selectedTargetIds = {_pairedDevices.first.id};
+    final pool = connectedDevices.isNotEmpty ? connectedDevices : _pairedDevices;
+    if (pool.isEmpty) return;
+    if (isAllTargetsSelected) {
+      _selectedTargetIds = {pool.first.id};
     } else {
-      _selectedTargetIds = _pairedDevices.map((d) => d.id).toSet();
+      _selectedTargetIds = pool.map((d) => d.id).toSet();
     }
     notifyListeners();
   }
@@ -386,8 +426,90 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void startAutoConnectMonitor() {
+    _autoConnectRunning = true;
+    _autoConnectTimer ??= Timer.periodic(
+      const Duration(seconds: 6),
+      (_) => unawaited(_runAutoConnectPass()),
+    );
+    unawaited(_runAutoConnectPass());
+  }
+
+  void stopAutoConnectMonitor() {
+    _autoConnectRunning = false;
+    _autoConnectTimer?.cancel();
+    _autoConnectTimer = null;
+  }
+
+  void setAutoConnectSuspended(bool suspended) {
+    _autoConnectSuspended = suspended;
+    if (!suspended && _autoConnectRunning) {
+      unawaited(_runAutoConnectPass());
+    }
+  }
+
+  Future<void> triggerReconnectScan() async {
+    _manuallyDisconnectedIds.clear();
+    _connectRetryAfter.clear();
+    _autoConnectRunning = true;
+    await _runAutoConnectPass();
+  }
+
+  Future<void> _runAutoConnectPass() async {
+    if (!_autoConnectRunning ||
+        _autoConnectSuspended ||
+        _autoScanInFlight ||
+        _busyTyping ||
+        _pairedDevices.isEmpty) {
+      return;
+    }
+
+    final now = DateTime.now();
+    final candidates = <String>{};
+    for (final dev in _pairedDevices) {
+      final st = ble.stateFor(dev.id);
+      if (st.authenticated || st.connecting) continue;
+      if (_manuallyDisconnectedIds.contains(dev.id)) continue;
+      final retryAt = _connectRetryAfter[dev.id];
+      if (retryAt != null && now.isBefore(retryAt)) continue;
+      candidates.add(dev.id);
+    }
+    if (candidates.isEmpty) return;
+
+    _autoScanInFlight = true;
+    notifyListeners();
+    try {
+      await ble.findAndNotifyKnownDevices(
+        targetIds: candidates,
+        onFound: (id) => unawaited(_autoConnectOne(id)),
+      );
+    } finally {
+      _autoScanInFlight = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _autoConnectOne(String id) async {
+    if (_manuallyDisconnectedIds.contains(id) || _autoConnectSuspended) return;
+    final st = ble.stateFor(id);
+    if (st.authenticated || st.connecting) return;
+    try {
+      await connectDevice(id);
+    } catch (_) {
+      _connectRetryAfter[id] = DateTime.now().add(const Duration(seconds: 15));
+    }
+  }
+
   Future<void> connectDevice(String id) async {
+    _manuallyDisconnectedIds.remove(id);
+    _connectRetryAfter.remove(id);
     final ack = await ble.connectAndAuthenticate(id);
+    final connectedIds = connectedDevices.map((d) => d.id).toSet();
+    if (_selectedTargetIds.intersection(connectedIds).isEmpty) {
+      _selectedTargetIds = {id};
+    } else if (!_selectedTargetIds.contains(id)) {
+      _selectedTargetIds = {..._selectedTargetIds, id};
+    }
     _lastStatusMessage =
         'Connected (FW v${ack.fwMajor}.${ack.fwMinor}, USB ${ack.usbReady ? "Ready" : "Not connected"})';
     notifyListeners();
@@ -395,6 +517,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> disconnectDevice(String id) async {
+    _manuallyDisconnectedIds.add(id);
     await ble.disconnectDevice(id);
     notifyListeners();
   }
@@ -404,6 +527,8 @@ class AppController extends ChangeNotifier {
     required String deviceName,
     required void Function(String sasCode) onSasReady,
   }) async {
+    _manuallyDisconnectedIds.remove(deviceId);
+    _connectRetryAfter.remove(deviceId);
     await ble.pairAndSave(
       deviceId: deviceId,
       deviceName: deviceName,
@@ -431,7 +556,7 @@ class AppController extends ChangeNotifier {
   Future<List<DongleSendResult>> sendKeystrokesToSelected(
     List<HidKeystroke> keystrokes,
   ) async {
-    final targets = selectedTargets;
+    final targets = activeTargets.isNotEmpty ? activeTargets : selectedTargets;
     if (targets.isEmpty) {
       throw StateError('No GHOST Dongle selected');
     }
@@ -748,6 +873,39 @@ class AppController extends ChangeNotifier {
     await refreshFidoInfo(deviceId);
   }
 
+  Future<void> setGithubToken(String? token) async {
+    final trimmed = token?.trim();
+    if (trimmed == null || trimmed.isEmpty) {
+      _githubToken = null;
+      await _secureStorage.delete(key: _secureGithubTokenKey);
+    } else {
+      _githubToken = trimmed;
+      await _secureStorage.write(key: _secureGithubTokenKey, value: trimmed);
+    }
+    _lastReleaseCheckAt = null;
+    notifyListeners();
+    await checkLatestFirmwareRelease(force: true);
+  }
+
+  Future<Map<String, String>> fetchReleaseChecksums(GitHubReleaseAsset asset) {
+    return firmwareUpdates.fetchChecksums(asset, authToken: _githubToken);
+  }
+
+  Future<Uint8List> downloadReleaseFirmware(
+    GitHubReleaseAsset asset, {
+    void Function(int received, int total)? onProgress,
+    bool Function()? isCancelled,
+    String? expectedSha256,
+  }) {
+    return firmwareUpdates.downloadFirmwareBytes(
+      asset,
+      onProgress: onProgress,
+      isCancelled: isCancelled,
+      expectedSha256: expectedSha256,
+      authToken: _githubToken,
+    );
+  }
+
   Future<GitHubFirmwareRelease?> checkLatestFirmwareRelease({
     bool force = false,
     bool silent = false,
@@ -767,7 +925,9 @@ class AppController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final rel = await firmwareUpdates.fetchLatestRelease();
+      final rel = await firmwareUpdates.fetchLatestRelease(
+        authToken: _githubToken,
+      );
       _latestRelease = rel;
       _noReleasePublished = rel == null;
       _lastReleaseCheckAt = DateTime.now();
@@ -815,56 +975,62 @@ class AppController extends ChangeNotifier {
     final digest = await Sha256().hash(imageBytes);
     final shaBytes = Uint8List.fromList(digest.bytes);
 
-    final beginAck = await ble.otaBegin(deviceId, imageBytes.length, shaBytes);
-    if (beginAck.status != GhostAckStatus.ok) {
-      throw StateError('Dongle rejected OTA start (${beginAck.status.name})');
-    }
-
-    var offset = 0;
+    final prevSuspended = _autoConnectSuspended;
+    _autoConnectSuspended = true;
     try {
-      while (offset < imageBytes.length) {
-        if (isCancelled()) {
+      final beginAck = await ble.otaBegin(deviceId, imageBytes.length, shaBytes);
+      if (beginAck.status != GhostAckStatus.ok) {
+        throw StateError('Dongle rejected OTA start (${beginAck.status.name})');
+      }
+
+      var offset = 0;
+      try {
+        while (offset < imageBytes.length) {
+          if (isCancelled()) {
+            await ble.otaAbort(deviceId).catchError(
+                  (_) => const GhostAck(
+                    cmdType: 0x1F,
+                    status: GhostAckStatus.aborted,
+                    usbReady: false,
+                    fwMajor: 1,
+                    fwMinor: 8,
+                  ),
+                );
+            throw StateError('OTA update cancelled');
+          }
+          final end = (offset + 512).clamp(0, imageBytes.length);
+          final chunk = Uint8List.sublistView(imageBytes, offset, end);
+          final ack = await ble.otaChunk(deviceId, offset, chunk);
+          if (ack.status != GhostAckStatus.ok) {
+            throw StateError('OTA chunk failed at offset $offset (${ack.status.name})');
+          }
+          offset = end;
+          onProgress(offset, imageBytes.length);
+        }
+
+        final finishAck = await ble.otaFinish(deviceId);
+        if (finishAck.status != GhostAckStatus.ok) {
+          throw StateError('OTA verification failed (${finishAck.status.name})');
+        }
+        _otaInfoByDevice.remove(deviceId);
+        _lastStatusMessage = 'Firmware updated — dongle rebooting';
+        notifyListeners();
+      } catch (e) {
+        if (!isCancelled()) {
           await ble.otaAbort(deviceId).catchError(
                 (_) => const GhostAck(
                   cmdType: 0x1F,
                   status: GhostAckStatus.aborted,
                   usbReady: false,
                   fwMajor: 1,
-                  fwMinor: 6,
+                  fwMinor: 8,
                 ),
               );
-          throw StateError('OTA update cancelled');
         }
-        final end = (offset + 512).clamp(0, imageBytes.length);
-        final chunk = Uint8List.sublistView(imageBytes, offset, end);
-        final ack = await ble.otaChunk(deviceId, offset, chunk);
-        if (ack.status != GhostAckStatus.ok) {
-          throw StateError('OTA chunk failed at offset $offset (${ack.status.name})');
-        }
-        offset = end;
-        onProgress(offset, imageBytes.length);
+        rethrow;
       }
-
-      final finishAck = await ble.otaFinish(deviceId);
-      if (finishAck.status != GhostAckStatus.ok) {
-        throw StateError('OTA verification failed (${finishAck.status.name})');
-      }
-      _otaInfoByDevice.remove(deviceId);
-      _lastStatusMessage = 'Firmware updated — dongle rebooting';
-      notifyListeners();
-    } catch (e) {
-      if (!isCancelled()) {
-        await ble.otaAbort(deviceId).catchError(
-              (_) => const GhostAck(
-                cmdType: 0x1F,
-                status: GhostAckStatus.aborted,
-                usbReady: false,
-                fwMajor: 1,
-                fwMinor: 6,
-              ),
-            );
-      }
-      rethrow;
+    } finally {
+      _autoConnectSuspended = prevSuspended;
     }
   }
 
@@ -1174,6 +1340,7 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _autoConnectTimer?.cancel();
     _typingTimer?.cancel();
     _mouseSyncTimer?.cancel();
     _bleSub.cancel();

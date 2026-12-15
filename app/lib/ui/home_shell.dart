@@ -46,6 +46,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _shareSub = ShareBridge.instance.onSharedText.listen(_handleSharedText);
     _fidoSub = widget.controller.onFidoPrompt.listen(_handleFidoPrompt);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      widget.controller.startAutoConnectMonitor();
       if (_locked) {
         unawaited(_unlockApp());
       }
@@ -62,14 +63,21 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (!widget.controller.settings.appLockEnabled) return;
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
-      _wasBackgrounded = true;
-    } else if (state == AppLifecycleState.resumed && _wasBackgrounded) {
-      _wasBackgrounded = false;
-      if (!BiometricService.instance.isPromptActive && !_locked) {
-        setState(() => _locked = true);
-        unawaited(_unlockApp());
+      widget.controller.stopAutoConnectMonitor();
+      if (widget.controller.settings.appLockEnabled) {
+        _wasBackgrounded = true;
+      }
+      return;
+    }
+    if (state == AppLifecycleState.resumed) {
+      widget.controller.startAutoConnectMonitor();
+      if (widget.controller.settings.appLockEnabled && _wasBackgrounded) {
+        _wasBackgrounded = false;
+        if (!BiometricService.instance.isPromptActive && !_locked) {
+          setState(() => _locked = true);
+          unawaited(_unlockApp());
+        }
       }
     }
   }
@@ -100,6 +108,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    widget.controller.stopAutoConnectMonitor();
     WidgetsBinding.instance.removeObserver(this);
     if (_selectedIndex == 1) {
       widget.controller.syncTouchpadTabActive(false);

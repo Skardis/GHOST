@@ -173,6 +173,49 @@ class GhostBleService {
 
   Future<void> stopScan() => FlutterBluePlus.stopScan();
 
+  Future<void> findAndNotifyKnownDevices({
+    required Set<String> targetIds,
+    required void Function(String deviceId) onFound,
+    Duration timeout = const Duration(milliseconds: 2500),
+  }) async {
+    if (targetIds.isEmpty) return;
+    try {
+      if (FlutterBluePlus.adapterStateNow != BluetoothAdapterState.on ||
+          FlutterBluePlus.isScanningNow) {
+        return;
+      }
+
+      final found = <String>{};
+      final sub = FlutterBluePlus.scanResults.listen((results) {
+        for (final r in results) {
+          final id = r.device.remoteId.str;
+          if (targetIds.contains(id) && found.add(id)) {
+            onFound(id);
+            if (found.length == targetIds.length) {
+              unawaited(FlutterBluePlus.stopScan().catchError((_) {}));
+              break;
+            }
+          }
+        }
+      });
+
+      try {
+        await FlutterBluePlus.startScan(
+          withServices: [Guid(GhostProtoConst.serviceUuid)],
+          timeout: timeout,
+        );
+        await FlutterBluePlus.isScanning
+            .where((scanning) => !scanning)
+            .first
+            .timeout(timeout + const Duration(seconds: 2));
+      } finally {
+        await sub.cancel();
+      }
+    } catch (_) {
+      // Auto-connect scans are best-effort and intentionally silent.
+    }
+  }
+
   Future<_DongleConn> _connectRaw(String deviceId) async {
     await disconnectDevice(deviceId);
 

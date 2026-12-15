@@ -23,11 +23,13 @@ class _DevicesScreenState extends State<DevicesScreen> {
   @override
   void dispose() {
     _scanSub?.cancel();
+    widget.controller.setAutoConnectSuspended(false);
     super.dispose();
   }
 
   void _startScan() {
     _scanSub?.cancel();
+    widget.controller.setAutoConnectSuspended(true);
     setState(() {
       _scanning = true;
       _discovered = const [];
@@ -37,9 +39,11 @@ class _DevicesScreenState extends State<DevicesScreen> {
         if (mounted) setState(() => _discovered = list);
       },
       onDone: () {
+        widget.controller.setAutoConnectSuspended(false);
         if (mounted) setState(() => _scanning = false);
       },
       onError: (e) {
+        widget.controller.setAutoConnectSuspended(false);
         if (mounted) {
           setState(() => _scanning = false);
           ScaffoldMessenger.of(context).showSnackBar(

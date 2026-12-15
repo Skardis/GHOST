@@ -49,3 +49,6 @@ opt-level = "s"
 lto = "fat"
 codegen-units = 1
 debug = 2
+
+[patch.crates-io]
+embassy-usb-synopsys-otg = { path = "../crates/embassy-usb-synopsys-otg" }

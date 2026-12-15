@@ -153,7 +153,7 @@ class _SendScreenState extends State<SendScreen> {
     final enabledLayouts = ctrl.enabledLayouts;
     final layout = _effectiveLayout;
     final preview = HidKeymap.encodeText(_textCtrl.text, layout);
-    final targets = ctrl.selectedTargets;
+    final targets = ctrl.activeTargets;
 
     final canSend =
         targets.isNotEmpty && !ctrl.busyTyping && _textCtrl.text.isNotEmpty;
@@ -483,6 +483,7 @@ class _TargetDongleCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final devices = controller.pairedDevices;
+    final connected = controller.connectedDevices;
 
     if (devices.isEmpty) {
       return Card(
@@ -506,8 +507,68 @@ class _TargetDongleCard extends StatelessWidget {
       );
     }
 
-    if (devices.length == 1) {
-      final dev = devices.first;
+    if (connected.isEmpty) {
+      final anyConnecting =
+          devices.any((d) => controller.ble.stateFor(d.id).connecting);
+      final scanning = controller.isAutoScanning;
+      final busy = anyConnecting || scanning;
+
+      return Card(
+        child: ListTile(
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+          onTap: onOpenDevices,
+          leading: busy
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Container(
+                  width: 10,
+                  height: 10,
+                  decoration: const BoxDecoration(
+                    color: GhostColors.textSecondary,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+          title: Text(
+            anyConnecting
+                ? 'Connecting to GHOST Dongle...'
+                : (scanning
+                    ? 'Searching for GHOST Dongle...'
+                    : 'No GHOST Dongle connected'),
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          ),
+          subtitle: Text(
+            'Plug dongle into PC to auto-connect · ${devices.length} paired',
+            style: const TextStyle(fontSize: 12, color: GhostColors.textSecondary),
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!busy)
+                OutlinedButton(
+                  onPressed: controller.triggerReconnectScan,
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  child: const Text('Reconnect', style: TextStyle(fontSize: 12)),
+                ),
+              const SizedBox(width: 4),
+              const Icon(
+                Icons.chevron_right_rounded,
+                color: GhostColors.textSecondary,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (connected.length == 1) {
+      final dev = connected.first;
       final state = controller.ble.stateFor(dev.id);
       final dot = _dotColor(state);
 
@@ -532,39 +593,14 @@ class _TargetDongleCard extends StatelessWidget {
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (state.connecting)
-                const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              else if (state.authenticated)
-                OutlinedButton(
-                  onPressed: () => controller.disconnectDevice(dev.id),
-                  style: OutlinedButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                  ),
-                  child: const Text('Disconnect', style: TextStyle(fontSize: 12)),
-                )
-              else
-                FilledButton(
-                  onPressed: () async {
-                    try {
-                      await controller.connectDevice(dev.id);
-                    } catch (e) {
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Connect failed: $e')),
-                      );
-                    }
-                  },
-                  style: FilledButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                  ),
-                  child: const Text('Connect', style: TextStyle(fontSize: 12)),
+              OutlinedButton(
+                onPressed: () => controller.disconnectDevice(dev.id),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
                 ),
+                child: const Text('Disconnect', style: TextStyle(fontSize: 12)),
+              ),
               const SizedBox(width: 4),
               const Icon(
                 Icons.chevron_right_rounded,
@@ -576,7 +612,7 @@ class _TargetDongleCard extends StatelessWidget {
       );
     }
 
-    final selectedIds = controller.selectedTargetIds;
+    final activeIds = controller.activeTargets.map((d) => d.id).toSet();
     final allSelected = controller.isAllTargetsSelected;
 
     return Card(
@@ -588,7 +624,7 @@ class _TargetDongleCard extends StatelessWidget {
             Row(
               children: [
                 Text(
-                  'Targets (${selectedIds.length}/${devices.length})',
+                  'Connected (${activeIds.length}/${connected.length})',
                   style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -640,8 +676,8 @@ class _TargetDongleCard extends StatelessWidget {
             Wrap(
               spacing: 8,
               runSpacing: 8,
-              children: devices.map((dev) {
-                final isSelected = selectedIds.contains(dev.id);
+              children: connected.map((dev) {
+                final isSelected = activeIds.contains(dev.id);
                 final state = controller.ble.stateFor(dev.id);
                 final dot = _dotColor(state);
 

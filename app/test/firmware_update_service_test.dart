@@ -24,40 +24,47 @@ void main() {
   group('GitHubFirmwareRelease', () {
     test('matches devkit, s3-zero, and SHA256SUMS assets by boardId', () {
       final rel = GitHubFirmwareRelease.fromGitHubJson({
-        'tag_name': 'v1.7.0',
-        'name': 'GHOST v1.7',
+        'tag_name': 'v1.8.0',
+        'name': 'GHOST v1.8',
         'body': 'Added new release notes',
-        'html_url': 'https://github.com/Skardis/GHOST/releases/tag/v1.7.0',
+        'html_url': 'https://github.com/Skardis/GHOST/releases/tag/v1.8.0',
         'published_at': '2026-12-15T12:00:00Z',
         'assets': [
           {
             'name': 'ghost-devkit.bin',
+            'url': 'https://api.github.com/repos/Skardis/GHOST/releases/assets/1',
             'browser_download_url': 'https://example.com/ghost-devkit.bin',
-            'size': 870496,
+            'size': 870528,
           },
           {
             'name': 'ghost-s3-zero.bin',
+            'url': 'https://api.github.com/repos/Skardis/GHOST/releases/assets/2',
             'browser_download_url': 'https://example.com/ghost-s3-zero.bin',
-            'size': 870480,
+            'size': 870512,
           },
           {
             'name': 'SHA256SUMS.txt',
+            'url': 'https://api.github.com/repos/Skardis/GHOST/releases/assets/3',
             'browser_download_url': 'https://example.com/SHA256SUMS.txt',
-            'size': 164,
+            'size': 167,
           },
         ],
       });
 
       expect(rel, isNotNull);
-      expect(rel!.version, const FirmwareVersion(1, 7));
+      expect(rel!.version, const FirmwareVersion(1, 8));
       expect(rel.hasAnyBinary, isTrue);
       expect(rel.assetForBoard(0)?.name, 'ghost-devkit.bin');
+      expect(
+        rel.assetForBoard(0)?.apiUrl,
+        'https://api.github.com/repos/Skardis/GHOST/releases/assets/1',
+      );
       expect(rel.assetForBoard(1)?.name, 'ghost-s3-zero.bin');
       expect(rel.checksumsAsset?.name, 'SHA256SUMS.txt');
 
       expect(rel.isNewerThan(1, 6), isTrue);
-      expect(rel.isNewerThan(1, 7), isFalse);
       expect(rel.isNewerThan(1, 8), isFalse);
+      expect(rel.isNewerThan(1, 9), isFalse);
 
       final v160 = GitHubFirmwareRelease.fromGitHubJson({
         'tag_name': 'v1.6.0',
@@ -68,33 +75,44 @@ void main() {
   });
 
   group('FirmwareUpdateService HTTP flows', () {
-    test('fetchLatestRelease handles 200, 404, and 500', () async {
+    test('fetchLatestRelease handles 200, 404, 401, and 500 with auth token',
+        () async {
       final okClient = MockClient((req) async {
         expect(req.url.path, '/repos/Skardis/GHOST/releases/latest');
+        expect(req.headers['Authorization'], 'Bearer pat_secret_123');
         return http.Response(
           jsonEncode({
-            'tag_name': 'v1.7',
-            'name': 'GHOST v1.7',
+            'tag_name': 'v1.8',
+            'name': 'GHOST v1.8',
             'assets': [
               {
                 'name': 'ghost-s3-zero.bin',
+                'url': 'https://api.github.com/repos/Skardis/GHOST/releases/assets/2',
                 'browser_download_url': 'https://example.com/ghost-s3-zero.bin',
-                'size': 870480,
+                'size': 870512,
               },
             ],
           }),
           200,
         );
       });
-      final rel = await FirmwareUpdateService(client: okClient).fetchLatestRelease();
+      final rel = await FirmwareUpdateService(client: okClient)
+          .fetchLatestRelease(authToken: 'pat_secret_123');
       expect(rel, isNotNull);
-      expect(rel!.version, const FirmwareVersion(1, 7));
-      expect(rel.assetForBoard(1)?.size, 870480);
+      expect(rel!.version, const FirmwareVersion(1, 8));
+      expect(rel.assetForBoard(1)?.size, 870512);
 
       final notFoundClient = MockClient((_) async => http.Response('Not Found', 404));
       final none =
           await FirmwareUpdateService(client: notFoundClient).fetchLatestRelease();
       expect(none, isNull);
+
+      final unauthClient = MockClient((_) async => http.Response('Bad creds', 401));
+      await expectLater(
+        FirmwareUpdateService(client: unauthClient)
+            .fetchLatestRelease(authToken: 'bad'),
+        throwsA(isA<FirmwareUpdateException>()),
+      );
 
       final errClient = MockClient((_) async => http.Response('Error', 500));
       await expectLater(
@@ -113,10 +131,57 @@ void main() {
         );
       });
 
-      final sums = await FirmwareUpdateService(client: client)
-          .fetchChecksums('https://example.com/SHA256SUMS.txt');
+      final sums = await FirmwareUpdateService(client: client).fetchChecksums(
+        const GitHubReleaseAsset(
+          name: 'SHA256SUMS.txt',
+          downloadUrl: 'https://example.com/SHA256SUMS.txt',
+          size: 167,
+        ),
+      );
       expect(sums['ghost-devkit.bin'], hashA);
       expect(sums['ghost-s3-zero.bin'], hashB.toLowerCase());
+    });
+
+    test(
+        'downloadFirmwareBytes handles private API redirect without leaking auth header',
+        () async {
+      final validBytes = Uint8List(4096);
+      validBytes[0] = 0xE9;
+      final digest = await Sha256().hash(validBytes);
+      final validHex = digest.bytes
+          .map((b) => b.toRadixString(16).padLeft(2, '0'))
+          .join();
+
+      final client = MockClient((req) async {
+        if (req.url.host == 'api.github.com') {
+          expect(req.headers['Authorization'], 'Bearer pat_private');
+          expect(req.headers['Accept'], 'application/octet-stream');
+          expect(req.followRedirects, isFalse);
+          return http.Response(
+            '',
+            302,
+            headers: {
+              'location': 'https://objects.githubusercontent.com/signed-blob',
+            },
+          );
+        }
+        expect(req.url.host, 'objects.githubusercontent.com');
+        expect(req.headers.containsKey('Authorization'), isFalse);
+        return http.Response.bytes(validBytes, 200);
+      });
+
+      final downloaded =
+          await FirmwareUpdateService(client: client).downloadFirmwareBytes(
+        const GitHubReleaseAsset(
+          name: 'ghost-s3-zero.bin',
+          apiUrl: 'https://api.github.com/repos/Skardis/GHOST/releases/assets/2',
+          downloadUrl: 'https://example.com/ghost-s3-zero.bin',
+          size: 4096,
+        ),
+        expectedSha256: validHex,
+        authToken: 'pat_private',
+      );
+      expect(downloaded.length, 4096);
     });
 
     test('downloadFirmwareBytes validates magic byte and SHA-256 checksum',
