@@ -27,11 +27,11 @@ jobs:
       - name: Install espup and espflash
         uses: taiki-e/install-action@v2
         with:
-          tool: espup,espflash
+          tool: espup@0.19.0,espflash@4.7.0
 
       - name: Install ESP32-S3 Xtensa toolchain
         run: |
-          espup install --targets esp32s3 --export-file "$HOME/export-esp.sh" --log-level info
+          espup install --targets esp32s3 --toolchain-version 1.97.0.0 --export-file "$HOME/export-esp.sh" --log-level info
 
       - name: Build OTA firmware images
         run: |

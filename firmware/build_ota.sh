@@ -10,13 +10,13 @@ cd "$(dirname "$0")"
 mkdir -p ota_images
 
 echo "Building ESP32-S3-DevKitC-1 release..."
-cargo build --release --no-default-features --features board-devkit
+cargo build --release --locked --no-default-features --features board-devkit
 espflash save-image --chip esp32s3 \
   target/xtensa-esp32s3-none-elf/release/ghost-firmware \
   ota_images/ghost-devkit.bin
 
 echo "Building ESP32-S3-Zero release..."
-cargo build --release --no-default-features --features board-s3-zero
+cargo build --release --locked --no-default-features --features board-s3-zero
 espflash save-image --chip esp32s3 \
   target/xtensa-esp32s3-none-elf/release/ghost-firmware \
   ota_images/ghost-s3-zero.bin
