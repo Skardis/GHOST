@@ -62,13 +62,16 @@ pub fn set_drive_mode_runtime(mode: DriveMode, disk_size_mb: u16) {
     if mode == DriveMode::DirectWifi {
         DIRECT_DISK_SECTORS.store(mb * 2048, Ordering::Release);
     }
-    DRIVE_MODE.store(mode as u8, Ordering::Release);
+    let prev = DRIVE_MODE.swap(mode as u8, Ordering::AcqRel);
     DRIVE_MEDIA_CHANGED.store(true, Ordering::Release);
     if mode != DriveMode::DirectWifi {
         WIFI_BRIDGE_READY.store(false, Ordering::Release);
         WIFI_CLIENT_CONNECTED.store(false, Ordering::Release);
     }
     WIFI_MODE_SIGNAL.signal(());
+    if (prev == DriveMode::Off as u8) != (mode == DriveMode::Off) {
+        crate::usb_hid::signal_usb_reenumerate();
+    }
 }
 
 #[embassy_executor::task]

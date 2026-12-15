@@ -155,19 +155,49 @@ Wire format:
 - `0x09 GET_JIGGLER`:
   `[0x09]` — returns `0x83 RSP_JIGGLER_STATE`.
 - `0x0A FIDO_RESPONSE`:
-  `[0x0A] [approved: u8 (0|1)]` — approves or denies pending FIDO2 User Presence check.
+  `[0x0A] [decision: u8 (0=Denied, 1=ApprovedUp, 2=ApprovedUv)]` — approves or denies pending FIDO2 User Presence / User Verification check.
 - `0x0B SET_DRIVE_MODE`:
   `[0x0B] [mode: u8 (0=Off, 1=Internal, 2=DirectWifi)] [disk_size_mb: u16 LE]` — switches USB Mass Storage drive mode and returns `0x85 RSP_DRIVE_STATE`.
 - `0x0C GET_DRIVE_STATE`:
   `[0x0C]` — returns `0x85 RSP_DRIVE_STATE`.
 - `0x0D STORAGE_READ_SECTOR`:
-  `[0x0D] [lba: u32 LE]` — reads one 512-byte sector from Internal Flash FAT16 disk (`0x86 RSP_SECTOR_DATA`).
+  `[0x0D] [lba: u32 LE]` — reads one 512-byte sector from Internal Flash FAT12 disk (`0x86 RSP_SECTOR_DATA`).
 - `0x0E STORAGE_WRITE_SECTOR`:
   `[0x0E] [lba: u32 LE] [data(512)]` — writes one 512-byte sector to Internal Flash disk (`0x81 ACK`).
 - `0x0F STORAGE_FORMAT`:
-  `[0x0F]` — formats the 1.5 MB Internal Flash disk to clean FAT16 (`0x81 ACK`).
+  `[0x0F]` — formats the 1.25 MB Internal Flash disk to clean FAT12 (`0x81 ACK`).
 - `0x10 FIDO_LIST_INFO`:
   `[0x10]` — returns `0x87 RSP_FIDO_INFO`.
+- `0x11 SET_MOUSE_ENABLED`:
+  `[0x11] [enabled: u8]` — enables or disables the dynamic USB HID Mouse interface on demand (`0x81 ACK`).
+- `0x12 FIDO_READ_CRED`:
+  `[0x12] [slot: u8]` — reads a resident passkey slot (`0x88 RSP_FIDO_CRED`).
+- `0x13 FIDO_LIST_SLOTS`:
+  `[0x13]` — lists occupied resident passkey slots (`0x89 RSP_FIDO_SLOTS`).
+- `0x14 FIDO_DELETE_CRED`:
+  `[0x14] [slot: u8]` — deletes a single resident passkey slot (`0x81 ACK`).
+- `0x15 FIDO_EXPORT_STATE`:
+  `[0x15]` — exports FIDO2 master secret & sign counter (`0x8A RSP_FIDO_STATE`).
+- `0x16 FIDO_IMPORT_STATE`:
+  `[0x16] [master_secret(32)] [sign_counter: u32 LE] [clear_creds: u8]` (`0x81 ACK`).
+- `0x17 FIDO_IMPORT_CRED`:
+  `[0x17] [rp_id_hash(32)] [cred_nonce(16)] [u_len] [user_id...] [r_len] [rp_id...] [n_len] [user_name...]` (`0x81 ACK`).
+- `0x18 RESET_DONGLE`:
+  `[0x18] [flags: u8]` — selective reset (`0x01` Pairing, `0x02` LED, `0x04` FIDO2, `0x08` Internal Storage).
+- `0x19 FIDO_SET_PIN` *(v1.6)*:
+  `[0x19] [pin_len: u8] [pin_utf8...]` — `pin_len == 0` clears PIN, `4..=63` sets/changes CTAP2 Client PIN (`0x81 ACK`).
+- `0x1A FIDO_SET_UV_CONFIG` *(v1.6)*:
+  `[0x1A] [biometric_uv_enabled: u8]` — toggles phone biometric FIDO2 User Verification (`0x81 ACK`).
+- `0x1B OTA_INFO` *(v1.6)*:
+  `[0x1B]` — queries active OTA slot, board ID, max slot size, and firmware version (`0x8B RSP_OTA_INFO`).
+- `0x1C OTA_BEGIN` *(v1.6)*:
+  `[0x1C] [total_size: u32 LE] [sha256(32)]` — starts dual-slot BLE OTA firmware session (`0x81 ACK`).
+- `0x1D OTA_CHUNK` *(v1.6)*:
+  `[0x1D] [offset: u32 LE] [data(1..=512)]` — writes sequential firmware chunk into 4 KB buffered flash pages (`0x81 ACK`).
+- `0x1E OTA_FINISH` *(v1.6)*:
+  `[0x1E]` — flushes trailing page, verifies full-image SHA-256 in flash, activates next OTA slot, ACKs, and reboots (`0x81 ACK`).
+- `0x1F OTA_ABORT` *(v1.6)*:
+  `[0x1F]` — cancels in-progress OTA session (`0x81 ACK`).
 
 ### ESP32 → Phone (inside `0x11 ServerData`)
 - `0x81 ACK`:
@@ -181,12 +211,20 @@ Wire format:
 - `0x83 RSP_JIGGLER_STATE`:
   `[0x83] [enabled: u8] [interval_secs: u8]`
 - `0x84 EVT_FIDO_PROMPT`:
-  `[0x84] [action: u8 (1=MakeCred, 2=GetAssertion, 3=Reset)] [rp_len: u8] [rp_utf8...] [user_len: u8] [user_utf8...]`
+  `[0x84] [action: u8 (1=MakeCred, 2=GetAssertion, 3=Reset, 4=Dismiss)] [rp_len: u8] [rp_utf8...] [user_len: u8] [user_utf8...] [uv_required: u8 (optional)]`
 - `0x85 RSP_DRIVE_STATE`:
   `[0x85] [mode: u8] [mounted: u8] [wifi_ready: u8] [disk_sectors: u32 LE] [ssid_len: u8] [ssid...] [pass_len: u8] [pass...] [token(16)]`
 - `0x86 RSP_SECTOR_DATA`:
   `[0x86] [lba: u32 LE] [data(512)]`
 - `0x87 RSP_FIDO_INFO`:
-  `[0x87] [resident_count: u8] [max_resident: u8] [sign_counter: u32 LE]`
+  `[0x87] [resident_count: u8] [max_resident: u8] [sign_counter: u32 LE] [pin_set: u8 (v1.6)] [pin_retries: u8 (v1.6)] [biometric_uv_enabled: u8 (v1.6)]`
+- `0x88 RSP_FIDO_CRED`:
+  `[0x88] [slot: u8] [valid: u8] ...`
+- `0x89 RSP_FIDO_SLOTS`:
+  `[0x89] [max_slots: u8] [count: u8] [slot_indices...]`
+- `0x8A RSP_FIDO_STATE`:
+  `[0x8A] [master_secret(32)] [sign_counter: u32 LE]`
+- `0x8B RSP_OTA_INFO` *(v1.6)*:
+  `[0x8B] [ota_supported: u8] [active_slot: u8] [board_id: u8] [max_slot_size: u32 LE] [fw_major: u8] [fw_minor: u8]`
 - `0x8F ERROR`:
   `[0x8F] [error_code: u8]`

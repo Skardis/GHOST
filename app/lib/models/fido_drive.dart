@@ -26,6 +26,7 @@ class FidoPromptEvent {
     required this.action,
     required this.rpId,
     required this.userName,
+    this.uvRequired = false,
   });
 
   final String deviceId;
@@ -33,6 +34,7 @@ class FidoPromptEvent {
   final FidoAction action;
   final String rpId;
   final String userName;
+  final bool uvRequired;
 }
 
 class FidoInfo {
@@ -40,11 +42,44 @@ class FidoInfo {
     required this.residentCount,
     required this.maxResident,
     required this.signCounter,
+    this.pinSet = false,
+    this.pinRetries = 8,
+    this.biometricUvEnabled = true,
   });
 
   final int residentCount;
   final int maxResident;
   final int signCounter;
+  final bool pinSet;
+  final int pinRetries;
+  final bool biometricUvEnabled;
+}
+
+class OtaInfo {
+  const OtaInfo({
+    required this.otaSupported,
+    required this.activeSlot,
+    required this.boardId,
+    required this.maxSlotSize,
+    required this.fwMajor,
+    required this.fwMinor,
+  });
+
+  final bool otaSupported;
+  final int activeSlot;
+  final int boardId;
+  final int maxSlotSize;
+  final int fwMajor;
+  final int fwMinor;
+
+  String get boardName =>
+      boardId == 1 ? 'ESP32-S3-Zero' : 'ESP32-S3-DevKitC-1';
+
+  String get slotName {
+    if (activeSlot == 0) return 'ota_0';
+    if (activeSlot == 1) return 'ota_1';
+    return 'none';
+  }
 }
 
 class FidoResidentCred {

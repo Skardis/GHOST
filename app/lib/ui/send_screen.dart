@@ -24,7 +24,27 @@ class _SendScreenState extends State<SendScreen> {
   bool _obscure = true;
 
   @override
+  void initState() {
+    super.initState();
+    widget.controller.incomingSharedText.addListener(_onIncomingSharedText);
+    _consumeSharedText();
+  }
+
+  void _onIncomingSharedText() {
+    if (!mounted) return;
+    _consumeSharedText();
+  }
+
+  void _consumeSharedText() {
+    final text = widget.controller.incomingSharedText.value;
+    if (text == null || text.isEmpty) return;
+    _textCtrl.text = text;
+    widget.controller.clearIncomingSharedText();
+  }
+
+  @override
   void dispose() {
+    widget.controller.incomingSharedText.removeListener(_onIncomingSharedText);
     _textCtrl.clear();
     _textCtrl.dispose();
     super.dispose();

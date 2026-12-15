@@ -57,14 +57,14 @@ impl Handler for MscControlHandler {
     }
 }
 
-pub struct MscEndpoints {
-    ep_in: <Driver<'static> as UsbDriverTrait<'static>>::EndpointIn,
-    ep_out: <Driver<'static> as UsbDriverTrait<'static>>::EndpointOut,
+pub struct MscEndpoints<'d> {
+    ep_in: <Driver<'d> as UsbDriverTrait<'d>>::EndpointIn,
+    ep_out: <Driver<'d> as UsbDriverTrait<'d>>::EndpointOut,
 }
 
-pub fn register_usb_msc(
-    builder: &mut Builder<'static, Driver<'static>>,
-) -> (InterfaceNumber, MscEndpoints) {
+pub fn register_usb_msc<'d>(
+    builder: &mut Builder<'d, Driver<'d>>,
+) -> (InterfaceNumber, MscEndpoints<'d>) {
     let mut func = builder.function(0x08, 0x06, 0x50);
     let mut iface = func.interface();
     let iface_num = iface.interface_number();
@@ -75,8 +75,7 @@ pub fn register_usb_msc(
     (iface_num, MscEndpoints { ep_in, ep_out })
 }
 
-#[embassy_executor::task]
-pub async fn usb_msc_task(mut eps: MscEndpoints) -> ! {
+pub async fn run_usb_msc<'d>(mut eps: MscEndpoints<'d>) -> ! {
     // Ensure internal 1.5 MiB flash vault has a valid FAT12 volume ready.
     {
         let mut guard = STORAGE.lock().await;
@@ -404,8 +403,8 @@ async fn transfer_write_chunk(start_lba: u32, count: u16) -> bool {
     }
 }
 
-async fn write_bulk(
-    ep: &mut <Driver<'static> as UsbDriverTrait<'static>>::EndpointIn,
+async fn write_bulk<'d>(
+    ep: &mut <Driver<'d> as UsbDriverTrait<'d>>::EndpointIn,
     mut data: &[u8],
 ) -> Result<(), ()> {
     while !data.is_empty() {
@@ -416,8 +415,8 @@ async fn write_bulk(
     Ok(())
 }
 
-async fn read_bulk(
-    ep: &mut <Driver<'static> as UsbDriverTrait<'static>>::EndpointOut,
+async fn read_bulk<'d>(
+    ep: &mut <Driver<'d> as UsbDriverTrait<'d>>::EndpointOut,
     mut dst: &mut [u8],
 ) -> Result<(), ()> {
     let mut pkt = [0u8; 64];
@@ -430,8 +429,8 @@ async fn read_bulk(
     Ok(())
 }
 
-async fn drain_bulk(
-    ep: &mut <Driver<'static> as UsbDriverTrait<'static>>::EndpointOut,
+async fn drain_bulk<'d>(
+    ep: &mut <Driver<'d> as UsbDriverTrait<'d>>::EndpointOut,
     mut remaining: usize,
 ) -> Result<(), ()> {
     let mut pkt = [0u8; 64];

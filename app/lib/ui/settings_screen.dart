@@ -3,10 +3,12 @@ import 'package:flutter/services.dart';
 
 import '../main.dart';
 import '../models/fido_drive.dart';
+import '../services/biometric_service.dart';
 import '../state/app_controller.dart';
 import 'devices_screen.dart';
 import 'layouts_screen.dart';
 import 'led_settings_screen.dart';
+import 'ota_screen.dart';
 import 'passkeys_screen.dart';
 import 'presets_screen.dart';
 import 'widgets/layout_selector.dart';
@@ -355,6 +357,86 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ),
+              const SizedBox(height: 8),
+              Builder(
+                builder: (_) {
+                  final primaryInfo = ctrl.primaryOtaInfo;
+                  final latest = ctrl.latestRelease;
+                  final hasUpdate = ctrl.hasAnyFirmwareUpdate &&
+                      primaryInfo != null &&
+                      latest != null;
+                  final String subtitle;
+                  Color subtitleColor = GhostColors.textSecondary;
+                  if (hasUpdate) {
+                    subtitle =
+                        'Update available: v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} → v${latest.version} (${primaryInfo.boardName})';
+                    subtitleColor = GhostColors.ready;
+                  } else if (primaryInfo != null &&
+                      latest != null &&
+                      !latest.isNewerThan(
+                        primaryInfo.fwMajor,
+                        primaryInfo.fwMinor,
+                      )) {
+                    subtitle =
+                        'Up to date · v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} (${primaryInfo.boardName})';
+                  } else if (primaryInfo != null) {
+                    subtitle =
+                        'Firmware v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} · ${primaryInfo.boardName}';
+                  } else {
+                    subtitle =
+                        'Update GHOST Dongle firmware wirelessly over BLE';
+                  }
+
+                  return Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.system_update_alt_rounded),
+                      title: const Text('Firmware Update (OTA)'),
+                      subtitle: Text(
+                        subtitle,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: subtitleColor,
+                        ),
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (hasUpdate) ...[
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: GhostColors.ready.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: GhostColors.ready.withValues(alpha: 0.5),
+                                ),
+                              ),
+                              child: Text(
+                                'v${latest.version}',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: GhostColors.ready,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          const Icon(Icons.chevron_right_rounded),
+                        ],
+                      ),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => OtaScreen(controller: ctrl),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
               const SizedBox(height: 24),
               const Text(
                 'Keyboard',
@@ -679,6 +761,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ],
+              const Divider(height: 36),
+              const Text(
+                'Security',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: GhostColors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 4),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('App Lock (Fingerprint / Face ID)'),
+                subtitle: const Text(
+                  'Require biometric or device unlock when opening or resuming GHOST.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: GhostColors.textSecondary,
+                  ),
+                ),
+                value: s.appLockEnabled,
+                onChanged: (val) async {
+                  if (val) {
+                    final supported = await BiometricService.instance.isSupported();
+                    if (!supported) {
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Biometric or device lock is not configured on this device.'),
+                        ),
+                      );
+                      return;
+                    }
+                    final ok = await BiometricService.instance.authenticate(
+                      reason: 'Enable biometric lock for GHOST',
+                    );
+                    if (!ok) {
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Authentication cancelled.'),
+                        ),
+                      );
+                      return;
+                    }
+                  }
+                  await ctrl.updateSettings(s.copyWith(appLockEnabled: val));
+                },
+              ),
               const Divider(height: 36),
               const Text(
                 'Danger Zone',

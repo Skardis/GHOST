@@ -308,6 +308,147 @@ class _PasskeysScreenState extends State<PasskeysScreen> {
     }
   }
 
+  Future<void> _setOrChangePinDialog() async {
+    final id = _selectedDeviceId;
+    if (id == null) return;
+    final p1 = TextEditingController();
+    final p2 = TextEditingController();
+    String? err;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(_info?.pinSet == true ? 'Change FIDO2 PIN' : 'Set FIDO2 PIN'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Enter 4–63 characters. Browsers use this PIN when confirming passkeys without the phone.',
+                style: TextStyle(fontSize: 12, color: GhostColors.textSecondary),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: p1,
+                obscureText: true,
+                autofocus: true,
+                decoration: const InputDecoration(labelText: 'New PIN'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: p2,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Confirm PIN'),
+              ),
+              if (err != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  err!,
+                  style: const TextStyle(fontSize: 12, color: GhostColors.danger),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (p1.text.length < 4 || p1.text.length > 63) {
+                  setDialogState(() => err = 'PIN must be 4–63 characters.');
+                  return;
+                }
+                if (p1.text != p2.text) {
+                  setDialogState(() => err = 'PINs do not match.');
+                  return;
+                }
+                Navigator.pop(ctx, p1.text);
+              },
+              child: const Text('Save PIN'),
+            ),
+          ],
+        ),
+      ),
+    );
+    p1.dispose();
+    p2.dispose();
+    if (result == null) return;
+
+    setState(() => _loading = true);
+    try {
+      await widget.controller.setFidoPin(id, result);
+      await _refresh();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('FIDO2 Client PIN saved')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to set PIN: $e')),
+      );
+    }
+  }
+
+  Future<void> _clearPin() async {
+    final id = _selectedDeviceId;
+    if (id == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clear FIDO2 PIN?'),
+        content: const Text(
+          'The dongle will no longer require or accept a CTAP2 Client PIN until you set a new one.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Clear PIN'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+
+    setState(() => _loading = true);
+    try {
+      await widget.controller.setFidoPin(id, '');
+      await _refresh();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('FIDO2 PIN cleared')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to clear PIN: $e')),
+      );
+    }
+  }
+
+  Future<void> _toggleBiometricUv(bool enabled) async {
+    final id = _selectedDeviceId;
+    if (id == null) return;
+    setState(() => _loading = true);
+    try {
+      await widget.controller.setFidoUvConfig(id, enabled);
+      await _refresh();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to update UV setting: $e')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final paired = widget.controller.pairedDevices;
@@ -397,6 +538,84 @@ class _PasskeysScreenState extends State<PasskeysScreen> {
                                 onPressed: _loading ? null : _importBackup,
                                 icon: const Icon(Icons.download_rounded, size: 18),
                                 label: const Text('Import Backup'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'User Verification (PIN & Biometrics)',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text(
+                            'Phone Biometric UV (Fingerprint / Face ID)',
+                            style: TextStyle(fontSize: 13),
+                          ),
+                          subtitle: const Text(
+                            'Satisfies WebAuthn UV using your phone biometrics while connected.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: GhostColors.textSecondary,
+                            ),
+                          ),
+                          value: _info?.biometricUvEnabled ?? true,
+                          onChanged: _loading ? null : _toggleBiometricUv,
+                        ),
+                        const Divider(height: 16),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'FIDO2 Client PIN',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    _info == null
+                                        ? 'Checking...'
+                                        : (_info!.pinSet
+                                            ? 'Set · ${_info!.pinRetries} retries left'
+                                            : 'Not set'),
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: GhostColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (_info?.pinSet == true)
+                              TextButton(
+                                onPressed: _loading ? null : _clearPin,
+                                child: const Text('Clear'),
+                              ),
+                            const SizedBox(width: 4),
+                            OutlinedButton(
+                              onPressed: _loading ? null : _setOrChangePinDialog,
+                              child: Text(
+                                _info?.pinSet == true ? 'Change' : 'Set PIN',
                               ),
                             ),
                           ],

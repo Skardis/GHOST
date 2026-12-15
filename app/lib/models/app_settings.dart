@@ -15,6 +15,8 @@ class AppSettings {
     this.jigglerIntervalSecs = 30,
     this.pointerMode = 'touchpad',
     this.directWifiCapacityMb = 64,
+    this.appLockEnabled = false,
+    this.autoCheckUpdates = true,
   });
 
   final bool bitwardenEnabled;
@@ -30,6 +32,8 @@ class AppSettings {
   final int jigglerIntervalSecs;
   final String pointerMode; // 'touchpad' | 'mouse'
   final int directWifiCapacityMb;
+  final bool appLockEnabled;
+  final bool autoCheckUpdates;
 
   static int normalizeDriveCapacity(int mb) {
     if (mb == 128 || mb == 256) return mb;
@@ -50,6 +54,8 @@ class AppSettings {
     int? jigglerIntervalSecs,
     String? pointerMode,
     int? directWifiCapacityMb,
+    bool? appLockEnabled,
+    bool? autoCheckUpdates,
   }) {
     final normalizedMode = pointerMode == 'mouse'
         ? 'mouse'
@@ -74,6 +80,8 @@ class AppSettings {
       directWifiCapacityMb: normalizeDriveCapacity(
         directWifiCapacityMb ?? this.directWifiCapacityMb,
       ),
+      appLockEnabled: appLockEnabled ?? this.appLockEnabled,
+      autoCheckUpdates: autoCheckUpdates ?? this.autoCheckUpdates,
     );
   }
 }

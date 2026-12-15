@@ -7,6 +7,7 @@ mod ble;
 mod board;
 mod fido2;
 mod led;
+mod ota;
 mod storage;
 mod usb_hid;
 mod usb_msc;
@@ -22,18 +23,16 @@ use esp_hal::{
     gpio::{Input, InputConfig, Pull},
     rmt::Rmt,
     timer::timg::TimerGroup,
-    usb::otg::{embassy_usb_device::Driver as UsbDriver, Usb},
 };
-use static_cell::StaticCell;
 
+use ghost_proto::command::FidoDecision;
 use crate::{
     ble::{run_ble_loop, BootEvent, BOOT_EVENT},
     board::BOARD_NAME,
-    fido2::{fido_task, FIDO_UP_PENDING, FIDO_UP_RESPONSE},
+    fido2::{sync_fido_runtime_flags, FIDO_UP_PENDING, FIDO_UP_RESPONSE},
     led::run_led_loop,
     storage::{KeyStore, STORAGE},
-    usb_hid::{aux_hid_task, hid_player_task, init_usb_hid, usb_device_task, USB_READY},
-    usb_msc::usb_msc_task,
+    usb_hid::{usb_supervisor_task, USB_READY},
     wifi_bridge::wifi_bridge_task,
 };
 
@@ -52,23 +51,21 @@ async fn main(spawner: Spawner) {
 
     log::info!("GHOST v1 booting on {}", BOARD_NAME);
 
-    // 1. Shared SPI flash storage (pairing key, LED config, FIDO2, 1.5MB vault disk)
+    // 1. Shared SPI flash storage (pairing key, LED config, FIDO2, 1.25MB vault disk) + OTA confirm
     {
+        let mut ks = KeyStore::new(peripherals.FLASH);
+        ota::mark_boot_valid(&mut ks);
+        if let Some(mut st) = ks.load_fido_state() {
+            sync_fido_runtime_flags(st.pin_set, st.biometric_uv_enabled);
+            zeroize::Zeroize::zeroize(&mut st);
+        }
         let mut guard = STORAGE.lock().await;
-        *guard = Some(KeyStore::new(peripherals.FLASH));
+        *guard = Some(ks);
     }
 
-    // 2. Native USB OTG FS Composite (Keyboard + Mouse/Consumer + FIDO2 + USB MSC)
-    static EP_OUT_BUF: StaticCell<[u8; 512]> = StaticCell::new();
-    let usb = Usb::new_fs(peripherals.USB_FS, peripherals.GPIO20, peripherals.GPIO19);
-    let usb_driver = UsbDriver::new(usb, EP_OUT_BUF.init([0; 512]), Default::default());
-    let (usb_dev, kbd_writer, aux_writer, fido_rw, msc_eps) = init_usb_hid(usb_driver);
-    let (fido_reader, fido_writer) = fido_rw.split();
-    spawner.spawn(usb_device_task(usb_dev).unwrap());
-    spawner.spawn(hid_player_task(kbd_writer).unwrap());
-    spawner.spawn(aux_hid_task(aux_writer).unwrap());
-    spawner.spawn(fido_task(fido_reader, fido_writer).unwrap());
-    spawner.spawn(usb_msc_task(msc_eps).unwrap());
+    // 2. Native USB OTG FS Dynamic Supervisor (Stealth HID / +Mouse / +Storage profiles)
+    spawner
+        .spawn(usb_supervisor_task(peripherals.USB_FS, peripherals.GPIO20, peripherals.GPIO19).unwrap());
 
     // 3. On-demand Wi-Fi SoftAP bridge for unlimited phone USB storage
     spawner.spawn(wifi_bridge_task(peripherals.WIFI).unwrap());
@@ -139,7 +136,7 @@ async fn boot_button_task(btn: Input<'static>) -> ! {
         let held = Instant::now() - pressed_at;
         if held >= Duration::from_millis(40) && !emitted_3s {
             if FIDO_UP_PENDING.load(Ordering::Acquire) {
-                FIDO_UP_RESPONSE.signal(true);
+                FIDO_UP_RESPONSE.signal(FidoDecision::ApprovedUp);
             } else {
                 BOOT_EVENT.signal(BootEvent::ShortPress);
             }

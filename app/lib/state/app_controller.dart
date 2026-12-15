@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -17,6 +18,7 @@ import '../models/macro_preset.dart';
 import '../models/vault_item.dart';
 import '../protocol/fido_backup.dart';
 import '../protocol/ghost_session.dart';
+import '../services/firmware_update_service.dart';
 import '../services/native_bridge.dart';
 import '../services/widget_bridge.dart';
 import '../storage/fat_fs.dart';
@@ -41,8 +43,10 @@ class AppController extends ChangeNotifier {
   AppController({
     GhostBleService? bleService,
     BitwardenClient? bitwardenClient,
+    FirmwareUpdateService? firmwareUpdateService,
   })  : ble = bleService ?? GhostBleService(),
-        vault = bitwardenClient ?? BitwardenClient() {
+        vault = bitwardenClient ?? BitwardenClient(),
+        firmwareUpdates = firmwareUpdateService ?? FirmwareUpdateService() {
     _bleSub = ble.onStateChanged.listen((_) {
       if (!ble.isAnyAuthenticated) {
         _usbMouseEnabled = false;
@@ -68,10 +72,13 @@ class AppController extends ChangeNotifier {
   static const _prefJigglerInterval = 'jiggler_interval_secs';
   static const _prefPointerMode = 'pointer_mode';
   static const _prefDirectDriveMb = 'ghost_direct_drive_mb';
+  static const _prefAppLock = 'ghost_app_lock_enabled';
+  static const _prefAutoCheckUpdates = 'ghost_auto_check_updates';
   static const _securePresetsKey = 'ghost_macro_presets_v1';
 
   final GhostBleService ble;
   final BitwardenClient vault;
+  final FirmwareUpdateService firmwareUpdates;
   final WifiBridgeClient wifiBridge = WifiBridgeClient();
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
 
@@ -79,8 +86,59 @@ class AppController extends ChangeNotifier {
 
   Stream<FidoPromptEvent> get onFidoPrompt => ble.onFidoPrompt;
 
+  final ValueNotifier<String?> incomingSharedText = ValueNotifier<String?>(null);
+
+  void setIncomingSharedText(String text) {
+    incomingSharedText.value = text;
+  }
+
+  void clearIncomingSharedText() {
+    incomingSharedText.value = null;
+  }
+
   FidoInfo? _fidoInfo;
   FidoInfo? get fidoInfo => _fidoInfo;
+
+  final Map<String, OtaInfo> _otaInfoByDevice = {};
+  OtaInfo? otaInfoFor(String deviceId) => _otaInfoByDevice[deviceId];
+
+  OtaInfo? get primaryOtaInfo {
+    for (final t in selectedTargets) {
+      final info = _otaInfoByDevice[t.id];
+      if (info != null) return info;
+    }
+    for (final d in _pairedDevices) {
+      final info = _otaInfoByDevice[d.id];
+      if (info != null) return info;
+    }
+    return _otaInfoByDevice.values.isNotEmpty
+        ? _otaInfoByDevice.values.first
+        : null;
+  }
+
+  GitHubFirmwareRelease? _latestRelease;
+  GitHubFirmwareRelease? get latestRelease => _latestRelease;
+  DateTime? _lastReleaseCheckAt;
+  bool _checkingRelease = false;
+  bool get checkingRelease => _checkingRelease;
+  String? _releaseCheckError;
+  String? get releaseCheckError => _releaseCheckError;
+  bool _noReleasePublished = false;
+  bool get noReleasePublished => _noReleasePublished;
+
+  bool hasFirmwareUpdateFor(String deviceId) {
+    final release = _latestRelease;
+    final info = _otaInfoByDevice[deviceId];
+    if (release == null || info == null) return false;
+    if (release.assetForBoard(info.boardId) == null) return false;
+    return release.isNewerThan(info.fwMajor, info.fwMinor);
+  }
+
+  bool get hasAnyFirmwareUpdate =>
+      _otaInfoByDevice.keys.any(hasFirmwareUpdateFor);
+
+  GitHubFirmwareRelease? availableUpdateFor(String deviceId) =>
+      hasFirmwareUpdateFor(deviceId) ? _latestRelease : null;
 
   DriveState? _driveState;
   DriveState? get driveState => _driveState;
@@ -204,9 +262,14 @@ class AppController extends ChangeNotifier {
       directWifiCapacityMb: AppSettings.normalizeDriveCapacity(
         prefs.getInt(_prefDirectDriveMb) ?? 64,
       ),
+      appLockEnabled: prefs.getBool(_prefAppLock) ?? false,
+      autoCheckUpdates: prefs.getBool(_prefAutoCheckUpdates) ?? true,
     );
     await loadPresets();
     await refreshPairedDevices();
+    if (_settings.autoCheckUpdates) {
+      unawaited(checkLatestFirmwareRelease(silent: true));
+    }
   }
 
   Future<void> updateSettings(AppSettings next) async {
@@ -244,6 +307,8 @@ class AppController extends ChangeNotifier {
     await prefs.setInt(_prefJigglerInterval, _settings.jigglerIntervalSecs);
     await prefs.setString(_prefPointerMode, _settings.pointerMode);
     await prefs.setInt(_prefDirectDriveMb, _settings.directWifiCapacityMb);
+    await prefs.setBool(_prefAppLock, _settings.appLockEnabled);
+    await prefs.setBool(_prefAutoCheckUpdates, _settings.autoCheckUpdates);
   }
 
   Future<void> toggleLayoutEnabled(String id) async {
@@ -326,6 +391,7 @@ class AppController extends ChangeNotifier {
     _lastStatusMessage =
         'Connected (FW v${ack.fwMajor}.${ack.fwMinor}, USB ${ack.usbReady ? "Ready" : "Not connected"})';
     notifyListeners();
+    unawaited(_refreshDeviceOtaState(id));
   }
 
   Future<void> disconnectDevice(String id) async {
@@ -347,6 +413,7 @@ class AppController extends ChangeNotifier {
     _selectedTargetIds = {..._selectedTargetIds, deviceId};
     _lastStatusMessage = 'Paired & connected to $deviceName';
     notifyListeners();
+    unawaited(_refreshDeviceOtaState(deviceId));
   }
 
   Future<void> renameDevice(String id, String? alias) async {
@@ -660,9 +727,145 @@ class AppController extends ChangeNotifier {
     return targets.first.id;
   }
 
-  Future<void> respondToFidoPrompt(String deviceId, bool approved) async {
-    await ble.sendFidoResponse(deviceId, approved);
-    await refreshFidoInfo();
+  Future<void> respondToFidoPrompt(String deviceId, int decision) async {
+    await ble.sendFidoResponse(deviceId, decision);
+    await refreshFidoInfo(deviceId);
+  }
+
+  Future<void> setFidoPin(String deviceId, String pin) async {
+    final ack = await ble.setFidoPin(deviceId, pin);
+    if (ack.status != GhostAckStatus.ok) {
+      throw StateError('Failed to update FIDO2 PIN (${ack.status.name})');
+    }
+    await refreshFidoInfo(deviceId);
+  }
+
+  Future<void> setFidoUvConfig(String deviceId, bool enabled) async {
+    final ack = await ble.setFidoUvConfig(deviceId, enabled);
+    if (ack.status != GhostAckStatus.ok) {
+      throw StateError('Failed to update Biometric UV setting (${ack.status.name})');
+    }
+    await refreshFidoInfo(deviceId);
+  }
+
+  Future<GitHubFirmwareRelease?> checkLatestFirmwareRelease({
+    bool force = false,
+    bool silent = false,
+  }) async {
+    if (!force &&
+        _lastReleaseCheckAt != null &&
+        DateTime.now().difference(_lastReleaseCheckAt!) <
+            const Duration(minutes: 15)) {
+      return _latestRelease;
+    }
+    if (_checkingRelease) return _latestRelease;
+
+    _checkingRelease = true;
+    if (!silent) {
+      _releaseCheckError = null;
+    }
+    notifyListeners();
+
+    try {
+      final rel = await firmwareUpdates.fetchLatestRelease();
+      _latestRelease = rel;
+      _noReleasePublished = rel == null;
+      _lastReleaseCheckAt = DateTime.now();
+      _releaseCheckError = null;
+      return rel;
+    } catch (e) {
+      if (!silent) {
+        _releaseCheckError = e.toString();
+      }
+      return _latestRelease;
+    } finally {
+      _checkingRelease = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _refreshDeviceOtaState(String deviceId) async {
+    try {
+      await getOtaInfo(deviceId);
+    } catch (_) {
+      return;
+    }
+    if (_settings.autoCheckUpdates) {
+      await checkLatestFirmwareRelease(silent: true);
+    }
+  }
+
+  Future<OtaInfo> getOtaInfo([String? deviceId]) async {
+    final id = deviceId ?? _primaryTargetId();
+    final info = await ble.getOtaInfo(id);
+    _otaInfoByDevice[id] = info;
+    notifyListeners();
+    return info;
+  }
+
+  Future<void> uploadFirmwareOta(
+    String deviceId,
+    Uint8List imageBytes, {
+    required void Function(int sentBytes, int totalBytes) onProgress,
+    required bool Function() isCancelled,
+  }) async {
+    if (imageBytes.length < 4096 || imageBytes[0] != 0xE9) {
+      throw ArgumentError('Invalid ESP32-S3 firmware binary (expected 0xE9 header)');
+    }
+    final digest = await Sha256().hash(imageBytes);
+    final shaBytes = Uint8List.fromList(digest.bytes);
+
+    final beginAck = await ble.otaBegin(deviceId, imageBytes.length, shaBytes);
+    if (beginAck.status != GhostAckStatus.ok) {
+      throw StateError('Dongle rejected OTA start (${beginAck.status.name})');
+    }
+
+    var offset = 0;
+    try {
+      while (offset < imageBytes.length) {
+        if (isCancelled()) {
+          await ble.otaAbort(deviceId).catchError(
+                (_) => const GhostAck(
+                  cmdType: 0x1F,
+                  status: GhostAckStatus.aborted,
+                  usbReady: false,
+                  fwMajor: 1,
+                  fwMinor: 6,
+                ),
+              );
+          throw StateError('OTA update cancelled');
+        }
+        final end = (offset + 512).clamp(0, imageBytes.length);
+        final chunk = Uint8List.sublistView(imageBytes, offset, end);
+        final ack = await ble.otaChunk(deviceId, offset, chunk);
+        if (ack.status != GhostAckStatus.ok) {
+          throw StateError('OTA chunk failed at offset $offset (${ack.status.name})');
+        }
+        offset = end;
+        onProgress(offset, imageBytes.length);
+      }
+
+      final finishAck = await ble.otaFinish(deviceId);
+      if (finishAck.status != GhostAckStatus.ok) {
+        throw StateError('OTA verification failed (${finishAck.status.name})');
+      }
+      _otaInfoByDevice.remove(deviceId);
+      _lastStatusMessage = 'Firmware updated — dongle rebooting';
+      notifyListeners();
+    } catch (e) {
+      if (!isCancelled()) {
+        await ble.otaAbort(deviceId).catchError(
+              (_) => const GhostAck(
+                cmdType: 0x1F,
+                status: GhostAckStatus.aborted,
+                usbReady: false,
+                fwMajor: 1,
+                fwMinor: 6,
+              ),
+            );
+      }
+      rethrow;
+    }
   }
 
   Future<FidoInfo> refreshFidoInfo([String? deviceId]) async {
@@ -974,6 +1177,7 @@ class AppController extends ChangeNotifier {
     _typingTimer?.cancel();
     _mouseSyncTimer?.cancel();
     _bleSub.cancel();
+    incomingSharedText.dispose();
     wifiBridge.removeListener(_onWifiBridgeChanged);
     unawaited(wifiBridge.stop());
     unawaited(NativeBridge.disconnectWifiAp());

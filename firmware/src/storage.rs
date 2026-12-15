@@ -7,9 +7,9 @@ use zeroize::Zeroize;
 /// Shared flash controller accessible across BLE, FIDO2, and USB MSC tasks.
 pub static STORAGE: Mutex<CriticalSectionRawMutex, Option<KeyStore<'static>>> = Mutex::new(None);
 
-/// 1.5 MB internal flash vault partition (0x0020_0000 .. 0x0038_0000), safe on 4 MB & 8 MB chips.
-pub const INTERNAL_DISK_OFFSET: u32 = 0x0020_0000;
-pub const INTERNAL_DISK_SECTORS: u32 = 3072; // 3072 * 512 = 1.5 MiB
+/// 1.25 MB internal flash vault partition (0x0029_0000 .. 0x003D_0000), safe alongside dual OTA slots.
+pub const INTERNAL_DISK_OFFSET: u32 = 0x0029_0000;
+pub const INTERNAL_DISK_SECTORS: u32 = 2560; // 2560 * 512 = 1.25 MiB
 
 /// Dedicated 4 KB sector near end of 4 MB SPI flash (offset 0x3F0000).
 /// Only stores the 32-byte pairwise `pairing_key` — NEVER passwords.
@@ -24,10 +24,11 @@ const LED_CONFIG_FLASH_OFFSET: u32 = 0x003F_1000;
 const LED_MAGIC: [u8; 4] = *b"GHLD";
 const LED_RECORD_LEN: usize = 32;
 
-/// 0x3F2000: FIDO2 master secret + monotonic sign counter.
+/// 0x3F2000: FIDO2 master secret + monotonic sign counter + Client PIN + UV config.
 const FIDO_STATE_OFFSET: u32 = 0x003F_2000;
 const FIDO_MAGIC: [u8; 4] = *b"GHFD";
-const FIDO_RECORD_LEN: usize = 48;
+const FIDO_RECORD_VERSION_V2: u8 = 2;
+const FIDO_RECORD_LEN_V2: usize = 72;
 
 /// 0x3F3000..0x3F6000: Up to 50 resident (discoverable) FIDO2 passkeys across 3× 4KB sectors.
 const FIDO_CREDS_OFFSET: u32 = 0x003F_3000;
@@ -44,12 +45,20 @@ const LEGACY_FIDO_CREDS_TOTAL_LEN: usize = 12 + 16 * RESIDENT_SLOT_LEN; // 2892 
 pub struct FidoState {
     pub master_secret: [u8; 32],
     pub sign_counter: u32,
+    pub pin_set: bool,
+    pub pin_hash: [u8; 16],
+    pub pin_retries: u8,
+    pub biometric_uv_enabled: bool,
 }
 
 impl Zeroize for FidoState {
     fn zeroize(&mut self) {
         self.master_secret.zeroize();
         self.sign_counter.zeroize();
+        self.pin_set.zeroize();
+        self.pin_hash.zeroize();
+        self.pin_retries.zeroize();
+        self.biometric_uv_enabled.zeroize();
     }
 }
 
@@ -119,6 +128,10 @@ impl<'d> KeyStore<'d> {
         Self {
             flash: FlashStorage::new(flash),
         }
+    }
+
+    pub fn flash_mut(&mut self) -> &mut FlashStorage<'d> {
+        &mut self.flash
     }
 
     pub fn load_pairing_key(&mut self) -> Option<[u8; 32]> {
@@ -202,39 +215,72 @@ impl<'d> KeyStore<'d> {
     // --- FIDO2 state & resident credentials ---
 
     pub fn load_fido_state(&mut self) -> Option<FidoState> {
-        let mut buf = [0u8; FIDO_RECORD_LEN];
+        let mut buf = [0u8; FIDO_RECORD_LEN_V2];
         if self.flash.read(FIDO_STATE_OFFSET, &mut buf).is_err() {
             buf.zeroize();
             return None;
         }
-        if buf[0..4] != FIDO_MAGIC || buf[4] != RECORD_VERSION || buf[5] != RECORD_FLAG_VALID {
+        if buf[0..4] != FIDO_MAGIC || buf[5] != RECORD_FLAG_VALID {
             buf.zeroize();
             return None;
         }
-        let stored_crc = u32::from_le_bytes([buf[44], buf[45], buf[46], buf[47]]);
-        if stored_crc != crc32(&buf[0..44]) {
-            buf.zeroize();
-            return None;
-        }
-        let mut secret = [0u8; 32];
-        secret.copy_from_slice(&buf[8..40]);
-        let sign_counter = u32::from_le_bytes([buf[40], buf[41], buf[42], buf[43]]);
+        let res = if buf[4] == FIDO_RECORD_VERSION_V2 {
+            let stored_crc = u32::from_le_bytes([buf[68], buf[69], buf[70], buf[71]]);
+            if stored_crc != crc32(&buf[0..68]) {
+                None
+            } else {
+                let flags = buf[6];
+                let mut secret = [0u8; 32];
+                secret.copy_from_slice(&buf[8..40]);
+                let sign_counter = u32::from_le_bytes([buf[40], buf[41], buf[42], buf[43]]);
+                let mut pin_hash = [0u8; 16];
+                pin_hash.copy_from_slice(&buf[44..60]);
+                Some(FidoState {
+                    master_secret: secret,
+                    sign_counter,
+                    pin_set: (flags & 0x01) != 0,
+                    pin_hash,
+                    pin_retries: buf[7].min(8),
+                    biometric_uv_enabled: (flags & 0x02) != 0,
+                })
+            }
+        } else if buf[4] == RECORD_VERSION {
+            let stored_crc = u32::from_le_bytes([buf[44], buf[45], buf[46], buf[47]]);
+            if stored_crc != crc32(&buf[0..44]) {
+                None
+            } else {
+                let mut secret = [0u8; 32];
+                secret.copy_from_slice(&buf[8..40]);
+                let sign_counter = u32::from_le_bytes([buf[40], buf[41], buf[42], buf[43]]);
+                Some(FidoState {
+                    master_secret: secret,
+                    sign_counter,
+                    pin_set: false,
+                    pin_hash: [0u8; 16],
+                    pin_retries: 8,
+                    biometric_uv_enabled: true,
+                })
+            }
+        } else {
+            None
+        };
         buf.zeroize();
-        Some(FidoState {
-            master_secret: secret,
-            sign_counter,
-        })
+        res
     }
 
     pub fn save_fido_state(&mut self, state: &FidoState) -> Result<(), FlashStorageError> {
-        let mut buf = [0u8; FIDO_RECORD_LEN];
+        let mut buf = [0u8; FIDO_RECORD_LEN_V2];
         buf[0..4].copy_from_slice(&FIDO_MAGIC);
-        buf[4] = RECORD_VERSION;
+        buf[4] = FIDO_RECORD_VERSION_V2;
         buf[5] = RECORD_FLAG_VALID;
+        buf[6] = (if state.pin_set { 0x01 } else { 0 })
+            | (if state.biometric_uv_enabled { 0x02 } else { 0 });
+        buf[7] = state.pin_retries;
         buf[8..40].copy_from_slice(&state.master_secret);
         buf[40..44].copy_from_slice(&state.sign_counter.to_le_bytes());
-        let crc = crc32(&buf[0..44]);
-        buf[44..48].copy_from_slice(&crc.to_le_bytes());
+        buf[44..60].copy_from_slice(&state.pin_hash);
+        let crc = crc32(&buf[0..68]);
+        buf[68..72].copy_from_slice(&crc.to_le_bytes());
         let res = self.flash.write(FIDO_STATE_OFFSET, &buf);
         buf.zeroize();
         res
@@ -249,6 +295,10 @@ impl<'d> KeyStore<'d> {
         let st = FidoState {
             master_secret: secret,
             sign_counter: 1,
+            pin_set: false,
+            pin_hash: [0u8; 16],
+            pin_retries: 8,
+            biometric_uv_enabled: true,
         };
         let _ = self.save_fido_state(&st);
         st
@@ -271,7 +321,7 @@ impl<'d> KeyStore<'d> {
     }
 
     pub fn erase_fido_all(&mut self) {
-        let _ = self.flash.write(FIDO_STATE_OFFSET, &[0xFFu8; FIDO_RECORD_LEN]);
+        let _ = self.flash.write(FIDO_STATE_OFFSET, &[0xFFu8; FIDO_RECORD_LEN_V2]);
         self.erase_fido_resident_creds();
     }
 

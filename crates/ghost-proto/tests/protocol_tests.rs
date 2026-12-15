@@ -1,16 +1,18 @@
 use ghost_proto::cbor::{CborReader, CborWriter};
 use ghost_proto::command::{
     decode_command, decode_response, encode_ack, encode_consumer_key, encode_drive_state,
-    encode_fido_info_response, encode_fido_prompt, encode_jiggler_state_response,
-    encode_led_config_response, encode_mouse_report, encode_sector_data_response,
-    encode_set_jiggler, encode_set_led_config, encode_set_mouse_enabled, encode_type_keystrokes,
-    encode_fido_cred_empty, encode_fido_cred_response, encode_fido_slots_response,
-    encode_fido_state_response, AckResponse, AckStatus, CMD_FIDO_DELETE_CRED,
-    CMD_FIDO_EXPORT_STATE, CMD_FIDO_IMPORT_CRED, CMD_FIDO_IMPORT_STATE, CMD_FIDO_LIST_SLOTS,
-    CMD_FIDO_READ_CRED, CMD_RESET_DONGLE, RESET_FLAG_FIDO, RESET_FLAG_PAIRING,
-    RSP_FIDO_CRED, RSP_FIDO_SLOTS, RSP_FIDO_STATE,
-    Command, DriveMode, DriveState, FidoAction, FidoInfo, FidoPrompt, JigglerConfig, Keystroke,
-    LedConfig, LedMode, MouseReport, Response, CMD_TYPE_KEYSTROKES, SECTOR_SIZE,
+    encode_fido_cred_empty, encode_fido_cred_response, encode_fido_info_response,
+    encode_fido_prompt, encode_fido_slots_response, encode_fido_state_response,
+    encode_jiggler_state_response, encode_led_config_response, encode_mouse_report,
+    encode_ota_info_response, encode_sector_data_response, encode_set_jiggler,
+    encode_set_led_config, encode_set_mouse_enabled, encode_type_keystrokes, AckResponse,
+    AckStatus, Command, DriveMode, DriveState, FidoAction, FidoDecision, FidoInfo, FidoPrompt,
+    JigglerConfig, Keystroke, LedConfig, LedMode, MouseReport, OtaInfo, Response,
+    CMD_FIDO_DELETE_CRED, CMD_FIDO_EXPORT_STATE, CMD_FIDO_IMPORT_CRED, CMD_FIDO_IMPORT_STATE,
+    CMD_FIDO_LIST_SLOTS, CMD_FIDO_READ_CRED, CMD_FIDO_SET_PIN, CMD_FIDO_SET_UV_CONFIG,
+    CMD_OTA_ABORT, CMD_OTA_BEGIN, CMD_OTA_CHUNK, CMD_OTA_FINISH, CMD_OTA_INFO, CMD_RESET_DONGLE,
+    CMD_TYPE_KEYSTROKES, RESET_FLAG_FIDO, RESET_FLAG_PAIRING, RSP_FIDO_CRED, RSP_FIDO_SLOTS,
+    RSP_FIDO_STATE, SECTOR_SIZE,
 };
 use ghost_proto::crypto::{
     compute_transcript, derive_pairing_material, derive_session_material, encrypt_frame,
@@ -326,8 +328,16 @@ fn cbor_and_fido_drive_roundtrip() {
 
     // FIDO & Drive command decoding
     assert_eq!(
+        decode_command(&[0x0A, 0x00]).unwrap(),
+        Command::FidoResponse(FidoDecision::Denied)
+    );
+    assert_eq!(
         decode_command(&[0x0A, 0x01]).unwrap(),
-        Command::FidoResponse(true)
+        Command::FidoResponse(FidoDecision::ApprovedUp)
+    );
+    assert_eq!(
+        decode_command(&[0x0A, 0x02]).unwrap(),
+        Command::FidoResponse(FidoDecision::ApprovedUv)
     );
     assert_eq!(
         decode_command(&[0x0B, 0x02, 0x80, 0x00]).unwrap(),
@@ -437,6 +447,7 @@ fn cbor_and_fido_drive_roundtrip() {
         action: FidoAction::MakeCredential,
         rp_id,
         user_name,
+        uv_required: true,
     };
     let mut msg_buf: Vec<u8, 256> = Vec::new();
     encode_fido_prompt(&prompt, &mut msg_buf).unwrap();
@@ -448,6 +459,7 @@ fn cbor_and_fido_drive_roundtrip() {
         action: FidoAction::Dismiss,
         rp_id: HeaplessString::new(),
         user_name: HeaplessString::new(),
+        uv_required: false,
     };
     encode_fido_prompt(&dismiss_prompt, &mut msg_buf).unwrap();
     assert_eq!(
@@ -476,11 +488,67 @@ fn cbor_and_fido_drive_roundtrip() {
 
     let info = FidoInfo {
         resident_count: 3,
-        max_resident: 16,
+        max_resident: 50,
         sign_counter: 42,
+        pin_set: true,
+        pin_retries: 7,
+        biometric_uv_enabled: true,
     };
     let info_bytes = encode_fido_info_response(&info);
+    assert_eq!(info_bytes.len(), 10);
     assert_eq!(decode_response(&info_bytes).unwrap(), Response::FidoInfo(info));
+
+    // v1.6 FIDO PIN / UV config & OTA commands/responses
+    assert_eq!(
+        decode_command(&[CMD_FIDO_SET_PIN, 0]).unwrap(),
+        Command::FidoSetPin(b"")
+    );
+    assert_eq!(
+        decode_command(&[CMD_FIDO_SET_PIN, 4, b'1', b'2', b'3', b'4']).unwrap(),
+        Command::FidoSetPin(b"1234")
+    );
+    assert!(decode_command(&[CMD_FIDO_SET_PIN, 2, b'1', b'2']).is_err());
+    assert_eq!(
+        decode_command(&[CMD_FIDO_SET_UV_CONFIG, 1]).unwrap(),
+        Command::FidoSetUvConfig(true)
+    );
+    assert_eq!(decode_command(&[CMD_OTA_INFO]).unwrap(), Command::OtaInfo);
+    let mut ota_begin = std::vec![CMD_OTA_BEGIN];
+    ota_begin.extend_from_slice(&900_000u32.to_le_bytes());
+    ota_begin.extend_from_slice(&[0x77u8; 32]);
+    assert_eq!(
+        decode_command(&ota_begin).unwrap(),
+        Command::OtaBegin {
+            total_size: 900_000,
+            sha256: [0x77u8; 32],
+        }
+    );
+    let mut ota_chunk = std::vec![CMD_OTA_CHUNK];
+    ota_chunk.extend_from_slice(&512u32.to_le_bytes());
+    ota_chunk.extend_from_slice(&[0xE9, 0x01, 0x02]);
+    assert_eq!(
+        decode_command(&ota_chunk).unwrap(),
+        Command::OtaChunk {
+            offset: 512,
+            data: &[0xE9, 0x01, 0x02],
+        }
+    );
+    assert_eq!(decode_command(&[CMD_OTA_FINISH]).unwrap(), Command::OtaFinish);
+    assert_eq!(decode_command(&[CMD_OTA_ABORT]).unwrap(), Command::OtaAbort);
+
+    let ota_info = OtaInfo {
+        ota_supported: true,
+        active_slot: 0,
+        board_id: 1,
+        max_slot_size: 0x14_0000,
+        fw_major: 1,
+        fw_minor: 6,
+    };
+    let ota_info_bytes = encode_ota_info_response(&ota_info);
+    assert_eq!(
+        decode_response(&ota_info_bytes).unwrap(),
+        Response::OtaInfo(ota_info)
+    );
 
     let sec = [0x42u8; SECTOR_SIZE];
     let mut sec_buf: Vec<u8, 600> = Vec::new();

@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../main.dart';
 import '../models/fido_drive.dart';
+import '../services/biometric_service.dart';
+import '../services/share_bridge.dart';
 import '../services/widget_bridge.dart';
 import '../state/app_controller.dart';
 import 'files_screen.dart';
@@ -23,34 +25,88 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _selectedIndex = 0;
   StreamSubscription<String>? _widgetSub;
+  StreamSubscription<String>? _shareSub;
   StreamSubscription<FidoPromptEvent>? _fidoSub;
   BuildContext? _fidoDialogContext;
+  bool _locked = false;
+  bool _wasBackgrounded = false;
+  bool _unlockInFlight = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _locked = widget.controller.settings.appLockEnabled;
     WidgetBridge.instance.silentHandler =
         (id) => widget.controller.runPresetById(id);
     _widgetSub = WidgetBridge.instance.onPresetTriggered.listen(_handleWidgetPreset);
+    _shareSub = ShareBridge.instance.onSharedText.listen(_handleSharedText);
     _fidoSub = widget.controller.onFidoPrompt.listen(_handleFidoPrompt);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (_locked) {
+        unawaited(_unlockApp());
+      }
       final pending = await WidgetBridge.instance.consumePendingPresetId();
       if (pending != null && mounted) {
         await _handleWidgetPreset(pending);
+      }
+      final shared = await ShareBridge.instance.consumePendingSharedText();
+      if (shared != null && mounted) {
+        _handleSharedText(shared);
       }
     });
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!widget.controller.settings.appLockEnabled) return;
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _wasBackgrounded = true;
+    } else if (state == AppLifecycleState.resumed && _wasBackgrounded) {
+      _wasBackgrounded = false;
+      if (!BiometricService.instance.isPromptActive && !_locked) {
+        setState(() => _locked = true);
+        unawaited(_unlockApp());
+      }
+    }
+  }
+
+  Future<void> _unlockApp() async {
+    if (_unlockInFlight) return;
+    _unlockInFlight = true;
+    try {
+      final ok = await BiometricService.instance.authenticate(
+        reason: 'Unlock GHOST',
+      );
+      if (mounted && ok) {
+        setState(() => _locked = false);
+      }
+    } finally {
+      _unlockInFlight = false;
+    }
+  }
+
+  void _handleSharedText(String text) {
+    if (!mounted) return;
+    _selectTab(0);
+    widget.controller.setIncomingSharedText(text);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Shared text loaded — tap Type to send to PC')),
+    );
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (_selectedIndex == 1) {
       widget.controller.syncTouchpadTabActive(false);
     }
     WidgetBridge.instance.silentHandler = null;
     _widgetSub?.cancel();
+    _shareSub?.cancel();
     _fidoSub?.cancel();
     super.dispose();
   }
@@ -119,9 +175,35 @@ class _HomeShellState extends State<HomeShell> {
                   ),
                 ),
               ],
+              if (evt.uvRequired) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: GhostColors.surfaceHigh,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: GhostColors.border),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.verified_user_outlined, size: 15, color: GhostColors.ready),
+                      SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          'Fingerprint / Face ID verification required',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
               Text(
-                'Dongle: ${evt.deviceName} (or press BOOT button on dongle)',
+                evt.uvRequired
+                    ? 'Dongle: ${evt.deviceName} (Biometric verification required)'
+                    : 'Dongle: ${evt.deviceName} (or press BOOT button on dongle)',
                 style: const TextStyle(
                   fontSize: 12,
                   color: GhostColors.textSecondary,
@@ -144,7 +226,37 @@ class _HomeShellState extends State<HomeShell> {
     );
     _fidoDialogContext = null;
     if (approved != null) {
-      await widget.controller.respondToFidoPrompt(evt.deviceId, approved);
+      var decision = 0;
+      if (approved) {
+        final bioUvEnabled =
+            widget.controller.fidoInfo?.biometricUvEnabled ?? true;
+        if (evt.uvRequired) {
+          final ok = await BiometricService.instance.authenticate(
+            reason: 'Verify identity for ${evt.rpId}',
+            biometricOnly: true,
+          );
+          if (ok) {
+            decision = 2;
+          } else {
+            decision = 0;
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Biometric verification failed — request denied'),
+                ),
+              );
+            }
+          }
+        } else if (bioUvEnabled && await BiometricService.instance.isSupported()) {
+          final ok = await BiometricService.instance.authenticate(
+            reason: 'Approve ${evt.rpId}',
+          );
+          decision = ok ? 2 : 0;
+        } else {
+          decision = 1;
+        }
+      }
+      await widget.controller.respondToFidoPrompt(evt.deviceId, decision);
     }
   }
 
@@ -215,55 +327,110 @@ class _HomeShellState extends State<HomeShell> {
             ),
         ];
 
-        return PopScope(
-          canPop: safeIndex == 0,
-          onPopInvokedWithResult: (didPop, _) {
-            if (!didPop && safeIndex != 0) {
-              _selectTab(0);
-            }
-          },
-          child: Scaffold(
-            appBar: AppBar(
-              title: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  GhostLogoMark(size: 24, color: GhostColors.textPrimary),
-                  SizedBox(width: 10),
-                  Text(
-                    'GHOST',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 2.0,
+        return Stack(
+          children: [
+            PopScope(
+              canPop: safeIndex == 0,
+              onPopInvokedWithResult: (didPop, _) {
+                if (!didPop && safeIndex != 0) {
+                  _selectTab(0);
+                }
+              },
+              child: Scaffold(
+                appBar: AppBar(
+                  title: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      GhostLogoMark(size: 24, color: GhostColors.textPrimary),
+                      SizedBox(width: 10),
+                      Text(
+                        'GHOST',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 2.0,
+                        ),
+                      ),
+                    ],
+                  ),
+                  actions: [
+                    IconButton(
+                      tooltip: 'Settings',
+                      icon: Badge(
+                        isLabelVisible: widget.controller.hasAnyFirmwareUpdate,
+                        backgroundColor: GhostColors.ready,
+                        smallSize: 8,
+                        child: const Icon(Icons.tune_rounded),
+                      ),
+                      onPressed: _openSettings,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                ),
+                body: IndexedStack(
+                  index: safeIndex,
+                  children: pages,
+                ),
+                bottomNavigationBar: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Divider(height: 1),
+                    NavigationBar(
+                      selectedIndex: safeIndex,
+                      onDestinationSelected: _selectTab,
+                      destinations: destinations,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (_locked)
+              Positioned.fill(
+                child: Material(
+                  color: GhostColors.bg,
+                  child: SafeArea(
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const GhostLogoMark(
+                              size: 56,
+                              color: GhostColors.textPrimary,
+                            ),
+                            const SizedBox(height: 18),
+                            const Text(
+                              'GHOST Locked',
+                              style: TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 1.0,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            const Text(
+                              'Authenticate to access dongles and passkeys.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: GhostColors.textSecondary,
+                              ),
+                            ),
+                            const SizedBox(height: 24),
+                            FilledButton.icon(
+                              onPressed: _unlockApp,
+                              icon: const Icon(Icons.fingerprint_rounded),
+                              label: const Text('Unlock with Biometrics'),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                ],
+                ),
               ),
-              actions: [
-                IconButton(
-                  tooltip: 'Settings',
-                  icon: const Icon(Icons.tune_rounded),
-                  onPressed: _openSettings,
-                ),
-                const SizedBox(width: 4),
-              ],
-            ),
-            body: IndexedStack(
-              index: safeIndex,
-              children: pages,
-            ),
-            bottomNavigationBar: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Divider(height: 1),
-                NavigationBar(
-                  selectedIndex: safeIndex,
-                  onDestinationSelected: _selectTab,
-                  destinations: destinations,
-                ),
-              ],
-            ),
-          ),
+          ],
         );
       },
     );

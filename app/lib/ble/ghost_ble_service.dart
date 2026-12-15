@@ -508,14 +508,24 @@ class GhostBleService {
     return s.getJiggler();
   }
 
-  Future<GhostAck> sendFidoResponse(String deviceId, bool approved) async {
+  Future<GhostAck> sendFidoResponse(String deviceId, int decision) async {
     final s = await _ensureSession(deviceId);
-    return s.sendFidoResponse(approved);
+    return s.sendFidoResponse(decision);
   }
 
   Future<FidoInfo> getFidoInfo(String deviceId) async {
     final s = await _ensureSession(deviceId);
     return s.getFidoInfo();
+  }
+
+  Future<GhostAck> setFidoPin(String deviceId, String pin) async {
+    final s = await _ensureSession(deviceId);
+    return s.setFidoPin(pin);
+  }
+
+  Future<GhostAck> setFidoUvConfig(String deviceId, bool enabled) async {
+    final s = await _ensureSession(deviceId);
+    return s.setFidoUvConfig(enabled);
   }
 
   Future<List<FidoResidentCred>> listFidoResidentCreds(String deviceId) async {
@@ -580,6 +590,31 @@ class GhostBleService {
   Future<GhostAck> resetDongle(String deviceId, int flags) async {
     final s = await _ensureSession(deviceId);
     return s.resetDongle(flags);
+  }
+
+  Future<OtaInfo> getOtaInfo(String deviceId) async {
+    final s = await _ensureSession(deviceId);
+    return s.getOtaInfo();
+  }
+
+  Future<GhostAck> otaBegin(String deviceId, int totalSize, Uint8List sha256) async {
+    final s = await _ensureSession(deviceId);
+    return s.otaBegin(totalSize, sha256);
+  }
+
+  Future<GhostAck> otaChunk(String deviceId, int offset, Uint8List chunk) async {
+    final s = await _ensureSession(deviceId);
+    return s.otaChunk(offset, chunk);
+  }
+
+  Future<GhostAck> otaFinish(String deviceId) async {
+    final s = await _ensureSession(deviceId);
+    return s.otaFinish();
+  }
+
+  Future<GhostAck> otaAbort(String deviceId) async {
+    final s = await _ensureSession(deviceId);
+    return s.otaAbort();
   }
 
   Future<DriveState> setDriveMode(

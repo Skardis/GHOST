@@ -29,6 +29,13 @@ pub const CMD_FIDO_EXPORT_STATE: u8 = 0x15;
 pub const CMD_FIDO_IMPORT_STATE: u8 = 0x16;
 pub const CMD_FIDO_IMPORT_CRED: u8 = 0x17;
 pub const CMD_RESET_DONGLE: u8 = 0x18;
+pub const CMD_FIDO_SET_PIN: u8 = 0x19;
+pub const CMD_FIDO_SET_UV_CONFIG: u8 = 0x1A;
+pub const CMD_OTA_INFO: u8 = 0x1B;
+pub const CMD_OTA_BEGIN: u8 = 0x1C;
+pub const CMD_OTA_CHUNK: u8 = 0x1D;
+pub const CMD_OTA_FINISH: u8 = 0x1E;
+pub const CMD_OTA_ABORT: u8 = 0x1F;
 
 pub const RESET_FLAG_PAIRING: u8 = 0x01;
 pub const RESET_FLAG_LED: u8 = 0x02;
@@ -45,6 +52,7 @@ pub const RSP_FIDO_INFO: u8 = 0x87;
 pub const RSP_FIDO_CRED: u8 = 0x88;
 pub const RSP_FIDO_SLOTS: u8 = 0x89;
 pub const RSP_FIDO_STATE: u8 = 0x8A;
+pub const RSP_OTA_INFO: u8 = 0x8B;
 pub const RSP_ERROR: u8 = 0x8F;
 
 pub const LED_CONFIG_LEN: usize = 20;
@@ -72,11 +80,30 @@ impl FidoAction {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FidoDecision {
+    Denied = 0,
+    ApprovedUp = 1,
+    ApprovedUv = 2,
+}
+
+impl FidoDecision {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Denied,
+            2 => Self::ApprovedUv,
+            _ => Self::ApprovedUp,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FidoPrompt {
     pub action: FidoAction,
     pub rp_id: HeaplessString<64>,
     pub user_name: HeaplessString<64>,
+    pub uv_required: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +111,19 @@ pub struct FidoInfo {
     pub resident_count: u8,
     pub max_resident: u8,
     pub sign_counter: u32,
+    pub pin_set: bool,
+    pub pin_retries: u8,
+    pub biometric_uv_enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OtaInfo {
+    pub ota_supported: bool,
+    pub active_slot: u8,
+    pub board_id: u8,
+    pub max_slot_size: u32,
+    pub fw_major: u8,
+    pub fw_minor: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -325,7 +365,7 @@ pub enum Command<'a> {
     ConsumerKey(u16),
     SetJiggler(JigglerConfig),
     GetJiggler,
-    FidoResponse(bool),
+    FidoResponse(FidoDecision),
     SetDriveMode {
         mode: DriveMode,
         disk_size_mb: u16,
@@ -356,6 +396,19 @@ pub enum Command<'a> {
         user_name: &'a [u8],
     },
     ResetDongle(u8),
+    FidoSetPin(&'a [u8]),
+    FidoSetUvConfig(bool),
+    OtaInfo,
+    OtaBegin {
+        total_size: u32,
+        sha256: [u8; 32],
+    },
+    OtaChunk {
+        offset: u32,
+        data: &'a [u8],
+    },
+    OtaFinish,
+    OtaAbort,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -376,6 +429,7 @@ pub enum Response<'a> {
     DriveState(DriveState),
     SectorData { lba: u32, data: &'a [u8] },
     FidoInfo(FidoInfo),
+    OtaInfo(OtaInfo),
     Error(u8),
 }
 
@@ -490,7 +544,7 @@ pub fn decode_command(data: &[u8]) -> Result<Command<'_>, CodecError> {
             if data.len() != 2 {
                 return Err(CodecError::InvalidLength);
             }
-            Ok(Command::FidoResponse(data[1] != 0))
+            Ok(Command::FidoResponse(FidoDecision::from_u8(data[1])))
         }
         CMD_SET_DRIVE_MODE => {
             if data.len() != 4 {
@@ -622,6 +676,59 @@ pub fn decode_command(data: &[u8]) -> Result<Command<'_>, CodecError> {
             }
             Ok(Command::ResetDongle(data[1]))
         }
+        CMD_FIDO_SET_PIN => {
+            if data.len() < 2 {
+                return Err(CodecError::Truncated);
+            }
+            let pin_len = data[1] as usize;
+            if data.len() != 2 + pin_len || (pin_len != 0 && !(4..=63).contains(&pin_len)) {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::FidoSetPin(&data[2..]))
+        }
+        CMD_FIDO_SET_UV_CONFIG => {
+            if data.len() != 2 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::FidoSetUvConfig(data[1] != 0))
+        }
+        CMD_OTA_INFO => {
+            if data.len() != 1 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::OtaInfo)
+        }
+        CMD_OTA_BEGIN => {
+            if data.len() != 37 {
+                return Err(CodecError::InvalidLength);
+            }
+            let total_size = u32::from_le_bytes([data[1], data[2], data[3], data[4]]);
+            let mut sha256 = [0u8; 32];
+            sha256.copy_from_slice(&data[5..37]);
+            Ok(Command::OtaBegin { total_size, sha256 })
+        }
+        CMD_OTA_CHUNK => {
+            if data.len() < 6 || data.len() > 5 + SECTOR_SIZE {
+                return Err(CodecError::InvalidLength);
+            }
+            let offset = u32::from_le_bytes([data[1], data[2], data[3], data[4]]);
+            Ok(Command::OtaChunk {
+                offset,
+                data: &data[5..],
+            })
+        }
+        CMD_OTA_FINISH => {
+            if data.len() != 1 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::OtaFinish)
+        }
+        CMD_OTA_ABORT => {
+            if data.len() != 1 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::OtaAbort)
+        }
         _ => Err(CodecError::UnknownTag),
     }
 }
@@ -646,6 +753,8 @@ pub fn encode_fido_prompt<const N: usize>(
         .map_err(|_| CodecError::BufferFull)?;
     out.push(user_len as u8).map_err(|_| CodecError::BufferFull)?;
     out.extend_from_slice(&user_bytes[..user_len])
+        .map_err(|_| CodecError::BufferFull)?;
+    out.push(if prompt.uv_required { 1 } else { 0 })
         .map_err(|_| CodecError::BufferFull)?;
     Ok(())
 }
@@ -692,7 +801,7 @@ pub fn encode_sector_data_response<const N: usize>(
     Ok(())
 }
 
-pub fn encode_fido_info_response(info: &FidoInfo) -> [u8; 7] {
+pub fn encode_fido_info_response(info: &FidoInfo) -> [u8; 10] {
     let cnt = info.sign_counter.to_le_bytes();
     [
         RSP_FIDO_INFO,
@@ -702,6 +811,25 @@ pub fn encode_fido_info_response(info: &FidoInfo) -> [u8; 7] {
         cnt[1],
         cnt[2],
         cnt[3],
+        if info.pin_set { 1 } else { 0 },
+        info.pin_retries,
+        if info.biometric_uv_enabled { 1 } else { 0 },
+    ]
+}
+
+pub fn encode_ota_info_response(info: &OtaInfo) -> [u8; 10] {
+    let sz = info.max_slot_size.to_le_bytes();
+    [
+        RSP_OTA_INFO,
+        if info.ota_supported { 1 } else { 0 },
+        info.active_slot,
+        info.board_id,
+        sz[0],
+        sz[1],
+        sz[2],
+        sz[3],
+        info.fw_major,
+        info.fw_minor,
     ]
 }
 
@@ -864,11 +992,13 @@ pub fn decode_response(data: &[u8]) -> Result<Response<'_>, CodecError> {
             pos += rp_len;
             let user_len = data[pos] as usize;
             pos += 1;
-            if user_len > 64 || pos + user_len != data.len() {
+            if user_len > 64 || (pos + user_len != data.len() && pos + user_len + 1 != data.len()) {
                 return Err(CodecError::InvalidLength);
             }
             let user_str = core::str::from_utf8(&data[pos..pos + user_len])
                 .map_err(|_| CodecError::UnknownTag)?;
+            pos += user_len;
+            let uv_required = if pos < data.len() { data[pos] != 0 } else { false };
             let mut rp_id = HeaplessString::new();
             let _ = rp_id.push_str(rp_str);
             let mut user_name = HeaplessString::new();
@@ -877,6 +1007,7 @@ pub fn decode_response(data: &[u8]) -> Result<Response<'_>, CodecError> {
                 action,
                 rp_id,
                 user_name,
+                uv_required,
             }))
         }
         RSP_DRIVE_STATE => {
@@ -930,13 +1061,34 @@ pub fn decode_response(data: &[u8]) -> Result<Response<'_>, CodecError> {
             })
         }
         RSP_FIDO_INFO => {
-            if data.len() != 7 {
+            if data.len() != 7 && data.len() != 10 {
                 return Err(CodecError::InvalidLength);
             }
+            let (pin_set, pin_retries, biometric_uv_enabled) = if data.len() == 10 {
+                (data[7] != 0, data[8], data[9] != 0)
+            } else {
+                (false, 8, true)
+            };
             Ok(Response::FidoInfo(FidoInfo {
                 resident_count: data[1],
                 max_resident: data[2],
                 sign_counter: u32::from_le_bytes([data[3], data[4], data[5], data[6]]),
+                pin_set,
+                pin_retries,
+                biometric_uv_enabled,
+            }))
+        }
+        RSP_OTA_INFO => {
+            if data.len() != 10 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Response::OtaInfo(OtaInfo {
+                ota_supported: data[1] != 0,
+                active_slot: data[2],
+                board_id: data[3],
+                max_slot_size: u32::from_le_bytes([data[4], data[5], data[6], data[7]]),
+                fw_major: data[8],
+                fw_minor: data[9],
             }))
         }
         RSP_ERROR => {

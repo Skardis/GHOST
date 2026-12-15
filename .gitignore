@@ -1,6 +1,7 @@
 # Rust / ESP32
 **/target/
 **/*.rs.bk
+firmware/ota_images/
 
 # Flutter / Dart
 **/.dart_tool/

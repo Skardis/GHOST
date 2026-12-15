@@ -9,12 +9,13 @@ use ghost_proto::{
         decode_command, encode_ack, encode_drive_state, encode_error, encode_fido_cred_empty,
         encode_fido_cred_response, encode_fido_info_response, encode_fido_prompt,
         encode_fido_slots_response, encode_fido_state_response, encode_jiggler_state_response,
-        encode_led_config_response, AckResponse, AckStatus, Command, DriveMode, DriveState,
-        FidoInfo, JigglerConfig, LedConfig, CMD_ABORT, CMD_CONSUMER_KEY, CMD_FIDO_DELETE_CRED,
-        CMD_FIDO_RESPONSE, CMD_PING, CMD_RESET_DONGLE, CMD_SET_JIGGLER, CMD_SET_LED_CONFIG,
-        CMD_SET_MOUSE_ENABLED, CMD_STORAGE_FORMAT, CMD_STORAGE_WRITE_SECTOR, CMD_TYPE_KEYSTROKES,
-        MAX_KEYSTROKES, RESET_FLAG_FIDO, RESET_FLAG_LED, RESET_FLAG_PAIRING, RESET_FLAG_STORAGE,
-        SECTOR_SIZE,
+        encode_led_config_response, encode_ota_info_response, AckResponse, AckStatus, Command,
+        DriveMode, DriveState, FidoInfo, JigglerConfig, LedConfig, CMD_ABORT, CMD_CONSUMER_KEY,
+        CMD_FIDO_DELETE_CRED, CMD_FIDO_RESPONSE, CMD_FIDO_SET_PIN, CMD_FIDO_SET_UV_CONFIG,
+        CMD_OTA_ABORT, CMD_OTA_BEGIN, CMD_OTA_CHUNK, CMD_OTA_FINISH, CMD_PING, CMD_RESET_DONGLE,
+        CMD_SET_JIGGLER, CMD_SET_LED_CONFIG, CMD_SET_MOUSE_ENABLED, CMD_STORAGE_FORMAT,
+        CMD_STORAGE_WRITE_SECTOR, CMD_TYPE_KEYSTROKES, MAX_KEYSTROKES, RESET_FLAG_FIDO,
+        RESET_FLAG_LED, RESET_FLAG_PAIRING, RESET_FLAG_STORAGE, SECTOR_SIZE,
     },
     crypto::{MSG_CLIENT_AUTH, MSG_CLIENT_DATA, MSG_CLIENT_HELLO, MSG_PAIR_HELLO},
     framing::{ChunkReassembler, FLAG_END, FLAG_START, MAX_MSG_LEN},
@@ -22,12 +23,14 @@ use ghost_proto::{
     FW_VERSION_MAJOR, FW_VERSION_MINOR,
 };
 use heapless::{String as HeaplessString, Vec};
+use sha2::{Digest, Sha256};
 use trouble_host::prelude::*;
 use zeroize::Zeroize;
 
 use crate::{
-    fido2::{FIDO_PROMPT_SIGNAL, FIDO_UP_RESPONSE},
+    fido2::{sync_fido_runtime_flags, FIDO_PROMPT_SIGNAL, FIDO_UP_RESPONSE},
     led::{get_led_config, set_led_config, set_led_state, LedState},
+    ota::{query_ota_info, OtaSession},
     storage::{FidoState, ResidentCred, INTERNAL_DISK_SECTORS, MAX_RESIDENT_CREDS, STORAGE},
     usb_hid::{
         set_usb_mouse_enabled, AuxHidCommand, KeystrokeJob, ABORT_TYPING, AUX_HID_QUEUE,
@@ -288,6 +291,7 @@ async fn handle_idle_boot_event(
                     ks.erase_fido_all();
                 }
             }
+            sync_fido_runtime_flags(false, true);
             set_led_config(LedConfig::default());
             if let Some(ref mut k) = stored_psk {
                 k.zeroize();
@@ -312,6 +316,7 @@ async fn handle_connection<P: PacketPool>(
     let mut session = ServerSession::new();
     let mut reassembler = alloc::boxed::Box::new(ChunkReassembler::new());
     let mut pair_confirm_deadline: Option<Instant> = None;
+    let mut ota_session: Option<OtaSession> = None;
 
     loop {
         let ticker = Timer::after(Duration::from_millis(500));
@@ -377,6 +382,7 @@ async fn handle_connection<P: PacketPool>(
                             pairing_until,
                             &mut session,
                             &mut pair_confirm_deadline,
+                            &mut ota_session,
                             tx_char,
                             conn,
                         )
@@ -427,6 +433,8 @@ async fn handle_connection<P: PacketPool>(
                             ks.erase_fido_all();
                         }
                     }
+                    sync_fido_runtime_flags(false, true);
+                    ota_session = None;
                     set_led_config(LedConfig::default());
                     if let Some(ref mut k) = stored_psk {
                         k.zeroize();
@@ -504,6 +512,7 @@ async fn process_protocol_message<P: PacketPool>(
     pairing_until: &mut Option<Instant>,
     session: &mut ServerSession,
     pair_confirm_deadline: &mut Option<Instant>,
+    ota_session: &mut Option<OtaSession>,
     tx_char: &Characteristic<Vec<u8, 244>>,
     conn: &GattConnection<'_, '_, P>,
 ) {
@@ -588,6 +597,7 @@ async fn process_protocol_message<P: PacketPool>(
 
             let usb_ready = USB_READY.load(Ordering::Acquire);
             let mut reset_pairing_after_ack = false;
+            let mut reboot_after_ack = false;
             let mut rsp_bytes: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
             let push_ack = |dst: &mut alloc::vec::Vec<u8>, cmd_type: u8, status: AckStatus| {
                 dst.extend_from_slice(&encode_ack(AckResponse {
@@ -682,25 +692,94 @@ async fn process_protocol_message<P: PacketPool>(
                     };
                     rsp_bytes.extend_from_slice(&encode_jiggler_state_response(&cfg));
                 }
-                Ok(Command::FidoResponse(approved)) => {
-                    FIDO_UP_RESPONSE.signal(approved);
+                Ok(Command::FidoResponse(decision)) => {
+                    FIDO_UP_RESPONSE.signal(decision);
                     push_ack(&mut rsp_bytes, CMD_FIDO_RESPONSE, AckStatus::Ok);
                 }
                 Ok(Command::FidoListInfo) => {
-                    let (resident_count, sign_counter) = {
+                    let (resident_count, sign_counter, pin_set, pin_retries, bio_uv) = {
                         let mut guard = STORAGE.lock().await;
                         if let Some(ref mut ks) = *guard {
-                            let st = ks.load_or_init_fido_state(rng);
-                            (ks.count_resident_creds(), st.sign_counter)
+                            let mut st = ks.load_or_init_fido_state(rng);
+                            let cnt = ks.count_resident_creds();
+                            let tup = (
+                                cnt,
+                                st.sign_counter,
+                                st.pin_set,
+                                st.pin_retries,
+                                st.biometric_uv_enabled,
+                            );
+                            st.zeroize();
+                            tup
                         } else {
-                            (0, 0)
+                            (0, 0, false, 8, true)
                         }
                     };
                     rsp_bytes.extend_from_slice(&encode_fido_info_response(&FidoInfo {
                         resident_count,
                         max_resident: MAX_RESIDENT_CREDS as u8,
                         sign_counter,
+                        pin_set,
+                        pin_retries,
+                        biometric_uv_enabled: bio_uv,
                     }));
+                }
+                Ok(Command::FidoSetPin(pin_bytes)) => {
+                    let mut ok = false;
+                    {
+                        let mut guard = STORAGE.lock().await;
+                        if let Some(ref mut ks) = *guard {
+                            let mut st = ks.load_or_init_fido_state(rng);
+                            if pin_bytes.is_empty() {
+                                st.pin_set = false;
+                                st.pin_hash.zeroize();
+                                st.pin_retries = 8;
+                            } else {
+                                let digest: [u8; 32] = Sha256::digest(pin_bytes).into();
+                                st.pin_hash.copy_from_slice(&digest[..16]);
+                                st.pin_set = true;
+                                st.pin_retries = 8;
+                            }
+                            ok = ks.save_fido_state(&st).is_ok();
+                            if ok {
+                                sync_fido_runtime_flags(st.pin_set, st.biometric_uv_enabled);
+                            }
+                            st.zeroize();
+                        }
+                    }
+                    push_ack(
+                        &mut rsp_bytes,
+                        CMD_FIDO_SET_PIN,
+                        if ok {
+                            AckStatus::Ok
+                        } else {
+                            AckStatus::InvalidCommand
+                        },
+                    );
+                }
+                Ok(Command::FidoSetUvConfig(bio_uv_enabled)) => {
+                    let mut ok = false;
+                    {
+                        let mut guard = STORAGE.lock().await;
+                        if let Some(ref mut ks) = *guard {
+                            let mut st = ks.load_or_init_fido_state(rng);
+                            st.biometric_uv_enabled = bio_uv_enabled;
+                            ok = ks.save_fido_state(&st).is_ok();
+                            if ok {
+                                sync_fido_runtime_flags(st.pin_set, st.biometric_uv_enabled);
+                            }
+                            st.zeroize();
+                        }
+                    }
+                    push_ack(
+                        &mut rsp_bytes,
+                        CMD_FIDO_SET_UV_CONFIG,
+                        if ok {
+                            AckStatus::Ok
+                        } else {
+                            AckStatus::InvalidCommand
+                        },
+                    );
                 }
                 Ok(Command::FidoListSlots) => {
                     let occupied = {
@@ -769,6 +848,10 @@ async fn process_protocol_message<P: PacketPool>(
                             FidoState {
                                 master_secret: [0u8; 32],
                                 sign_counter: 1,
+                                pin_set: false,
+                                pin_hash: [0u8; 16],
+                                pin_retries: 8,
+                                biometric_uv_enabled: true,
                             }
                         }
                     };
@@ -789,11 +872,24 @@ async fn process_protocol_message<P: PacketPool>(
                             if clear_creds {
                                 ks.erase_fido_resident_creds();
                             }
+                            let prev = ks.load_fido_state();
                             let mut st = FidoState {
                                 master_secret,
                                 sign_counter,
+                                pin_set: prev.map(|p| p.pin_set).unwrap_or(false),
+                                pin_hash: prev.map(|p| p.pin_hash).unwrap_or([0u8; 16]),
+                                pin_retries: prev.map(|p| p.pin_retries).unwrap_or(8),
+                                biometric_uv_enabled: prev
+                                    .map(|p| p.biometric_uv_enabled)
+                                    .unwrap_or(true),
                             };
+                            if let Some(mut p) = prev {
+                                p.zeroize();
+                            }
                             let res = ks.save_fido_state(&st).is_ok();
+                            if res {
+                                sync_fido_runtime_flags(st.pin_set, st.biometric_uv_enabled);
+                            }
                             st.zeroize();
                             res
                         } else {
@@ -866,6 +962,7 @@ async fn process_protocol_message<P: PacketPool>(
                                 }
                                 if (clean_flags & RESET_FLAG_FIDO) != 0 {
                                     ks.erase_fido_all();
+                                    sync_fido_runtime_flags(false, true);
                                 }
                                 if (clean_flags & RESET_FLAG_STORAGE) != 0 {
                                     let _ = ks.ensure_fat12_formatted(true);
@@ -992,6 +1089,89 @@ async fn process_protocol_message<P: PacketPool>(
                         },
                     );
                 }
+                Ok(Command::OtaInfo) => {
+                    let info = {
+                        let mut guard = STORAGE.lock().await;
+                        guard.as_mut().map(query_ota_info).unwrap_or(ghost_proto::command::OtaInfo {
+                            ota_supported: false,
+                            active_slot: 0xFF,
+                            board_id: 0,
+                            max_slot_size: 0,
+                            fw_major: FW_VERSION_MAJOR,
+                            fw_minor: FW_VERSION_MINOR,
+                        })
+                    };
+                    rsp_bytes.extend_from_slice(&encode_ota_info_response(&info));
+                }
+                Ok(Command::OtaBegin { total_size, sha256 }) => {
+                    *ota_session = None;
+                    let begun = {
+                        let mut guard = STORAGE.lock().await;
+                        guard
+                            .as_mut()
+                            .and_then(|ks| OtaSession::begin(ks, total_size, sha256).ok())
+                    };
+                    if let Some(sess) = begun {
+                        *ota_session = Some(sess);
+                        set_led_state(LedState::Typing);
+                        push_ack(&mut rsp_bytes, CMD_OTA_BEGIN, AckStatus::Ok);
+                    } else {
+                        push_ack(&mut rsp_bytes, CMD_OTA_BEGIN, AckStatus::InvalidCommand);
+                    }
+                }
+                Ok(Command::OtaChunk { offset, data }) => {
+                    let ok = if let Some(ref mut sess) = *ota_session {
+                        let mut guard = STORAGE.lock().await;
+                        guard
+                            .as_mut()
+                            .map(|ks| sess.write_chunk(ks, offset, data).is_ok())
+                            .unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    if !ok {
+                        *ota_session = None;
+                        set_led_state(LedState::Connected);
+                    }
+                    push_ack(
+                        &mut rsp_bytes,
+                        CMD_OTA_CHUNK,
+                        if ok {
+                            AckStatus::Ok
+                        } else {
+                            AckStatus::InvalidCommand
+                        },
+                    );
+                }
+                Ok(Command::OtaFinish) => {
+                    let ok = if let Some(sess) = ota_session.take() {
+                        let mut guard = STORAGE.lock().await;
+                        guard
+                            .as_mut()
+                            .map(|ks| sess.finish(ks).is_ok())
+                            .unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    set_led_state(LedState::Connected);
+                    if ok {
+                        reboot_after_ack = true;
+                    }
+                    push_ack(
+                        &mut rsp_bytes,
+                        CMD_OTA_FINISH,
+                        if ok {
+                            AckStatus::Ok
+                        } else {
+                            AckStatus::InvalidCommand
+                        },
+                    );
+                }
+                Ok(Command::OtaAbort) => {
+                    *ota_session = None;
+                    set_led_state(LedState::Connected);
+                    push_ack(&mut rsp_bytes, CMD_OTA_ABORT, AckStatus::Ok);
+                }
                 Err(_) => {
                     let err = encode_error(0x01);
                     let mut out = alloc::vec![0u8; 64];
@@ -1018,6 +1198,11 @@ async fn process_protocol_message<P: PacketPool>(
                 send_chunked(tx_char, conn, &out[..len]).await;
             }
             out.zeroize();
+            if reboot_after_ack {
+                log::info!("Rebooting into newly flashed OTA partition...");
+                Timer::after(Duration::from_millis(350)).await;
+                esp_hal::system::software_reset();
+            }
             if reset_pairing_after_ack {
                 if let Some(ref mut k) = stored_psk {
                     k.zeroize();

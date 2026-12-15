@@ -160,12 +160,15 @@ class GhostSessionClient {
     pos += 1;
     if (pos + userLen > data.length) return null;
     final userName = utf8.decode(data.sublist(pos, pos + userLen), allowMalformed: true);
+    pos += userLen;
+    final uvRequired = pos < data.length ? data[pos] != 0 : false;
     return FidoPromptEvent(
       deviceId: deviceId,
       deviceName: deviceName,
       action: action,
       rpId: rpId,
       userName: userName,
+      uvRequired: uvRequired,
     );
   }
 
@@ -411,8 +414,8 @@ class GhostSessionClient {
     );
   }
 
-  Future<GhostAck> sendFidoResponse(bool approved) {
-    return _sendEncryptedCommand(Uint8List.fromList([0x0A, approved ? 1 : 0]));
+  Future<GhostAck> sendFidoResponse(int decision) {
+    return _sendEncryptedCommand(Uint8List.fromList([0x0A, decision & 0xFF]));
   }
 
   Future<GhostAck> setMouseEnabled(bool enabled) {
@@ -421,14 +424,18 @@ class GhostSessionClient {
 
   Future<FidoInfo> getFidoInfo() async {
     final rsp = await _sendEncryptedRaw(Uint8List.fromList([0x10]));
-    if (rsp.isEmpty || rsp[0] != 0x87 || rsp.length != 7) {
+    if (rsp.isEmpty || rsp[0] != 0x87 || (rsp.length != 7 && rsp.length != 10)) {
       throw const FormatException('Unexpected FIDO info response');
     }
     final bd = ByteData.sublistView(rsp);
+    final hasExt = rsp.length == 10;
     return FidoInfo(
       residentCount: rsp[1],
       maxResident: rsp[2],
       signCounter: bd.getUint32(3, Endian.little),
+      pinSet: hasExt ? rsp[7] != 0 : false,
+      pinRetries: hasExt ? rsp[8] : 8,
+      biometricUvEnabled: hasExt ? rsp[9] != 0 : true,
     );
   }
 
@@ -532,6 +539,83 @@ class GhostSessionClient {
     return _sendEncryptedCommand(Uint8List.fromList([0x18, flags & 0xFF]));
   }
 
+  Future<GhostAck> setFidoPin(String pin) {
+    final pinBytes = utf8.encode(pin);
+    if (pinBytes.isNotEmpty && (pinBytes.length < 4 || pinBytes.length > 63)) {
+      throw ArgumentError('PIN must be empty (to clear) or 4-63 UTF-8 bytes');
+    }
+    final plain = Uint8List(2 + pinBytes.length);
+    plain[0] = 0x19;
+    plain[1] = pinBytes.length;
+    if (pinBytes.isNotEmpty) {
+      plain.setRange(2, 2 + pinBytes.length, pinBytes);
+    }
+    try {
+      return _sendEncryptedCommand(plain);
+    } finally {
+      plain.fillRange(0, plain.length, 0);
+    }
+  }
+
+  Future<GhostAck> setFidoUvConfig(bool enabled) {
+    return _sendEncryptedCommand(Uint8List.fromList([0x1A, enabled ? 1 : 0]));
+  }
+
+  Future<OtaInfo> getOtaInfo() async {
+    final rsp = await _sendEncryptedRaw(Uint8List.fromList([0x1B]));
+    if (rsp.length != 10 || rsp[0] != 0x8B) {
+      throw const FormatException('Unexpected OTA info response');
+    }
+    final bd = ByteData.sublistView(rsp);
+    return OtaInfo(
+      otaSupported: rsp[1] != 0,
+      activeSlot: rsp[2],
+      boardId: rsp[3],
+      maxSlotSize: bd.getUint32(4, Endian.little),
+      fwMajor: rsp[8],
+      fwMinor: rsp[9],
+    );
+  }
+
+  Future<GhostAck> otaBegin(int totalSize, Uint8List sha256) {
+    if (sha256.length != 32) {
+      throw ArgumentError('sha256 must be 32 bytes');
+    }
+    final plain = Uint8List(37);
+    plain[0] = 0x1C;
+    ByteData.sublistView(plain).setUint32(1, totalSize, Endian.little);
+    plain.setRange(5, 37, sha256);
+    return _sendEncryptedCommand(
+      plain,
+      timeout: const Duration(seconds: 20),
+    );
+  }
+
+  Future<GhostAck> otaChunk(int offset, Uint8List chunk) {
+    if (chunk.isEmpty || chunk.length > 512) {
+      throw ArgumentError('OTA chunk must be 1..512 bytes');
+    }
+    final plain = Uint8List(5 + chunk.length);
+    plain[0] = 0x1D;
+    ByteData.sublistView(plain).setUint32(1, offset, Endian.little);
+    plain.setRange(5, 5 + chunk.length, chunk);
+    return _sendEncryptedCommand(
+      plain,
+      timeout: const Duration(seconds: 20),
+    );
+  }
+
+  Future<GhostAck> otaFinish() {
+    return _sendEncryptedCommand(
+      Uint8List.fromList([0x1E]),
+      timeout: const Duration(seconds: 30),
+    );
+  }
+
+  Future<GhostAck> otaAbort() {
+    return _sendEncryptedCommand(Uint8List.fromList([0x1F]));
+  }
+
   static List<int> _fitUtf8(String s, int maxBytes) {
     var out = utf8.encode(s);
     if (out.length <= maxBytes) return out;
@@ -614,7 +698,10 @@ class GhostSessionClient {
     );
   }
 
-  Future<Uint8List> _sendEncryptedRaw(Uint8List plainCmd) {
+  Future<Uint8List> _sendEncryptedRaw(
+    Uint8List plainCmd, {
+    Duration timeout = const Duration(seconds: 12),
+  }) {
     return _serialized(() async {
       final c2s = _c2sKey;
       final s2c = _s2cKey;
@@ -631,14 +718,17 @@ class GhostSessionClient {
         plaintext: plainCmd,
       );
 
-      final rspFuture = _rpcReplies.stream.first.timeout(const Duration(seconds: 12));
+      final rspFuture = _rpcReplies.stream.first.timeout(timeout);
       await _sendMessage(frame);
       return rspFuture;
     });
   }
 
-  Future<GhostAck> _sendEncryptedCommand(Uint8List plainCmd) async {
-    final rspPlain = await _sendEncryptedRaw(plainCmd);
+  Future<GhostAck> _sendEncryptedCommand(
+    Uint8List plainCmd, {
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
+    final rspPlain = await _sendEncryptedRaw(plainCmd, timeout: timeout);
 
     if (rspPlain.isEmpty) {
       throw const FormatException('Empty server response');

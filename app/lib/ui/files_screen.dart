@@ -196,7 +196,7 @@ class _FilesScreenState extends State<FilesScreen> {
                     onTap: busy ? null : () => _switchMode(DriveMode.off),
                   ),
                   _DriveModeButton(
-                    label: 'Internal 1.5MB',
+                    label: 'Internal 1.25MB',
                     selected: currentMode == DriveMode.internalFlash,
                     onTap: busy
                         ? null
@@ -256,7 +256,7 @@ class _FilesScreenState extends State<FilesScreen> {
                 child: Padding(
                   padding: EdgeInsets.all(14),
                   child: Text(
-                    'Stealth mode: PC sees no USB flash drive. Choose "Internal 1.5MB" for small keys/docs via BLE. Direct Wi-Fi [BETA] is temporarily disabled while under development.',
+                    'Stealth mode: PC sees no USB flash drive. Choose "Internal 1.25MB" for small keys/docs via BLE. Direct Wi-Fi [BETA] is temporarily disabled while under development.',
                     style: TextStyle(
                       fontSize: 12,
                       color: GhostColors.textSecondary,

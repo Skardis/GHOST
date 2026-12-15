@@ -16,16 +16,17 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.atomic.AtomicBoolean
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     companion object {
         private const val WIDGET_CHANNEL = "dev.ghost.ghost_app/widget"
         private const val WIFI_CHANNEL = "dev.ghost.ghost_app/wifi"
         private const val FILES_CHANNEL = "dev.ghost.ghost_app/files"
+        private const val SHARE_CHANNEL = "dev.ghost.ghost_app/share"
         private const val REQ_PICK_FILE = 4101
         private const val REQ_SAVE_FILE = 4102
 
@@ -34,7 +35,9 @@ class MainActivity : FlutterActivity() {
     }
 
     private var widgetMethodChannel: MethodChannel? = null
+    private var shareMethodChannel: MethodChannel? = null
     private var pendingPresetId: String? = null
+    private var pendingSharedText: String? = null
 
     private var activeWifiCallback: ConnectivityManager.NetworkCallback? = null
     private var activeWifiNetwork: Network? = null
@@ -47,6 +50,7 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         capturePresetIntent(intent)
+        captureShareIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -59,6 +63,15 @@ class MainActivity : FlutterActivity() {
                 ch.invokeMethod("triggerPreset", triggeredId)
             } else {
                 pendingPresetId = triggeredId
+            }
+        }
+        val shared = extractSharedText(intent)
+        if (shared != null) {
+            val ch = shareMethodChannel
+            if (ch != null) {
+                ch.invokeMethod("sharedText", shared)
+            } else {
+                pendingSharedText = shared
             }
         }
     }
@@ -175,6 +188,20 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // 4. Android Share Target ("Type via GHOST") channel
+        val sChannel = MethodChannel(messenger, SHARE_CHANNEL)
+        sChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getPendingSharedText" -> {
+                    val pending = pendingSharedText
+                    pendingSharedText = null
+                    result.success(pending)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        shareMethodChannel = sChannel
     }
 
     @Suppress("DEPRECATION")
@@ -332,5 +359,19 @@ class MainActivity : FlutterActivity() {
         if (intent?.action != GhostWidgetProvider.ACTION_RUN_PRESET) return null
         val id = intent.getStringExtra(GhostWidgetProvider.EXTRA_PRESET_ID)?.trim()
         return if (id.isNullOrEmpty()) null else id
+    }
+
+    private fun captureShareIntent(intent: Intent?) {
+        val shared = extractSharedText(intent)
+        if (shared != null) {
+            pendingSharedText = shared
+        }
+    }
+
+    private fun extractSharedText(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_SEND) return null
+        if (intent.type?.startsWith("text/") != true) return null
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+        return if (text.isNullOrEmpty()) null else text
     }
 }
