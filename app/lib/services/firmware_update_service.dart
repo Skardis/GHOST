@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
@@ -51,6 +52,51 @@ class FirmwareVersion implements Comparable<FirmwareVersion> {
   String toString() => '$major.$minor';
 }
 
+class AppVersion implements Comparable<AppVersion> {
+  const AppVersion(this.major, this.minor, this.patch);
+
+  final int major;
+  final int minor;
+  final int patch;
+
+  static final RegExp _pattern = RegExp(r'v?(\d+)\.(\d+)(?:\.(\d+))?');
+
+  static AppVersion? tryParse(String raw) {
+    final cleaned = raw.trim().split('+').first;
+    final m = _pattern.firstMatch(cleaned);
+    if (m == null) return null;
+    final major = int.tryParse(m.group(1)!);
+    final minor = int.tryParse(m.group(2)!);
+    final patch = m.group(3) != null ? int.tryParse(m.group(3)!) : 0;
+    if (major == null || minor == null || patch == null) return null;
+    return AppVersion(major, minor, patch);
+  }
+
+  @override
+  int compareTo(AppVersion other) {
+    final maj = major.compareTo(other.major);
+    if (maj != 0) return maj;
+    final min = minor.compareTo(other.minor);
+    if (min != 0) return min;
+    return patch.compareTo(other.patch);
+  }
+
+  bool operator >(AppVersion other) => compareTo(other) > 0;
+
+  @override
+  bool operator ==(Object other) =>
+      other is AppVersion &&
+      other.major == major &&
+      other.minor == minor &&
+      other.patch == patch;
+
+  @override
+  int get hashCode => Object.hash(major, minor, patch);
+
+  @override
+  String toString() => '$major.$minor.$patch';
+}
+
 class GitHubReleaseAsset {
   const GitHubReleaseAsset({
     required this.name,
@@ -63,6 +109,28 @@ class GitHubReleaseAsset {
   final String downloadUrl;
   final String apiUrl;
   final int size;
+}
+
+List<GitHubReleaseAsset> _parseReleaseAssets(dynamic rawAssets) {
+  final out = <GitHubReleaseAsset>[];
+  if (rawAssets is! List) return out;
+  for (final item in rawAssets) {
+    if (item is! Map<String, dynamic>) continue;
+    final assetName = (item['name'] as String?)?.trim() ?? '';
+    final url = (item['browser_download_url'] as String?)?.trim() ?? '';
+    final apiUrl = (item['url'] as String?)?.trim() ?? '';
+    final size = (item['size'] as num?)?.toInt() ?? 0;
+    if (assetName.isEmpty || (url.isEmpty && apiUrl.isEmpty)) continue;
+    out.add(
+      GitHubReleaseAsset(
+        name: assetName,
+        downloadUrl: url,
+        apiUrl: apiUrl,
+        size: size,
+      ),
+    );
+  }
+  return out;
 }
 
 class GitHubFirmwareRelease {
@@ -108,30 +176,14 @@ class GitHubFirmwareRelease {
     GitHubReleaseAsset? s3ZeroAsset;
     GitHubReleaseAsset? checksumsAsset;
 
-    final rawAssets = json['assets'];
-    if (rawAssets is List) {
-      for (final item in rawAssets) {
-        if (item is! Map<String, dynamic>) continue;
-        final assetName = (item['name'] as String?)?.trim() ?? '';
-        final url = (item['browser_download_url'] as String?)?.trim() ?? '';
-        final apiUrl = (item['url'] as String?)?.trim() ?? '';
-        final size = (item['size'] as num?)?.toInt() ?? 0;
-        if (assetName.isEmpty || (url.isEmpty && apiUrl.isEmpty)) continue;
-
-        final parsed = GitHubReleaseAsset(
-          name: assetName,
-          downloadUrl: url,
-          apiUrl: apiUrl,
-          size: size,
-        );
-        final lower = assetName.toLowerCase();
-        if (lower == 'ghost-devkit.bin') {
-          devkitAsset = parsed;
-        } else if (lower == 'ghost-s3-zero.bin') {
-          s3ZeroAsset = parsed;
-        } else if (lower == 'sha256sums.txt') {
-          checksumsAsset = parsed;
-        }
+    for (final parsed in _parseReleaseAssets(json['assets'])) {
+      final lower = parsed.name.toLowerCase();
+      if (lower == 'ghost-devkit.bin') {
+        devkitAsset = parsed;
+      } else if (lower == 'ghost-s3-zero.bin') {
+        s3ZeroAsset = parsed;
+      } else if (lower == 'sha256sums.txt') {
+        checksumsAsset = parsed;
       }
     }
 
@@ -147,6 +199,64 @@ class GitHubFirmwareRelease {
       publishedAt: pubRaw != null ? DateTime.tryParse(pubRaw) : null,
       devkitAsset: devkitAsset,
       s3ZeroAsset: s3ZeroAsset,
+      checksumsAsset: checksumsAsset,
+    );
+  }
+}
+
+class GitHubAppRelease {
+  const GitHubAppRelease({
+    required this.tagName,
+    required this.version,
+    required this.name,
+    required this.body,
+    required this.htmlUrl,
+    required this.publishedAt,
+    required this.apkAsset,
+    this.checksumsAsset,
+  });
+
+  final String tagName;
+  final AppVersion version;
+  final String name;
+  final String body;
+  final String htmlUrl;
+  final DateTime? publishedAt;
+  final GitHubReleaseAsset apkAsset;
+  final GitHubReleaseAsset? checksumsAsset;
+
+  bool isNewerThan(AppVersion current) => version > current;
+
+  static GitHubAppRelease? fromGitHubJson(Map<String, dynamic> json) {
+    final tagName = (json['tag_name'] as String?)?.trim() ?? '';
+    final version = AppVersion.tryParse(tagName);
+    if (version == null) return null;
+
+    GitHubReleaseAsset? apkAsset;
+    GitHubReleaseAsset? checksumsAsset;
+
+    for (final parsed in _parseReleaseAssets(json['assets'])) {
+      final lower = parsed.name.toLowerCase();
+      if (lower == 'ghost-android.apk') {
+        apkAsset = parsed;
+      } else if (lower == 'sha256sums-app.txt' ||
+          (checksumsAsset == null && lower == 'sha256sums.txt')) {
+        checksumsAsset = parsed;
+      }
+    }
+    if (apkAsset == null) return null;
+
+    final pubRaw = json['published_at'] as String?;
+    return GitHubAppRelease(
+      tagName: tagName,
+      version: version,
+      name: ((json['name'] as String?)?.trim().isNotEmpty ?? false)
+          ? (json['name'] as String).trim()
+          : tagName,
+      body: (json['body'] as String?)?.trim() ?? '',
+      htmlUrl: (json['html_url'] as String?)?.trim() ?? '',
+      publishedAt: pubRaw != null ? DateTime.tryParse(pubRaw) : null,
+      apkAsset: apkAsset,
       checksumsAsset: checksumsAsset,
     );
   }
@@ -179,11 +289,15 @@ class FirmwareUpdateService {
     return trimmed;
   }
 
-  Future<GitHubFirmwareRelease?> fetchLatestRelease({
-    String repo = defaultRepo,
+  Future<List<Map<String, dynamic>>> _fetchReleasesList({
+    required String repo,
     String? authToken,
   }) async {
-    final uri = Uri.https('api.github.com', '/repos/$repo/releases/latest');
+    final uri = Uri.https(
+      'api.github.com',
+      '/repos/$repo/releases',
+      const {'per_page': '25'},
+    );
     final token = _normalizeToken(authToken);
     final headers = <String, String>{
       ..._jsonHeaders,
@@ -202,7 +316,7 @@ class FirmwareUpdateService {
     }
 
     if (resp.statusCode == 404) {
-      return null;
+      return const [];
     }
     if (resp.statusCode == 401 || resp.statusCode == 403) {
       throw FirmwareUpdateException(
@@ -217,21 +331,56 @@ class FirmwareUpdateService {
 
     try {
       final decoded = jsonDecode(resp.body);
-      if (decoded is! Map<String, dynamic>) {
-        throw FirmwareUpdateException('Unexpected GitHub release payload.');
+      if (decoded is List) {
+        return decoded
+            .whereType<Map<String, dynamic>>()
+            .where((r) => r['draft'] != true && r['prerelease'] != true)
+            .toList(growable: false);
       }
-      final parsed = GitHubFirmwareRelease.fromGitHubJson(decoded);
-      if (parsed == null) {
-        throw FirmwareUpdateException(
-          'Latest GitHub release has an unrecognized version tag.',
-        );
+      if (decoded is Map<String, dynamic>) {
+        if (decoded['draft'] == true || decoded['prerelease'] == true) {
+          return const [];
+        }
+        return [decoded];
       }
-      return parsed;
+      throw FirmwareUpdateException('Unexpected GitHub release payload.');
     } on FirmwareUpdateException {
       rethrow;
     } catch (e) {
-      throw FirmwareUpdateException('Failed to parse GitHub release: $e');
+      throw FirmwareUpdateException('Failed to parse GitHub releases: $e');
     }
+  }
+
+  Future<GitHubFirmwareRelease?> fetchLatestRelease({
+    String repo = defaultRepo,
+    String? authToken,
+  }) async {
+    final releases = await _fetchReleasesList(repo: repo, authToken: authToken);
+    GitHubFirmwareRelease? best;
+    for (final item in releases) {
+      final parsed = GitHubFirmwareRelease.fromGitHubJson(item);
+      if (parsed == null || !parsed.hasAnyBinary) continue;
+      if (best == null || parsed.version > best.version) {
+        best = parsed;
+      }
+    }
+    return best;
+  }
+
+  Future<GitHubAppRelease?> fetchLatestAppRelease({
+    String repo = defaultRepo,
+    String? authToken,
+  }) async {
+    final releases = await _fetchReleasesList(repo: repo, authToken: authToken);
+    GitHubAppRelease? best;
+    for (final item in releases) {
+      final parsed = GitHubAppRelease.fromGitHubJson(item);
+      if (parsed == null) continue;
+      if (best == null || parsed.version > best.version) {
+        best = parsed;
+      }
+    }
+    return best;
   }
 
   Future<http.StreamedResponse> _sendAssetRequest(
@@ -401,5 +550,102 @@ class FirmwareUpdateService {
     }
 
     return bytes;
+  }
+
+  Future<File> downloadApkToFile(
+    GitHubReleaseAsset asset,
+    String destinationPath, {
+    void Function(int received, int total)? onProgress,
+    bool Function()? isCancelled,
+    String? expectedSha256,
+    String? authToken,
+  }) async {
+    final resp = await _sendAssetRequest(asset, authToken: authToken);
+
+    if (resp.statusCode == 401 || resp.statusCode == 403) {
+      await resp.stream.drain<void>().catchError((_) {});
+      throw FirmwareUpdateException(
+        'GitHub token rejected or missing Contents: Read permission (HTTP ${resp.statusCode}).',
+      );
+    }
+    if (resp.statusCode != 200) {
+      await resp.stream.drain<void>().catchError((_) {});
+      throw FirmwareUpdateException(
+        'APK download returned HTTP ${resp.statusCode}.',
+      );
+    }
+
+    final total =
+        (resp.contentLength != null && resp.contentLength! > 0)
+            ? resp.contentLength!
+            : asset.size;
+
+    final destFile = File(destinationPath);
+    await destFile.parent.create(recursive: true);
+    final partFile = File('$destinationPath.part');
+    if (await partFile.exists()) {
+      await partFile.delete();
+    }
+
+    final sink = partFile.openWrite();
+    final hashSink = Sha256().newHashSink();
+    var received = 0;
+    final header = <int>[];
+
+    try {
+      await for (final chunk in resp.stream.timeout(const Duration(seconds: 20))) {
+        if (isCancelled?.call() ?? false) {
+          throw FirmwareUpdateException('APK download cancelled.');
+        }
+        if (header.length < 2) {
+          for (final b in chunk) {
+            header.add(b);
+            if (header.length == 2) break;
+          }
+        }
+        sink.add(chunk);
+        hashSink.add(chunk);
+        received += chunk.length;
+        onProgress?.call(received, total > 0 ? total : received);
+      }
+      await sink.flush();
+      await sink.close();
+      hashSink.close();
+    } catch (e) {
+      await sink.close().catchError((_) {});
+      if (await partFile.exists()) {
+        await partFile.delete().catchError((_) => partFile);
+      }
+      if (e is FirmwareUpdateException) rethrow;
+      throw FirmwareUpdateException('APK download failed: $e');
+    }
+
+    if (received < 1024 ||
+        header.length < 2 ||
+        header[0] != 0x50 ||
+        header[1] != 0x4B) {
+      await partFile.delete().catchError((_) => partFile);
+      throw FirmwareUpdateException(
+        'Downloaded file is not a valid Android APK archive.',
+      );
+    }
+
+    if (expectedSha256 != null && expectedSha256.trim().isNotEmpty) {
+      final digest = await hashSink.hash();
+      final actualHex = digest.bytes
+          .map((b) => b.toRadixString(16).padLeft(2, '0'))
+          .join();
+      if (actualHex != expectedSha256.trim().toLowerCase()) {
+        await partFile.delete().catchError((_) => partFile);
+        throw FirmwareUpdateException(
+          'SHA-256 checksum mismatch for ${asset.name}.',
+        );
+      }
+    }
+
+    if (await destFile.exists()) {
+      await destFile.delete();
+    }
+    return partFile.rename(destinationPath);
   }
 }

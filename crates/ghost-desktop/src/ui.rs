@@ -1986,6 +1986,89 @@ impl GhostDesktopApp {
                 })),
         );
 
+        let mut desktop_card = self
+            .card()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c_text())
+                            .child(format!("Desktop App Update (v{})", env!("CARGO_PKG_VERSION"))),
+                    )
+                    .child(
+                        Button::new("desktop-upd-check")
+                            .label("Check")
+                            .secondary()
+                            .with_size(Size::XSmall)
+                            .disabled(self.snap.checking_desktop_release || self.snap.desktop_update_progress.active)
+                            .on_click(cx.listener(|this, _, _, _| {
+                                this.backend.send(BackendCmd::CheckDesktopUpdate { force: true });
+                            })),
+                    ),
+            );
+
+        let desktop_status = if self.snap.desktop_update_restart_required {
+            "Update applied to binary — restart ghost-desktop to run the new version.".to_string()
+        } else if self.snap.desktop_update_progress.active {
+            let p = &self.snap.desktop_update_progress;
+            let pct = if p.total > 0 {
+                (p.transferred * 100 / p.total).min(100)
+            } else {
+                0
+            };
+            format!("{} ({pct}%)", p.phase)
+        } else if self.snap.checking_desktop_release {
+            "Checking GitHub releases...".to_string()
+        } else if let Some(rel) = &self.snap.latest_desktop_release {
+            if rel.is_newer_than_current() {
+                format!(
+                    "Update available: v{} → v{} ({})",
+                    env!("CARGO_PKG_VERSION"),
+                    rel.version_string(),
+                    rel.asset.name
+                )
+            } else {
+                format!("Up to date (v{})", env!("CARGO_PKG_VERSION"))
+            }
+        } else {
+            format!("No desktop binary release found for {}", crate::ota::current_desktop_asset_name())
+        };
+        desktop_card = desktop_card.child(
+            div()
+                .text_xs()
+                .text_color(if self.snap.desktop_update_restart_required || self.snap.latest_desktop_release.as_ref().map(|r| r.is_newer_than_current()).unwrap_or(false) {
+                    c_ready()
+                } else {
+                    c_muted()
+                })
+                .child(desktop_status),
+        );
+        if let Some(err) = &self.snap.desktop_release_error {
+            desktop_card = desktop_card.child(div().text_xs().text_color(c_danger()).child(err.clone()));
+        }
+        if let Some(rel) = &self.snap.latest_desktop_release {
+            if rel.is_newer_than_current() && !self.snap.desktop_update_restart_required {
+                desktop_card = desktop_card.child(
+                    Button::new("desktop-upd-apply")
+                        .label(format!("Download & Install v{}", rel.version_string()))
+                        .primary()
+                        .with_size(Size::Small)
+                        .disabled(self.snap.desktop_update_progress.active)
+                        .on_click(cx.listener(|this, _, _, _| {
+                            this.backend.send(BackendCmd::ApplyDesktopUpdate);
+                        })),
+                );
+            }
+        }
+
         let danger_card = self
             .card()
             .flex()
@@ -2031,6 +2114,7 @@ impl GhostDesktopApp {
             .child(typing_settings)
             .child(led_card)
             .child(ota_card)
+            .child(desktop_card)
             .child(danger_card)
     }
 

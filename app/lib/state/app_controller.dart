@@ -132,6 +132,21 @@ class AppController extends ChangeNotifier {
   String? _githubToken;
   bool get hasGithubToken => _githubToken != null && _githubToken!.isNotEmpty;
 
+  AppVersion _appVersion = const AppVersion(1, 0, 0);
+  AppVersion get appVersion => _appVersion;
+  GitHubAppRelease? _latestAppRelease;
+  GitHubAppRelease? get latestAppRelease => _latestAppRelease;
+  DateTime? _lastAppReleaseCheckAt;
+  bool _checkingAppRelease = false;
+  bool get checkingAppRelease => _checkingAppRelease;
+  String? _appReleaseError;
+  String? get appReleaseError => _appReleaseError;
+  bool _noAppReleasePublished = false;
+  bool get noAppReleasePublished => _noAppReleasePublished;
+
+  bool get hasAppUpdate =>
+      _latestAppRelease != null && _latestAppRelease!.isNewerThan(_appVersion);
+
   bool hasFirmwareUpdateFor(String deviceId) {
     final release = _latestRelease;
     final info = _otaInfoByDevice[deviceId];
@@ -307,8 +322,17 @@ class AppController extends ChangeNotifier {
     } catch (_) {
       _githubToken = null;
     }
+    final nativeVer = await NativeBridge.getAppVersion();
+    if (nativeVer != null) {
+      final parsed = AppVersion.tryParse(nativeVer.versionName);
+      if (parsed != null) {
+        _appVersion = parsed;
+      }
+    }
+
     if (_settings.autoCheckUpdates) {
       unawaited(checkLatestFirmwareRelease(silent: true));
+      unawaited(checkLatestAppRelease(silent: true));
     }
   }
 
@@ -909,8 +933,89 @@ class AppController extends ChangeNotifier {
     _latestRelease = null;
     _noReleasePublished = false;
     _releaseCheckError = null;
+    _lastAppReleaseCheckAt = null;
+    _latestAppRelease = null;
+    _noAppReleasePublished = false;
+    _appReleaseError = null;
     notifyListeners();
-    await checkLatestFirmwareRelease(force: true);
+    await Future.wait([
+      checkLatestFirmwareRelease(force: true),
+      checkLatestAppRelease(force: true),
+    ]);
+  }
+
+  Future<GitHubAppRelease?> checkLatestAppRelease({
+    bool force = false,
+    bool silent = false,
+  }) async {
+    if (!force &&
+        _lastAppReleaseCheckAt != null &&
+        DateTime.now().difference(_lastAppReleaseCheckAt!) <
+            const Duration(minutes: 15)) {
+      return _latestAppRelease;
+    }
+    if (_checkingAppRelease) return _latestAppRelease;
+
+    _checkingAppRelease = true;
+    if (!silent) {
+      _appReleaseError = null;
+    }
+    notifyListeners();
+
+    try {
+      final rel = await firmwareUpdates.fetchLatestAppRelease(
+        repo: _settings.githubRepo,
+        authToken: _effectiveGithubToken,
+      );
+      _latestAppRelease = rel;
+      _noAppReleasePublished = rel == null;
+      _lastAppReleaseCheckAt = DateTime.now();
+      _appReleaseError = null;
+      return rel;
+    } catch (e) {
+      if (!silent) {
+        _appReleaseError = e.toString();
+      }
+      return _latestAppRelease;
+    } finally {
+      _checkingAppRelease = false;
+      notifyListeners();
+    }
+  }
+
+  Future<String> downloadAndInstallAppUpdate({
+    void Function(int received, int total)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    final release = _latestAppRelease ?? await checkLatestAppRelease(force: true);
+    if (release == null) {
+      throw FirmwareUpdateException('No Android APK release found on GitHub.');
+    }
+
+    String? expectedSha;
+    if (release.checksumsAsset != null) {
+      final sums = await firmwareUpdates.fetchChecksums(
+        release.checksumsAsset!,
+        authToken: _effectiveGithubToken,
+      );
+      expectedSha = sums[release.apkAsset.name.toLowerCase()];
+    }
+
+    final cacheDir = await NativeBridge.getAppCacheDir();
+    final baseDir =
+        (cacheDir != null && cacheDir.isNotEmpty) ? cacheDir : Directory.systemTemp.path;
+    final apkPath = '$baseDir/updates/ghost-update.apk';
+
+    await firmwareUpdates.downloadApkToFile(
+      release.apkAsset,
+      apkPath,
+      onProgress: onProgress,
+      isCancelled: isCancelled,
+      expectedSha256: expectedSha,
+      authToken: _effectiveGithubToken,
+    );
+
+    return NativeBridge.installApk(apkPath);
   }
 
   Future<Map<String, String>> fetchReleaseChecksums(GitHubReleaseAsset asset) {

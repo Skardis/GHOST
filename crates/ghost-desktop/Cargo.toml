@@ -1,6 +1,6 @@
 [package]
 name = "ghost-desktop"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "GHOST (Gateway HID Over Secure Tunnel) cross-platform GPUI desktop client"
 
@@ -39,6 +39,7 @@ sha2 = "0.10"
 
 global-hotkey = "0.11"
 anyhow = "1"
+self-replace = "1.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -47,3 +48,10 @@ tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 tray-icon = "0.28"
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+flate2 = "1"
+tar = "0.4"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }

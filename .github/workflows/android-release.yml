@@ -1,0 +1,102 @@
+name: Android App Build & Release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "app/**"
+      - ".github/workflows/android-release.yml"
+    tags:
+      - "v*"
+      - "app-v*"
+  pull_request:
+    paths:
+      - "app/**"
+      - ".github/workflows/android-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build Signed Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies & run Flutter tests
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter test
+
+      - name: Configure Android release signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PW" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PW" ]; then
+            if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+              echo "::error::Missing Android signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)"
+              exit 1
+            fi
+            echo "Android signing secrets not set; building debug-signed APK for CI check."
+            exit 0
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ghost-release.jks"
+          cat > app/android/key.properties <<EOF
+          storePassword=$KEYSTORE_PW
+          keyPassword=$KEY_PW
+          keyAlias=$KEY_ALIAS
+          storeFile=$RUNNER_TEMP/ghost-release.jks
+          EOF
+
+      - name: Build release APK
+        working-directory: app
+        run: flutter build apk --release
+
+      - name: Clean up signing secrets
+        if: always()
+        run: rm -f "$RUNNER_TEMP/ghost-release.jks" app/android/key.properties
+
+      - name: Package APK & checksums
+        run: |
+          mkdir -p dist
+          cp app/build/app/outputs/flutter-apk/app-release.apk dist/ghost-android.apk
+          (cd dist && sha256sum ghost-android.apk > SHA256SUMS-app.txt)
+          cat dist/SHA256SUMS-app.txt
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghost-android-apk
+          path: |
+            dist/ghost-android.apk
+            dist/SHA256SUMS-app.txt
+
+      - name: Publish Android APK to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/ghost-android.apk
+            dist/SHA256SUMS-app.txt
+          generate_release_notes: true

@@ -90,6 +90,10 @@ pub enum BackendCmd {
     CheckLatestRelease {
         force: bool,
     },
+    CheckDesktopUpdate {
+        force: bool,
+    },
+    ApplyDesktopUpdate,
     UpdateGithubSource {
         repo: String,
         is_private: bool,
@@ -209,6 +213,7 @@ async fn run_backend_loop(
         let auto_check = snapshot.read().unwrap().settings.auto_check_updates;
         if auto_check {
             let _ = self_tx.send(BackendCmd::CheckLatestRelease { force: false });
+            let _ = self_tx.send(BackendCmd::CheckDesktopUpdate { force: false });
         }
         let _ = self_tx.send(BackendCmd::TriggerAutoConnect);
     }
@@ -901,8 +906,99 @@ async fn handle_cmd(
                 s.latest_release = None;
                 s.no_release_published = false;
                 s.release_error = None;
+                s.latest_desktop_release = None;
+                s.desktop_release_error = None;
             });
             let _ = self_tx.send(BackendCmd::CheckLatestRelease { force: true });
+            let _ = self_tx.send(BackendCmd::CheckDesktopUpdate { force: true });
+        }
+        BackendCmd::CheckDesktopUpdate { force } => {
+            if !force && snapshot.read().unwrap().checking_desktop_release {
+                return;
+            }
+            let (repo, is_private) = {
+                let s = snapshot.read().unwrap();
+                (s.settings.github_repo.clone(), s.settings.github_repo_private)
+            };
+            let token = if is_private {
+                storage.load_github_token()
+            } else {
+                None
+            };
+            mutate(snapshot, |s| {
+                s.checking_desktop_release = true;
+                s.desktop_release_error = None;
+            });
+            match ota::fetch_latest_desktop_release(&repo, token.as_deref()).await {
+                Ok(rel) => mutate(snapshot, |s| {
+                    s.checking_desktop_release = false;
+                    s.latest_desktop_release = rel;
+                    s.desktop_release_error = None;
+                }),
+                Err(e) => mutate(snapshot, |s| {
+                    s.checking_desktop_release = false;
+                    s.desktop_release_error = Some(e.to_string());
+                }),
+            }
+        }
+        BackendCmd::ApplyDesktopUpdate => {
+            let (rel, is_private, busy) = {
+                let s = snapshot.read().unwrap();
+                (
+                    s.latest_desktop_release.clone(),
+                    s.settings.github_repo_private,
+                    s.desktop_update_progress.active,
+                )
+            };
+            if busy {
+                return;
+            }
+            let Some(rel) = rel else {
+                mutate(snapshot, |s| {
+                    s.error_message = Some("No desktop update release available yet".into());
+                });
+                return;
+            };
+            let token = if is_private {
+                storage.load_github_token()
+            } else {
+                None
+            };
+            mutate(snapshot, |s| {
+                s.desktop_release_error = None;
+                s.desktop_update_progress = OtaProgress {
+                    active: true,
+                    phase: format!("Downloading {}", rel.asset.name),
+                    transferred: 0,
+                    total: rel.asset.size,
+                };
+            });
+            let snap_dl = Arc::clone(snapshot);
+            let res = ota::download_and_apply_desktop_update(
+                &rel,
+                token.as_deref(),
+                |done, total| {
+                    mutate(&snap_dl, |s| {
+                        s.desktop_update_progress.transferred = done;
+                        s.desktop_update_progress.total = total;
+                    });
+                },
+            )
+            .await;
+            match res {
+                Ok(()) => mutate(snapshot, |s| {
+                    s.desktop_update_progress = OtaProgress::default();
+                    s.desktop_update_restart_required = true;
+                    s.status_message = format!(
+                        "Updated to v{} — restart ghost-desktop to launch the new version",
+                        rel.version_string()
+                    );
+                }),
+                Err(e) => mutate(snapshot, |s| {
+                    s.desktop_update_progress = OtaProgress::default();
+                    s.desktop_release_error = Some(e.to_string());
+                }),
+            }
         }
         BackendCmd::RefreshOtaInfo(maybe_id) => {
             let Some(id) = maybe_id.or_else(|| snapshot.read().unwrap().primary_target_id()) else {

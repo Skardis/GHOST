@@ -24,6 +24,11 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _urlCtrl;
+  bool _appUpdating = false;
+  bool _appUpdateCancelled = false;
+  int _appUpdateReceived = 0;
+  int _appUpdateTotal = 0;
+  String? _appUpdateHint;
 
   @override
   void initState() {
@@ -37,6 +42,52 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void dispose() {
     _urlCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _startAppSelfUpdate(AppController ctrl) async {
+    setState(() {
+      _appUpdating = true;
+      _appUpdateCancelled = false;
+      _appUpdateReceived = 0;
+      _appUpdateTotal = ctrl.latestAppRelease?.apkAsset.size ?? 0;
+      _appUpdateHint = null;
+    });
+    try {
+      final status = await ctrl.downloadAndInstallAppUpdate(
+        onProgress: (received, total) {
+          if (!mounted) return;
+          setState(() {
+            _appUpdateReceived = received;
+            _appUpdateTotal = total;
+          });
+        },
+        isCancelled: () => _appUpdateCancelled,
+      );
+      if (!mounted) return;
+      if (status == 'permission_required') {
+        setState(() {
+          _appUpdateHint =
+              'Enable "Allow from this source" in Android Settings, then tap Install again.';
+        });
+      } else if (status == 'started') {
+        setState(() {
+          _appUpdateHint = 'Android installer opened.';
+        });
+      } else {
+        setState(() {
+          _appUpdateHint = 'Install status: $status';
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString())),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _appUpdating = false);
+      }
+    }
   }
 
   Future<void> _editDelayNumber(int currentMs) async {
@@ -433,6 +484,96 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           builder: (_) => OtaScreen(controller: ctrl),
                         ),
                       ),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
+              Builder(
+                builder: (_) {
+                  final appRel = ctrl.latestAppRelease;
+                  final hasAppUpd = ctrl.hasAppUpdate && appRel != null;
+                  final String appSub;
+                  Color appSubColor = GhostColors.textSecondary;
+                  if (_appUpdating) {
+                    final pct = _appUpdateTotal > 0
+                        ? ((_appUpdateReceived * 100) ~/ _appUpdateTotal)
+                            .clamp(0, 100)
+                        : 0;
+                    appSub = 'Downloading APK ($pct%)...';
+                  } else if (_appUpdateHint != null) {
+                    appSub = _appUpdateHint!;
+                  } else if (hasAppUpd) {
+                    appSub =
+                        'Update available: v${ctrl.appVersion} → v${appRel.version}';
+                    appSubColor = GhostColors.ready;
+                  } else if (appRel != null) {
+                    appSub = 'Up to date · v${ctrl.appVersion}';
+                  } else if (ctrl.appReleaseError != null) {
+                    appSub = ctrl.appReleaseError!;
+                    appSubColor = GhostColors.danger;
+                  } else {
+                    appSub =
+                        'GHOST App v${ctrl.appVersion} · GitHub (${ctrl.settings.githubRepo})';
+                  }
+
+                  return Card(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ListTile(
+                          leading: const Icon(Icons.install_mobile_rounded),
+                          title: const Text('App Update'),
+                          subtitle: Text(
+                            appSub,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: appSubColor,
+                            ),
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (hasAppUpd && !_appUpdating)
+                                FilledButton.tonal(
+                                  onPressed: () => _startAppSelfUpdate(ctrl),
+                                  child: Text('Install v${appRel.version}'),
+                                )
+                              else if (_appUpdating)
+                                IconButton(
+                                  tooltip: 'Cancel download',
+                                  onPressed: () {
+                                    setState(() => _appUpdateCancelled = true);
+                                  },
+                                  icon: const Icon(Icons.close_rounded),
+                                )
+                              else if (ctrl.checkingAppRelease)
+                                const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              else
+                                IconButton(
+                                  tooltip: 'Check for app update',
+                                  onPressed: () =>
+                                      ctrl.checkLatestAppRelease(force: true),
+                                  icon: const Icon(Icons.refresh_rounded),
+                                ),
+                            ],
+                          ),
+                        ),
+                        if (_appUpdating)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                            child: LinearProgressIndicator(
+                              value: _appUpdateTotal > 0
+                                  ? (_appUpdateReceived / _appUpdateTotal)
+                                      .clamp(0.0, 1.0)
+                                  : null,
+                            ),
+                          ),
+                      ],
                     ),
                   );
                 },

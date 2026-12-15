@@ -8,7 +8,7 @@ use reqwest::redirect::Policy;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::models::{OtaReleaseSummary, ReleaseAsset};
+use crate::models::{DesktopReleaseSummary, OtaReleaseSummary, ReleaseAsset};
 
 pub const DEFAULT_GITHUB_REPO: &str = "Skardis/GHOST";
 
@@ -51,6 +51,33 @@ pub fn parse_tag_version(tag: &str) -> Option<(u8, u8)> {
     Some((major, minor))
 }
 
+pub fn parse_semver(tag: &str) -> Option<(u16, u16, u16)> {
+    let s = tag.trim();
+    let idx = s.find(|c: char| c.is_ascii_digit())?;
+    let ver = &s[idx..];
+    let mut parts = ver.split('.');
+    let major: u16 = parts.next()?.parse().ok()?;
+    let minor: u16 = parts.next()?.parse().ok()?;
+    let patch: u16 = parts
+        .next()
+        .map(|p| {
+            let digits: String = p.chars().take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse::<u16>().unwrap_or(0)
+        })
+        .unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+pub fn current_desktop_asset_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "ghost-desktop-windows-x86_64.zip"
+    } else if cfg!(target_os = "macos") {
+        "ghost-desktop-macos-arm64.tar.gz"
+    } else {
+        "ghost-desktop-linux-x86_64.tar.gz"
+    }
+}
+
 #[derive(Deserialize)]
 struct GhReleasePayload {
     tag_name: String,
@@ -60,6 +87,10 @@ struct GhReleasePayload {
     body: String,
     #[serde(default)]
     html_url: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     #[serde(default)]
     assets: Vec<GhAssetPayload>,
 }
@@ -84,12 +115,9 @@ fn build_client(follow_redirects: bool) -> Result<reqwest::Client> {
     Ok(b.build()?)
 }
 
-pub async fn fetch_latest_release(
-    repo: &str,
-    auth_token: Option<&str>,
-) -> Result<Option<OtaReleaseSummary>> {
+async fn fetch_releases_list(repo: &str, auth_token: Option<&str>) -> Result<Vec<GhReleasePayload>> {
     let repo = normalize_repo(repo);
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=25");
     let client = build_client(true)?;
     let mut req = client
         .get(url)
@@ -103,7 +131,7 @@ pub async fn fetch_latest_release(
     let resp = req.send().await.context("Unable to reach GitHub")?;
     let status = resp.status();
     if status.as_u16() == 404 {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     if status.as_u16() == 401 || status.as_u16() == 403 {
         bail!(
@@ -115,53 +143,151 @@ pub async fn fetch_latest_release(
         bail!("GitHub API returned HTTP {}", status.as_u16());
     }
 
-    let payload: GhReleasePayload = resp
+    let payloads: Vec<GhReleasePayload> = resp
         .json()
         .await
-        .context("Failed to parse GitHub release JSON")?;
-    let (major, minor) = parse_tag_version(&payload.tag_name)
-        .context("Latest GitHub release has an unrecognized version tag")?;
+        .context("Failed to parse GitHub releases JSON")?;
+    Ok(payloads
+        .into_iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .collect())
+}
 
-    let mut devkit_asset = None;
-    let mut s3_zero_asset = None;
-    let mut checksums_asset = None;
+pub async fn fetch_latest_release(
+    repo: &str,
+    auth_token: Option<&str>,
+) -> Result<Option<OtaReleaseSummary>> {
+    let releases = fetch_releases_list(repo, auth_token).await?;
+    let mut best: Option<OtaReleaseSummary> = None;
 
-    for item in payload.assets {
-        let name = item.name.trim().to_string();
-        if name.is_empty() || (item.browser_download_url.is_empty() && item.url.is_empty()) {
+    for payload in releases {
+        let Some((major, minor)) = parse_tag_version(&payload.tag_name) else {
+            continue;
+        };
+
+        let mut devkit_asset = None;
+        let mut s3_zero_asset = None;
+        let mut checksums_asset = None;
+
+        for item in payload.assets {
+            let name = item.name.trim().to_string();
+            if name.is_empty() || (item.browser_download_url.is_empty() && item.url.is_empty()) {
+                continue;
+            }
+            let parsed = ReleaseAsset {
+                name: name.clone(),
+                download_url: item.browser_download_url.trim().to_string(),
+                api_url: item.url.trim().to_string(),
+                size: item.size,
+            };
+            match name.to_ascii_lowercase().as_str() {
+                "ghost-devkit.bin" => devkit_asset = Some(parsed),
+                "ghost-s3-zero.bin" => s3_zero_asset = Some(parsed),
+                "sha256sums.txt" => checksums_asset = Some(parsed),
+                _ => {}
+            }
+        }
+
+        if devkit_asset.is_none() && s3_zero_asset.is_none() {
             continue;
         }
-        let parsed = ReleaseAsset {
-            name: name.clone(),
-            download_url: item.browser_download_url.trim().to_string(),
-            api_url: item.url.trim().to_string(),
-            size: item.size,
+
+        let title = if payload.name.trim().is_empty() {
+            payload.tag_name.trim().to_string()
+        } else {
+            payload.name.trim().to_string()
         };
-        match name.to_ascii_lowercase().as_str() {
-            "ghost-devkit.bin" => devkit_asset = Some(parsed),
-            "ghost-s3-zero.bin" => s3_zero_asset = Some(parsed),
-            "sha256sums.txt" => checksums_asset = Some(parsed),
-            _ => {}
+
+        let candidate = OtaReleaseSummary {
+            tag_name: payload.tag_name.trim().to_string(),
+            major,
+            minor,
+            name: title,
+            body: payload.body.trim().to_string(),
+            html_url: payload.html_url.trim().to_string(),
+            devkit_asset,
+            s3_zero_asset,
+            checksums_asset,
+        };
+        if best
+            .as_ref()
+            .map(|b| (candidate.major, candidate.minor) > (b.major, b.minor))
+            .unwrap_or(true)
+        {
+            best = Some(candidate);
         }
     }
 
-    let title = if payload.name.trim().is_empty() {
-        payload.tag_name.trim().to_string()
-    } else {
-        payload.name.trim().to_string()
-    };
+    Ok(best)
+}
 
-    Ok(Some(OtaReleaseSummary {
-        tag_name: payload.tag_name.trim().to_string(),
-        major,
-        minor,
-        name: title,
-        body: payload.body.trim().to_string(),
-        html_url: payload.html_url.trim().to_string(),
-        devkit_asset,
-        s3_zero_asset,
-        checksums_asset,
-    }))
+pub async fn fetch_latest_desktop_release(
+    repo: &str,
+    auth_token: Option<&str>,
+) -> Result<Option<DesktopReleaseSummary>> {
+    let expected_name = current_desktop_asset_name().to_ascii_lowercase();
+    let releases = fetch_releases_list(repo, auth_token).await?;
+    let mut best: Option<DesktopReleaseSummary> = None;
+
+    for payload in releases {
+        let Some((major, minor, patch)) = parse_semver(&payload.tag_name) else {
+            continue;
+        };
+
+        let mut target_asset = None;
+        let mut checksums_asset = None;
+        for item in payload.assets {
+            let name = item.name.trim().to_string();
+            if name.is_empty() || (item.browser_download_url.is_empty() && item.url.is_empty()) {
+                continue;
+            }
+            let parsed = ReleaseAsset {
+                name: name.clone(),
+                download_url: item.browser_download_url.trim().to_string(),
+                api_url: item.url.trim().to_string(),
+                size: item.size,
+            };
+            let lower = name.to_ascii_lowercase();
+            if lower == expected_name {
+                target_asset = Some(parsed);
+            } else if lower == "sha256sums-desktop.txt"
+                || (checksums_asset.is_none() && lower == "sha256sums.txt")
+            {
+                checksums_asset = Some(parsed);
+            }
+        }
+
+        let Some(asset) = target_asset else {
+            continue;
+        };
+
+        let title = if payload.name.trim().is_empty() {
+            payload.tag_name.trim().to_string()
+        } else {
+            payload.name.trim().to_string()
+        };
+
+        let candidate = DesktopReleaseSummary {
+            tag_name: payload.tag_name.trim().to_string(),
+            major,
+            minor,
+            patch,
+            name: title,
+            body: payload.body.trim().to_string(),
+            html_url: payload.html_url.trim().to_string(),
+            asset,
+            checksums_asset,
+        };
+        if best
+            .as_ref()
+            .map(|b| (candidate.major, candidate.minor, candidate.patch) > (b.major, b.minor, b.patch))
+            .unwrap_or(true)
+        {
+            best = Some(candidate);
+        }
+    }
+
+    Ok(best)
 }
 
 async fn send_asset_get(asset: &ReleaseAsset, auth_token: Option<&str>) -> Result<reqwest::Response> {
@@ -300,6 +426,114 @@ pub fn validate_firmware_image(
     Ok(())
 }
 
+pub async fn download_and_apply_desktop_update<F>(
+    release: &DesktopReleaseSummary,
+    auth_token: Option<&str>,
+    mut on_progress: F,
+) -> Result<()>
+where
+    F: FnMut(u64, u64),
+{
+    let expected_sha = if let Some(cs_asset) = &release.checksums_asset {
+        let sums = fetch_checksums(cs_asset, auth_token).await?;
+        let lower = release.asset.name.to_ascii_lowercase();
+        let sha = sums
+            .get(&lower)
+            .cloned()
+            .with_context(|| format!("Checksums file does not list {}", release.asset.name))?;
+        Some(sha)
+    } else {
+        None
+    };
+
+    let resp = send_asset_get(&release.asset, auth_token).await?;
+    let status = resp.status();
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        bail!("GitHub token rejected (HTTP {})", status.as_u16());
+    }
+    if !status.is_success() {
+        bail!("Desktop update download returned HTTP {}", status.as_u16());
+    }
+
+    let total = resp.content_length().filter(|&n| n > 0).unwrap_or(release.asset.size);
+    let mut archive = Vec::with_capacity(total.min(64 * 1024 * 1024) as usize);
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        archive.extend_from_slice(&chunk);
+        let denom = if total > 0 { total } else { archive.len() as u64 };
+        on_progress(archive.len() as u64, denom);
+    }
+
+    if let Some(expected) = expected_sha {
+        let actual = hex::encode(Sha256::digest(&archive));
+        if actual != expected.to_ascii_lowercase() {
+            bail!("SHA-256 checksum mismatch for {}", release.asset.name);
+        }
+    }
+
+    let tmp_bin = std::env::temp_dir().join(format!(
+        "ghost-desktop-update-{}.tmp",
+        std::process::id()
+    ));
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
+
+        let gz = flate2::read::GzDecoder::new(std::io::Cursor::new(&archive));
+        let mut tar = tar::Archive::new(gz);
+        let mut extracted = false;
+        for entry in tar.entries()? {
+            let mut entry = entry?;
+            let path = entry.path()?;
+            if path.file_name().and_then(|n| n.to_str()) == Some("ghost-desktop") {
+                let mut bin_bytes = Vec::new();
+                entry.read_to_end(&mut bin_bytes)?;
+                std::fs::write(&tmp_bin, &bin_bytes)?;
+                let mut perms = std::fs::metadata(&tmp_bin)?.permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&tmp_bin, perms)?;
+                extracted = true;
+                break;
+            }
+        }
+        if !extracted {
+            let _ = std::fs::remove_file(&tmp_bin);
+            bail!("Archive did not contain ghost-desktop binary");
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::io::Read;
+
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&archive))?;
+        let mut extracted = false;
+        for idx in 0..zip.len() {
+            let mut file = zip.by_index(idx)?;
+            let name = file.name().replace('\\', "/");
+            if name == "ghost-desktop.exe" || name.ends_with("/ghost-desktop.exe") {
+                let mut bin_bytes = Vec::new();
+                file.read_to_end(&mut bin_bytes)?;
+                std::fs::write(&tmp_bin, &bin_bytes)?;
+                extracted = true;
+                break;
+            }
+        }
+        if !extracted {
+            let _ = std::fs::remove_file(&tmp_bin);
+            bail!("Archive did not contain ghost-desktop.exe binary");
+        }
+    }
+
+    let replace_res = self_replace::self_replace(&tmp_bin);
+    let _ = std::fs::remove_file(&tmp_bin);
+    replace_res.context("Failed to replace running executable")?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,6 +544,9 @@ mod tests {
         assert!(!is_valid_repo("bad"));
         assert_eq!(parse_tag_version("v1.8.0"), Some((1, 8)));
         assert_eq!(parse_tag_version("fw-v2.1"), Some((2, 1)));
+        assert_eq!(parse_semver("v1.0"), Some((1, 0, 0)));
+        assert_eq!(parse_semver("desktop-v1.2.3"), Some((1, 2, 3)));
+        assert!(current_desktop_asset_name().starts_with("ghost-desktop-"));
     }
 
     #[test]

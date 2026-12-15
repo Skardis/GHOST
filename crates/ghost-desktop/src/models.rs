@@ -278,6 +278,33 @@ impl OtaReleaseSummary {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopReleaseSummary {
+    pub tag_name: String,
+    pub major: u16,
+    pub minor: u16,
+    pub patch: u16,
+    pub name: String,
+    pub body: String,
+    pub html_url: String,
+    pub asset: ReleaseAsset,
+    pub checksums_asset: Option<ReleaseAsset>,
+}
+
+impl DesktopReleaseSummary {
+    pub fn version_string(&self) -> String {
+        format!("{}.{}.{}", self.major, self.minor, self.patch)
+    }
+
+    pub fn is_newer_than_current(&self) -> bool {
+        let mut parts = env!("CARGO_PKG_VERSION").split('.');
+        let cur_maj: u16 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+        let cur_min: u16 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let cur_pat: u16 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        (self.major, self.minor, self.patch) > (cur_maj, cur_min, cur_pat)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct OtaProgress {
     pub active: bool,
@@ -320,6 +347,11 @@ pub struct DesktopSnapshot {
     pub checking_release: bool,
     pub release_error: Option<String>,
     pub ota_progress: OtaProgress,
+    pub latest_desktop_release: Option<DesktopReleaseSummary>,
+    pub checking_desktop_release: bool,
+    pub desktop_release_error: Option<String>,
+    pub desktop_update_progress: OtaProgress,
+    pub desktop_update_restart_required: bool,
     pub status_message: String,
     pub error_message: Option<String>,
     pub hotkey_registered: bool,
@@ -354,6 +386,11 @@ impl Default for DesktopSnapshot {
             checking_release: false,
             release_error: None,
             ota_progress: OtaProgress::default(),
+            latest_desktop_release: None,
+            checking_desktop_release: false,
+            desktop_release_error: None,
+            desktop_update_progress: OtaProgress::default(),
+            desktop_update_restart_required: false,
             status_message: "Ready".to_string(),
             error_message: None,
             hotkey_registered: false,

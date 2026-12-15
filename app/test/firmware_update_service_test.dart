@@ -94,14 +94,23 @@ void main() {
 
     test('supports custom fork repository URL', () async {
       final forkClient = MockClient((req) async {
-        expect(req.url.path, '/repos/OtherUser/GHOST-fork/releases/latest');
+        expect(req.url.path, '/repos/OtherUser/GHOST-fork/releases');
+        expect(req.url.queryParameters['per_page'], '25');
         expect(req.headers.containsKey('Authorization'), isFalse);
         return http.Response(
-          jsonEncode({
-            'tag_name': 'v1.9',
-            'name': 'Fork Release',
-            'assets': [],
-          }),
+          jsonEncode([
+            {
+              'tag_name': 'v1.9',
+              'name': 'Fork Release',
+              'assets': [
+                {
+                  'name': 'ghost-devkit.bin',
+                  'browser_download_url': 'https://example.com/ghost-devkit.bin',
+                  'size': 870000,
+                },
+              ],
+            },
+          ]),
           200,
         );
       });
@@ -111,24 +120,88 @@ void main() {
       expect(rel!.version, const FirmwareVersion(1, 9));
     });
 
+    test('filters hybrid releases cleanly between firmware and Android app',
+        () async {
+      final hybridPayload = jsonEncode([
+        {
+          'tag_name': 'app-v1.0.2',
+          'name': 'Android Hotfix',
+          'assets': [
+            {
+              'name': 'ghost-android.apk',
+              'browser_download_url': 'https://example.com/ghost-android.apk',
+              'size': 22000000,
+            },
+            {
+              'name': 'SHA256SUMS-app.txt',
+              'browser_download_url': 'https://example.com/SHA256SUMS-app.txt',
+              'size': 120,
+            },
+          ],
+        },
+        {
+          'tag_name': 'desktop-v1.0.1',
+          'name': 'Desktop Hotfix',
+          'assets': [
+            {
+              'name': 'ghost-desktop-linux-x86_64.tar.gz',
+              'browser_download_url': 'https://example.com/desktop.tar.gz',
+              'size': 9000000,
+            },
+          ],
+        },
+        {
+          'tag_name': 'v1.0',
+          'name': 'GHOST v1.0',
+          'assets': [
+            {
+              'name': 'ghost-devkit.bin',
+              'browser_download_url': 'https://example.com/ghost-devkit.bin',
+              'size': 870000,
+            },
+            {
+              'name': 'ghost-android.apk',
+              'browser_download_url': 'https://example.com/v1.0/ghost-android.apk',
+              'size': 21000000,
+            },
+          ],
+        },
+      ]);
+
+      final client = MockClient((_) async => http.Response(hybridPayload, 200));
+      final svc = FirmwareUpdateService(client: client);
+      final fw = await svc.fetchLatestRelease();
+      final app = await svc.fetchLatestAppRelease();
+
+      expect(fw?.tagName, 'v1.0');
+      expect(fw?.version, const FirmwareVersion(1, 0));
+      expect(app?.tagName, 'app-v1.0.2');
+      expect(app?.version, const AppVersion(1, 0, 2));
+      expect(app?.checksumsAsset?.name, 'SHA256SUMS-app.txt');
+      expect(app?.isNewerThan(const AppVersion(1, 0, 0)), isTrue);
+      expect(app?.isNewerThan(const AppVersion(1, 0, 2)), isFalse);
+    });
+
     test('fetchLatestRelease handles 200, 404, 401, and 500 with auth token',
         () async {
       final okClient = MockClient((req) async {
-        expect(req.url.path, '/repos/Skardis/GHOST/releases/latest');
+        expect(req.url.path, '/repos/Skardis/GHOST/releases');
         expect(req.headers['Authorization'], 'Bearer pat_secret_123');
         return http.Response(
-          jsonEncode({
-            'tag_name': 'v1.8',
-            'name': 'GHOST v1.8',
-            'assets': [
-              {
-                'name': 'ghost-s3-zero.bin',
-                'url': 'https://api.github.com/repos/Skardis/GHOST/releases/assets/2',
-                'browser_download_url': 'https://example.com/ghost-s3-zero.bin',
-                'size': 870512,
-              },
-            ],
-          }),
+          jsonEncode([
+            {
+              'tag_name': 'v1.8',
+              'name': 'GHOST v1.8',
+              'assets': [
+                {
+                  'name': 'ghost-s3-zero.bin',
+                  'url': 'https://api.github.com/repos/Skardis/GHOST/releases/assets/2',
+                  'browser_download_url': 'https://example.com/ghost-s3-zero.bin',
+                  'size': 870512,
+                },
+              ],
+            },
+          ]),
           200,
         );
       });

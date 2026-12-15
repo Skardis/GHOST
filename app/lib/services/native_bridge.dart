@@ -8,6 +8,16 @@ class PickedPhoneFile {
   final Uint8List bytes;
 }
 
+class InstalledAppVersion {
+  const InstalledAppVersion({
+    required this.versionName,
+    required this.versionCode,
+  });
+
+  final String versionName;
+  final int versionCode;
+}
+
 class NativeBridge {
   static const MethodChannel _wifiChannel =
       MethodChannel('dev.ghost.ghost_app/wifi');
@@ -51,6 +61,49 @@ class NativeBridge {
       return null;
     } on PlatformException {
       return null;
+    }
+  }
+
+  static Future<String?> getAppCacheDir() async {
+    if (!_isAndroid) return null;
+    try {
+      return await _filesChannel.invokeMethod<String>('getAppCacheDir');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  static Future<InstalledAppVersion?> getAppVersion() async {
+    if (!_isAndroid) return null;
+    try {
+      final raw =
+          await _filesChannel.invokeMapMethod<String, dynamic>('getAppVersion');
+      if (raw == null) return null;
+      final name = (raw['versionName'] as String?)?.trim();
+      final code = (raw['versionCode'] as num?)?.toInt() ?? 0;
+      if (name == null || name.isEmpty) return null;
+      return InstalledAppVersion(versionName: name, versionCode: code);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  static Future<String> installApk(String path) async {
+    if (!_isAndroid) return 'unsupported';
+    try {
+      return (await _filesChannel.invokeMethod<String>(
+            'installApk',
+            {'path': path},
+          )) ??
+          'failed';
+    } on MissingPluginException {
+      return 'unsupported';
+    } on PlatformException catch (e) {
+      return 'error:${e.message ?? e.code}';
     }
   }
 
