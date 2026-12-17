@@ -13,7 +13,8 @@ enum GhostAckStatus {
   busy(0x01),
   usbNotReady(0x02),
   aborted(0x03),
-  invalidCommand(0x04);
+  invalidCommand(0x04),
+  incompatibleVersion(0x05);
 
   const GhostAckStatus(this.code);
   final int code;
@@ -563,7 +564,7 @@ class GhostSessionClient {
 
   Future<OtaInfo> getOtaInfo() async {
     final rsp = await _sendEncryptedRaw(Uint8List.fromList([0x1B]));
-    if (rsp.length != 10 || rsp[0] != 0x8B) {
+    if ((rsp.length != 10 && rsp.length < 12) || rsp[0] != 0x8B) {
       throw const FormatException('Unexpected OTA info response');
     }
     final bd = ByteData.sublistView(rsp);
@@ -574,6 +575,14 @@ class GhostSessionClient {
       maxSlotSize: bd.getUint32(4, Endian.little),
       fwMajor: rsp[8],
       fwMinor: rsp[9],
+      minAppMajor: rsp.length >= 12 ? rsp[10] : 0,
+      minAppMinor: rsp.length >= 12 ? rsp[11] : 0,
+    );
+  }
+
+  Future<GhostAck> setClientVersion(int appMajor, int appMinor) {
+    return _sendEncryptedCommand(
+      Uint8List.fromList([0x20, appMajor & 0xFF, appMinor & 0xFF]),
     );
   }
 

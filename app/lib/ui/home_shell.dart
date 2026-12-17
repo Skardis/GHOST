@@ -63,6 +63,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     );
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       widget.controller.startAutoConnectMonitor();
+      widget.controller.startPeriodicUpdateChecks();
       if (_locked) {
         unawaited(_unlockApp());
       }
@@ -87,6 +88,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       widget.controller.stopAutoConnectMonitor();
+      widget.controller.stopPeriodicUpdateChecks();
       widget.controller.link.onAppPaused();
       if (widget.controller.settings.appLockEnabled) {
         _wasBackgrounded = true;
@@ -95,6 +97,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
     if (state == AppLifecycleState.resumed) {
       widget.controller.startAutoConnectMonitor();
+      widget.controller.startPeriodicUpdateChecks(checkImmediatelyIfStale: true);
       unawaited(widget.controller.link.onAppResumed());
       if (widget.controller.settings.appLockEnabled && _wasBackgrounded) {
         _wasBackgrounded = false;
@@ -133,6 +136,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     widget.controller.stopAutoConnectMonitor();
+    widget.controller.stopPeriodicUpdateChecks();
     WidgetsBinding.instance.removeObserver(this);
     if (_selectedIndex == 1) {
       widget.controller.syncTouchpadTabActive(false);
@@ -602,8 +606,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                     IconButton(
                       tooltip: 'Settings',
                       icon: Badge(
-                        isLabelVisible: widget.controller.hasAnyFirmwareUpdate,
-                        backgroundColor: GhostColors.ready,
+                        isLabelVisible: widget.controller.hasAnyUpdate,
+                        backgroundColor: widget.controller.hasStableUpdate
+                            ? GhostColors.ready
+                            : GhostColors.warning,
                         smallSize: 8,
                         child: const Icon(Icons.tune_rounded),
                       ),
@@ -614,6 +620,52 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                 ),
                 body: Column(
                   children: [
+                    if (widget.controller.primaryIncompatibility != null)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        decoration: const BoxDecoration(
+                          color: GhostColors.surfaceHigh,
+                          border: Border(
+                            bottom: BorderSide(color: GhostColors.warning),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.warning_amber_rounded,
+                              size: 16,
+                              color: GhostColors.warning,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                widget.controller.primaryIncompatibility!.message,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: GhostColors.warning,
+                                ),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => SettingsScreen(
+                                      controller: widget.controller,
+                                      initialTabIndex: 3,
+                                    ),
+                                  ),
+                                );
+                              },
+                              child: const Text('Update'),
+                            ),
+                          ],
+                        ),
+                      ),
                     if (widget.controller.link.activeRole == LinkRole.host &&
                         widget.controller.link.phase !=
                             LinkConnectionPhase.idle)

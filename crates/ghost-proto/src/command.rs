@@ -36,6 +36,7 @@ pub const CMD_OTA_BEGIN: u8 = 0x1C;
 pub const CMD_OTA_CHUNK: u8 = 0x1D;
 pub const CMD_OTA_FINISH: u8 = 0x1E;
 pub const CMD_OTA_ABORT: u8 = 0x1F;
+pub const CMD_SET_CLIENT_VERSION: u8 = 0x20;
 
 pub const RESET_FLAG_PAIRING: u8 = 0x01;
 pub const RESET_FLAG_LED: u8 = 0x02;
@@ -124,6 +125,8 @@ pub struct OtaInfo {
     pub max_slot_size: u32,
     pub fw_major: u8,
     pub fw_minor: u8,
+    pub min_app_major: u8,
+    pub min_app_minor: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -334,6 +337,7 @@ pub enum AckStatus {
     UsbNotReady = 0x02,
     Aborted = 0x03,
     InvalidCommand = 0x04,
+    IncompatibleVersion = 0x05,
 }
 
 impl AckStatus {
@@ -344,6 +348,7 @@ impl AckStatus {
             0x02 => Some(Self::UsbNotReady),
             0x03 => Some(Self::Aborted),
             0x04 => Some(Self::InvalidCommand),
+            0x05 => Some(Self::IncompatibleVersion),
             _ => None,
         }
     }
@@ -409,6 +414,10 @@ pub enum Command<'a> {
     },
     OtaFinish,
     OtaAbort,
+    SetClientVersion {
+        app_major: u8,
+        app_minor: u8,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -729,8 +738,21 @@ pub fn decode_command(data: &[u8]) -> Result<Command<'_>, CodecError> {
             }
             Ok(Command::OtaAbort)
         }
+        CMD_SET_CLIENT_VERSION => {
+            if data.len() != 3 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::SetClientVersion {
+                app_major: data[1],
+                app_minor: data[2],
+            })
+        }
         _ => Err(CodecError::UnknownTag),
     }
+}
+
+pub fn encode_set_client_version(app_major: u8, app_minor: u8) -> [u8; 3] {
+    [CMD_SET_CLIENT_VERSION, app_major, app_minor]
 }
 
 pub fn encode_set_mouse_enabled(enabled: bool) -> [u8; 2] {
@@ -817,7 +839,7 @@ pub fn encode_fido_info_response(info: &FidoInfo) -> [u8; 10] {
     ]
 }
 
-pub fn encode_ota_info_response(info: &OtaInfo) -> [u8; 10] {
+pub fn encode_ota_info_response(info: &OtaInfo) -> [u8; 12] {
     let sz = info.max_slot_size.to_le_bytes();
     [
         RSP_OTA_INFO,
@@ -830,6 +852,8 @@ pub fn encode_ota_info_response(info: &OtaInfo) -> [u8; 10] {
         sz[3],
         info.fw_major,
         info.fw_minor,
+        info.min_app_major,
+        info.min_app_minor,
     ]
 }
 
@@ -1079,7 +1103,7 @@ pub fn decode_response(data: &[u8]) -> Result<Response<'_>, CodecError> {
             }))
         }
         RSP_OTA_INFO => {
-            if data.len() != 10 {
+            if data.len() != 10 && data.len() < 12 {
                 return Err(CodecError::InvalidLength);
             }
             Ok(Response::OtaInfo(OtaInfo {
@@ -1089,6 +1113,8 @@ pub fn decode_response(data: &[u8]) -> Result<Response<'_>, CodecError> {
                 max_slot_size: u32::from_le_bytes([data[4], data[5], data[6], data[7]]),
                 fw_major: data[8],
                 fw_minor: data[9],
+                min_app_major: if data.len() >= 12 { data[10] } else { 0 },
+                min_app_minor: if data.len() >= 12 { data[11] } else { 0 },
             }))
         }
         RSP_ERROR => {

@@ -63,6 +63,8 @@ class OtaInfo {
     required this.maxSlotSize,
     required this.fwMajor,
     required this.fwMinor,
+    this.minAppMajor = 0,
+    this.minAppMinor = 0,
   });
 
   final bool otaSupported;
@@ -71,6 +73,8 @@ class OtaInfo {
   final int maxSlotSize;
   final int fwMajor;
   final int fwMinor;
+  final int minAppMajor;
+  final int minAppMinor;
 
   String get boardName =>
       boardId == 1 ? 'ESP32-S3-Zero' : 'ESP32-S3-DevKitC-1';

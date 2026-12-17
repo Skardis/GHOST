@@ -13,14 +13,14 @@ use ghost_proto::{
         DriveMode, DriveState, FidoInfo, JigglerConfig, LedConfig, CMD_ABORT, CMD_CONSUMER_KEY,
         CMD_FIDO_DELETE_CRED, CMD_FIDO_RESPONSE, CMD_FIDO_SET_PIN, CMD_FIDO_SET_UV_CONFIG,
         CMD_OTA_ABORT, CMD_OTA_BEGIN, CMD_OTA_CHUNK, CMD_OTA_FINISH, CMD_PING, CMD_RESET_DONGLE,
-        CMD_SET_JIGGLER, CMD_SET_LED_CONFIG, CMD_SET_MOUSE_ENABLED, CMD_STORAGE_FORMAT,
-        CMD_STORAGE_WRITE_SECTOR, CMD_TYPE_KEYSTROKES, MAX_KEYSTROKES, RESET_FLAG_FIDO,
-        RESET_FLAG_LED, RESET_FLAG_PAIRING, RESET_FLAG_STORAGE, SECTOR_SIZE,
+        CMD_SET_CLIENT_VERSION, CMD_SET_JIGGLER, CMD_SET_LED_CONFIG, CMD_SET_MOUSE_ENABLED,
+        CMD_STORAGE_FORMAT, CMD_STORAGE_WRITE_SECTOR, CMD_TYPE_KEYSTROKES, MAX_KEYSTROKES,
+        RESET_FLAG_FIDO, RESET_FLAG_LED, RESET_FLAG_PAIRING, RESET_FLAG_STORAGE, SECTOR_SIZE,
     },
     crypto::{MSG_CLIENT_AUTH, MSG_CLIENT_DATA, MSG_CLIENT_HELLO, MSG_PAIR_HELLO},
     framing::{ChunkReassembler, FLAG_END, FLAG_START, MAX_MSG_LEN},
     session::{ServerSession, SessionError, AUTH_STATUS_FAILED, AUTH_STATUS_NOT_PAIRED},
-    FW_VERSION_MAJOR, FW_VERSION_MINOR,
+    FW_VERSION_MAJOR, FW_VERSION_MINOR, MIN_APP_VERSION_MAJOR, MIN_APP_VERSION_MINOR,
 };
 use heapless::{String as HeaplessString, Vec};
 use sha2::{Digest, Sha256};
@@ -503,6 +503,21 @@ fn enqueue_keystrokes(delay_ms: u8, count: u16, raw_pairs: &[u8]) -> AckStatus {
     }
 }
 
+fn is_version_exempt(cmd: &Command<'_>) -> bool {
+    matches!(
+        cmd,
+        Command::Ping
+            | Command::Abort
+            | Command::SetClientVersion { .. }
+            | Command::OtaInfo
+            | Command::OtaBegin { .. }
+            | Command::OtaChunk { .. }
+            | Command::OtaFinish
+            | Command::OtaAbort
+            | Command::ResetDongle(_)
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn process_protocol_message<P: PacketPool>(
     msg: &[u8],
@@ -610,6 +625,21 @@ async fn process_protocol_message<P: PacketPool>(
             };
 
             match decode_command(&plain[..plain_len]) {
+                Ok(Command::SetClientVersion {
+                    app_major,
+                    app_minor,
+                }) => {
+                    session.set_client_app_version(app_major, app_minor);
+                    let st = if session.is_client_app_compatible() {
+                        AckStatus::Ok
+                    } else {
+                        AckStatus::IncompatibleVersion
+                    };
+                    push_ack(&mut rsp_bytes, CMD_SET_CLIENT_VERSION, st);
+                }
+                Ok(ref cmd) if !is_version_exempt(cmd) && !session.is_client_app_compatible() => {
+                    push_ack(&mut rsp_bytes, plain[0], AckStatus::IncompatibleVersion);
+                }
                 Ok(Command::Ping) => {
                     push_ack(&mut rsp_bytes, CMD_PING, AckStatus::Ok);
                 }
@@ -1099,6 +1129,8 @@ async fn process_protocol_message<P: PacketPool>(
                             max_slot_size: 0,
                             fw_major: FW_VERSION_MAJOR,
                             fw_minor: FW_VERSION_MINOR,
+                            min_app_major: MIN_APP_VERSION_MAJOR,
+                            min_app_minor: MIN_APP_VERSION_MINOR,
                         })
                     };
                     rsp_bytes.extend_from_slice(&encode_ota_info_response(&info));

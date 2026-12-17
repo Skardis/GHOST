@@ -850,6 +850,15 @@ class GhostBleService {
     return s.getOtaInfo();
   }
 
+  Future<GhostAck> setClientVersion(
+    String deviceId,
+    int appMajor,
+    int appMinor,
+  ) async {
+    final s = await _ensureSession(deviceId);
+    return s.setClientVersion(appMajor, appMinor);
+  }
+
   Future<GhostAck> otaBegin(String deviceId, int totalSize, Uint8List sha256) async {
     final s = await _ensureSession(deviceId);
     return s.otaBegin(totalSize, sha256);

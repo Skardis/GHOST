@@ -42,6 +42,12 @@ class BleInternalSectorStore implements SectorStore {
   }
 }
 
+enum DongleCompatibility {
+  compatible,
+  firmwareTooOld,
+  appTooOld,
+}
+
 class AppController extends ChangeNotifier {
   AppController({
     GhostBleService? bleService,
@@ -157,6 +163,12 @@ class AppController extends ChangeNotifier {
   bool _noAppReleasePublished = false;
   bool get noAppReleasePublished => _noAppReleasePublished;
 
+  static const int minCompatibleFwMajor = 2;
+  static const int minCompatibleFwMinor = 0;
+
+  final Map<String, ({int major, int minor})> _fwVersionByDevice = {};
+  Timer? _updateCheckTimer;
+
   bool get hasAppUpdate =>
       _latestAppRelease != null && _latestAppRelease!.isNewerThan(_appVersion);
 
@@ -170,6 +182,86 @@ class AppController extends ChangeNotifier {
 
   bool get hasAnyFirmwareUpdate =>
       _otaInfoByDevice.keys.any(hasFirmwareUpdateFor);
+
+  bool get hasAnyUpdate => hasAnyFirmwareUpdate || hasAppUpdate;
+
+  bool get hasStableUpdate =>
+      (hasAnyFirmwareUpdate && !(_latestRelease?.isPreRelease ?? false)) ||
+      (hasAppUpdate && !(_latestAppRelease?.isPreRelease ?? false));
+
+  ({DongleCompatibility status, String? message}) compatibilityFor(
+    String deviceId,
+  ) {
+    final ota = _otaInfoByDevice[deviceId];
+    final fw = _fwVersionByDevice[deviceId];
+    final fwMajor = ota?.fwMajor ?? fw?.major;
+    final fwMinor = ota?.fwMinor ?? fw?.minor;
+    if (fwMajor != null && fwMinor != null) {
+      if (fwMajor < minCompatibleFwMajor ||
+          (fwMajor == minCompatibleFwMajor && fwMinor < minCompatibleFwMinor)) {
+        return (
+          status: DongleCompatibility.firmwareTooOld,
+          message:
+              'Dongle firmware v$fwMajor.$fwMinor is too old (app requires >= v$minCompatibleFwMajor.$minCompatibleFwMinor). Update firmware via OTA.',
+        );
+      }
+      if (ota != null && (ota.minAppMajor > 0 || ota.minAppMinor > 0)) {
+        final appTooOld = _appVersion.major < ota.minAppMajor ||
+            (_appVersion.major == ota.minAppMajor &&
+                _appVersion.minor < ota.minAppMinor);
+        if (appTooOld) {
+          return (
+            status: DongleCompatibility.appTooOld,
+            message:
+                'Dongle firmware v$fwMajor.$fwMinor requires GHOST App >= v${ota.minAppMajor}.${ota.minAppMinor} (installed v$_appVersion). Update the app.',
+          );
+        }
+      }
+    }
+    return (status: DongleCompatibility.compatible, message: null);
+  }
+
+  bool get hasAnyIncompatibleDongle => connectedDevices
+      .any((d) => compatibilityFor(d.id).status != DongleCompatibility.compatible);
+
+  ({DongleCompatibility status, String message})? get primaryIncompatibility {
+    for (final d in connectedDevices) {
+      final c = compatibilityFor(d.id);
+      if (c.status != DongleCompatibility.compatible && c.message != null) {
+        return (status: c.status, message: c.message!);
+      }
+    }
+    return null;
+  }
+
+  void _assertTargetsCompatible(Iterable<PairedGhostDevice> targets) {
+    for (final d in targets) {
+      final c = compatibilityFor(d.id);
+      if (c.status != DongleCompatibility.compatible) {
+        throw StateError(
+          c.message ?? 'Dongle and app versions are incompatible',
+        );
+      }
+    }
+  }
+
+  void startPeriodicUpdateChecks({bool checkImmediatelyIfStale = false}) {
+    _updateCheckTimer?.cancel();
+    _updateCheckTimer = Timer.periodic(const Duration(minutes: 30), (_) {
+      if (!_settings.autoCheckUpdates) return;
+      unawaited(checkLatestFirmwareRelease(silent: true));
+      unawaited(checkLatestAppRelease(silent: true));
+    });
+    if (checkImmediatelyIfStale && _settings.autoCheckUpdates) {
+      unawaited(checkLatestFirmwareRelease(silent: true));
+      unawaited(checkLatestAppRelease(silent: true));
+    }
+  }
+
+  void stopPeriodicUpdateChecks() {
+    _updateCheckTimer?.cancel();
+    _updateCheckTimer = null;
+  }
 
   GitHubFirmwareRelease? availableUpdateFor(String deviceId) =>
       hasFirmwareUpdateFor(deviceId) ? _latestRelease : null;
@@ -575,6 +667,7 @@ class AppController extends ChangeNotifier {
 
   void _onDeviceAuthenticated(String id, GhostAck ack) {
     _manuallyDisconnectedIds.remove(id);
+    _fwVersionByDevice[id] = (major: ack.fwMajor, minor: ack.fwMinor);
     final connectedIds = connectedDevices.map((d) => d.id).toSet();
     if (_selectedTargetIds.intersection(connectedIds).isEmpty) {
       _selectedTargetIds = {id};
@@ -598,6 +691,8 @@ class AppController extends ChangeNotifier {
 
   Future<void> disconnectDevice(String id) async {
     _manuallyDisconnectedIds.add(id);
+    _fwVersionByDevice.remove(id);
+    _otaInfoByDevice.remove(id);
     await ble.disconnectDevice(id);
     notifyListeners();
   }
@@ -629,6 +724,8 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> forgetDevice(String id) async {
+    _fwVersionByDevice.remove(id);
+    _otaInfoByDevice.remove(id);
     await ble.forgetPairedDevice(id);
     await refreshPairedDevices();
     _lastStatusMessage = 'Device removed';
@@ -642,6 +739,7 @@ class AppController extends ChangeNotifier {
     if (targets.isEmpty) {
       throw StateError('No GHOST Dongle selected');
     }
+    _assertTargetsCompatible(targets);
 
     _typingTimer?.cancel();
     _typingTimer = null;
@@ -680,6 +778,8 @@ class AppController extends ChangeNotifier {
               '${r.deviceName}: USB HID not connected to PC',
             GhostAckStatus.aborted => '${r.deviceName}: aborted',
             GhostAckStatus.invalidCommand => '${r.deviceName}: invalid command',
+            GhostAckStatus.incompatibleVersion =>
+              '${r.deviceName}: app/firmware version mismatch',
           };
         }
       } else {
@@ -755,6 +855,7 @@ class AppController extends ChangeNotifier {
     int wheel = 0,
     int pan = 0,
   }) async {
+    _assertTargetsCompatible(selectedTargets);
     await ble.sendMouseReportToTargets(
       targetIds: _selectedTargetIds,
       buttons: buttons,
@@ -770,6 +871,7 @@ class AppController extends ChangeNotifier {
     if (targets.isEmpty) {
       throw StateError('No GHOST Dongle selected');
     }
+    _assertTargetsCompatible(targets);
     return ble.sendConsumerKeyToTargets(targets: targets, usageId: usageId);
   }
 
@@ -778,6 +880,7 @@ class AppController extends ChangeNotifier {
     if (targets.isEmpty) {
       throw StateError('No GHOST Dongle selected');
     }
+    _assertTargetsCompatible(targets);
     return ble.sendKeystrokesToTargets(
       targets: targets,
       keystrokes: [HidKeystroke(modifier, keycode)],
@@ -798,6 +901,7 @@ class AppController extends ChangeNotifier {
     if (targets.isEmpty) {
       throw StateError('No GHOST Dongle paired');
     }
+    _assertTargetsCompatible(targets);
     final results = await ble.setJigglerToTargets(
       targets: targets,
       enabled: enabled,
@@ -1133,13 +1237,24 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _refreshDeviceOtaState(String deviceId) async {
+    late final OtaInfo info;
     try {
-      await getOtaInfo(deviceId);
+      info = await getOtaInfo(deviceId);
     } catch (_) {
       return;
     }
+    if (info.minAppMajor > 0 || info.minAppMinor > 0) {
+      try {
+        await ble.setClientVersion(
+          deviceId,
+          _appVersion.major,
+          _appVersion.minor,
+        );
+      } catch (_) {}
+    }
     if (_settings.autoCheckUpdates) {
-      await checkLatestFirmwareRelease(silent: true);
+      unawaited(checkLatestFirmwareRelease(silent: true));
+      unawaited(checkLatestAppRelease(silent: true));
     }
   }
 
@@ -1147,6 +1262,7 @@ class AppController extends ChangeNotifier {
     final id = deviceId ?? _primaryTargetId();
     final info = await ble.getOtaInfo(id);
     _otaInfoByDevice[id] = info;
+    _fwVersionByDevice[id] = (major: info.fwMajor, minor: info.fwMinor);
     notifyListeners();
     return info;
   }
@@ -1224,6 +1340,12 @@ class AppController extends ChangeNotifier {
 
   Future<FidoInfo> refreshFidoInfo([String? deviceId]) async {
     final id = deviceId ?? _primaryTargetId();
+    final compat = compatibilityFor(id);
+    if (compat.status != DongleCompatibility.compatible) {
+      throw StateError(
+        compat.message ?? 'Dongle and app versions are incompatible',
+      );
+    }
     final info = await ble.getFidoInfo(id);
     _fidoInfo = info;
     notifyListeners();
@@ -1314,6 +1436,14 @@ class AppController extends ChangeNotifier {
 
   Future<DriveState> setDriveMode(DriveMode mode, {int? diskSizeMb}) async {
     final targetId = _primaryTargetId();
+    if (mode != DriveMode.off) {
+      final compat = compatibilityFor(targetId);
+      if (compat.status != DongleCompatibility.compatible) {
+        throw StateError(
+          compat.message ?? 'Dongle and app versions are incompatible',
+        );
+      }
+    }
     final sizeMb = AppSettings.normalizeDriveCapacity(
       diskSizeMb ?? _settings.directWifiCapacityMb,
     );
@@ -1590,6 +1720,7 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _autoConnectRunning = false;
+    stopPeriodicUpdateChecks();
     _adapterStateSub?.cancel();
     _typingTimer?.cancel();
     _mouseSyncTimer?.cancel();

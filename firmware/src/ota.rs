@@ -57,6 +57,8 @@ pub fn query_ota_info(ks: &mut KeyStore<'_>) -> OtaInfo {
         max_slot_size: 0,
         fw_major: FW_VERSION_MAJOR,
         fw_minor: FW_VERSION_MINOR,
+        min_app_major: ghost_proto::MIN_APP_VERSION_MAJOR,
+        min_app_minor: ghost_proto::MIN_APP_VERSION_MINOR,
     };
 
     let Ok(mut ota) = OtaUpdater::new(ks.flash_mut(), &mut pt_buf) else {
@@ -78,6 +80,8 @@ pub fn query_ota_info(ks: &mut KeyStore<'_>) -> OtaInfo {
         max_slot_size,
         fw_major: FW_VERSION_MAJOR,
         fw_minor: FW_VERSION_MINOR,
+        min_app_major: ghost_proto::MIN_APP_VERSION_MAJOR,
+        min_app_minor: ghost_proto::MIN_APP_VERSION_MINOR,
     }
 }
 

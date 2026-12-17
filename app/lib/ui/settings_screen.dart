@@ -16,9 +16,14 @@ import 'presets_screen.dart';
 import 'widgets/layout_selector.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key, required this.controller});
+  const SettingsScreen({
+    super.key,
+    required this.controller,
+    this.initialTabIndex = 0,
+  });
 
   final AppController controller;
+  final int initialTabIndex;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -322,45 +327,151 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _openGithubSourceDialog(AppController ctrl) async {
+    final repoCtrl = TextEditingController(text: ctrl.settings.githubRepo);
+    final tokenCtrl = TextEditingController();
+    var isPrivate = ctrl.settings.githubRepoPrivate;
+    var clearToken = false;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('GitHub Releases Source'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: repoCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Repository (owner/repo or URL)',
+                    hintText: 'Skardis/GHOST',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('Private Repository'),
+                  subtitle: const Text(
+                    'Requires a fine-grained PAT with Contents: Read-only',
+                    style: TextStyle(fontSize: 11, color: GhostColors.textSecondary),
+                  ),
+                  value: isPrivate,
+                  onChanged: (v) => setDlg(() => isPrivate = v),
+                ),
+                if (isPrivate) ...[
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: tokenCtrl,
+                    obscureText: true,
+                    decoration: InputDecoration(
+                      labelText: 'GitHub PAT Token',
+                      hintText: (ctrl.hasGithubToken && !clearToken)
+                          ? 'Saved (leave blank to keep)'
+                          : 'github_pat_...',
+                    ),
+                  ),
+                  if (ctrl.hasGithubToken && !clearToken)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: () => setDlg(() => clearToken = true),
+                        child: const Text(
+                          'Remove saved token',
+                          style: TextStyle(color: GhostColors.danger, fontSize: 12),
+                        ),
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Save & Check'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final repoText = repoCtrl.text;
+    final tokenText = tokenCtrl.text;
+    repoCtrl.dispose();
+    tokenCtrl.dispose();
+
+    if (saved != true) return;
+    await ctrl.updateGithubSource(
+      repo: repoText,
+      isPrivate: isPrivate,
+      token: tokenText,
+      clearToken: clearToken,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 4,
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('Settings'),
-          bottom: const TabBar(
-            isScrollable: false,
-            indicatorColor: GhostColors.textPrimary,
-            labelColor: GhostColors.textPrimary,
-            unselectedLabelColor: GhostColors.textSecondary,
-            dividerColor: GhostColors.border,
-            labelStyle: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-            unselectedLabelStyle: TextStyle(fontSize: 13),
-            tabs: [
-              Tab(text: 'Hardware'),
-              Tab(text: 'Input'),
-              Tab(text: 'Account'),
-              Tab(text: 'Security'),
-            ],
-          ),
-        ),
-        body: ListenableBuilder(
-          listenable: widget.controller,
-          builder: (context, _) {
-            final ctrl = widget.controller;
-            final s = ctrl.settings;
-            return TabBarView(
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final ctrl = widget.controller;
+        final s = ctrl.settings;
+        final badgeColor =
+            ctrl.hasStableUpdate ? GhostColors.ready : GhostColors.warning;
+
+        return DefaultTabController(
+          length: 5,
+          initialIndex: widget.initialTabIndex.clamp(0, 4),
+          child: Scaffold(
+            appBar: AppBar(
+              title: const Text('Settings'),
+              bottom: TabBar(
+                isScrollable: true,
+                tabAlignment: TabAlignment.start,
+                indicatorColor: GhostColors.textPrimary,
+                labelColor: GhostColors.textPrimary,
+                unselectedLabelColor: GhostColors.textSecondary,
+                dividerColor: GhostColors.border,
+                labelStyle:
+                    const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                unselectedLabelStyle: const TextStyle(fontSize: 13),
+                tabs: [
+                  const Tab(text: 'Hardware'),
+                  const Tab(text: 'Input'),
+                  const Tab(text: 'Account'),
+                  Tab(
+                    child: Badge(
+                      isLabelVisible: ctrl.hasAnyUpdate,
+                      backgroundColor: badgeColor,
+                      smallSize: 7,
+                      offset: const Offset(10, -2),
+                      child: const Text('Updates'),
+                    ),
+                  ),
+                  const Tab(text: 'Security'),
+                ],
+              ),
+            ),
+            body: TabBarView(
               children: [
                 _buildHardwareTab(context, ctrl),
                 _buildInputTab(context, ctrl, s),
                 _buildAccountTab(context, ctrl, s),
+                _buildUpdatesTab(context, ctrl, s),
                 _buildSecurityTab(context, ctrl, s),
               ],
-            );
-          },
-        ),
-      ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -397,57 +508,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _buildHardwareTab(BuildContext context, AppController ctrl) {
     final pairedCount = ctrl.pairedDevices.length;
     final onlineCount = ctrl.ble.authenticatedIds.length;
-    final primaryInfo = ctrl.primaryOtaInfo;
-    final latestFw = ctrl.latestRelease;
-    final hasFwUpdate =
-        ctrl.hasAnyFirmwareUpdate && primaryInfo != null && latestFw != null;
-    final fwAccent =
-        (latestFw?.isPreRelease ?? false) ? GhostColors.warning : GhostColors.ready;
-
-    final String fwSubtitle;
-    Color fwSubColor = GhostColors.textSecondary;
-    if (hasFwUpdate) {
-      fwSubtitle =
-          'Update available: v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} → v${latestFw.version} (${primaryInfo.boardName})';
-      fwSubColor = fwAccent;
-    } else if (primaryInfo != null &&
-        latestFw != null &&
-        !latestFw.isNewerThan(primaryInfo.fwMajor, primaryInfo.fwMinor)) {
-      fwSubtitle =
-          'Up to date · v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} (${primaryInfo.boardName})';
-    } else if (primaryInfo != null) {
-      fwSubtitle =
-          'Firmware v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} · ${primaryInfo.boardName}';
-    } else {
-      fwSubtitle = 'Update GHOST Dongle firmware wirelessly over BLE';
-    }
-
-    final appRel = ctrl.latestAppRelease;
-    final hasAppUpd = ctrl.hasAppUpdate && appRel != null;
-    final appIsBeta = appRel?.isPreRelease ?? false;
-    final appAccent = appIsBeta ? GhostColors.warning : GhostColors.ready;
-
-    final String appSub;
-    Color appSubColor = GhostColors.textSecondary;
-    if (_appUpdating) {
-      final pct = _appUpdateTotal > 0
-          ? ((_appUpdateReceived * 100) ~/ _appUpdateTotal).clamp(0, 100)
-          : 0;
-      appSub = 'Downloading APK ($pct%)...';
-    } else if (_appUpdateHint != null) {
-      appSub = _appUpdateHint!;
-    } else if (hasAppUpd) {
-      appSub = 'Update available: v${ctrl.appVersion} → v${appRel.version}';
-      appSubColor = appAccent;
-    } else if (appRel != null) {
-      appSub = 'Up to date · v${ctrl.appVersion}';
-    } else if (ctrl.appReleaseError != null) {
-      appSub = ctrl.appReleaseError!;
-      appSubColor = GhostColors.danger;
-    } else {
-      appSub =
-          'GHOST App v${ctrl.appVersion} · GitHub (${ctrl.settings.githubRepo})';
-    }
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -517,42 +577,81 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 20),
-        _sectionHeader('Updates'),
-        const SizedBox(height: 8),
-        Card(
-          child: ListTile(
-            leading: const Icon(Icons.system_update_alt_rounded),
-            title: Row(
-              children: [
-                const Flexible(child: Text('Firmware Update (OTA)')),
-                if (latestFw != null && latestFw.isPreRelease) ...[
-                  const SizedBox(width: 8),
-                  _statusPill('PRE-RELEASE', GhostColors.warning),
-                ],
-              ],
-            ),
-            subtitle: Text(
-              fwSubtitle,
-              style: TextStyle(fontSize: 12, color: fwSubColor),
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (hasFwUpdate) ...[
-                  _statusPill('v${latestFw.version}', fwAccent),
-                  const SizedBox(width: 4),
-                ],
-                const Icon(Icons.chevron_right_rounded),
-              ],
-            ),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => OtaScreen(controller: ctrl),
-              ),
-            ),
-          ),
-        ),
+      ],
+    );
+  }
+
+  Widget _buildUpdatesTab(
+    BuildContext context,
+    AppController ctrl,
+    AppSettings s,
+  ) {
+    final primaryInfo = ctrl.primaryOtaInfo;
+    final latestFw = ctrl.latestRelease;
+    final hasFwUpdate =
+        ctrl.hasAnyFirmwareUpdate && primaryInfo != null && latestFw != null;
+    final fwAccent =
+        (latestFw?.isPreRelease ?? false) ? GhostColors.warning : GhostColors.ready;
+    final incompat = ctrl.primaryIncompatibility;
+
+    final String fwSubtitle;
+    Color fwSubColor = GhostColors.textSecondary;
+    if (incompat?.status == DongleCompatibility.firmwareTooOld) {
+      fwSubtitle = incompat!.message;
+      fwSubColor = GhostColors.warning;
+    } else if (hasFwUpdate) {
+      fwSubtitle =
+          'Update available: v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} → v${latestFw.version} (${primaryInfo.boardName})';
+      fwSubColor = fwAccent;
+    } else if (primaryInfo != null &&
+        latestFw != null &&
+        !latestFw.isNewerThan(primaryInfo.fwMajor, primaryInfo.fwMinor)) {
+      fwSubtitle =
+          'Up to date · v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} (${primaryInfo.boardName})';
+    } else if (primaryInfo != null) {
+      fwSubtitle =
+          'Firmware v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} · ${primaryInfo.boardName}';
+    } else if (ctrl.releaseCheckError != null) {
+      fwSubtitle = ctrl.releaseCheckError!;
+      fwSubColor = GhostColors.danger;
+    } else {
+      fwSubtitle = 'Update GHOST Dongle firmware wirelessly over BLE';
+    }
+
+    final appRel = ctrl.latestAppRelease;
+    final hasAppUpd = ctrl.hasAppUpdate && appRel != null;
+    final appIsBeta = appRel?.isPreRelease ?? false;
+    final appAccent = appIsBeta ? GhostColors.warning : GhostColors.ready;
+
+    final String appSub;
+    Color appSubColor = GhostColors.textSecondary;
+    if (_appUpdating) {
+      final pct = _appUpdateTotal > 0
+          ? ((_appUpdateReceived * 100) ~/ _appUpdateTotal).clamp(0, 100)
+          : 0;
+      appSub = 'Downloading APK ($pct%)...';
+    } else if (_appUpdateHint != null) {
+      appSub = _appUpdateHint!;
+    } else if (incompat?.status == DongleCompatibility.appTooOld) {
+      appSub = incompat!.message;
+      appSubColor = GhostColors.warning;
+    } else if (hasAppUpd) {
+      appSub = 'Update available: v${ctrl.appVersion} → v${appRel.version}';
+      appSubColor = appAccent;
+    } else if (appRel != null) {
+      appSub = 'Up to date · v${ctrl.appVersion}';
+    } else if (ctrl.appReleaseError != null) {
+      appSub = ctrl.appReleaseError!;
+      appSubColor = GhostColors.danger;
+    } else {
+      appSub =
+          'GHOST App v${ctrl.appVersion} · GitHub (${s.githubRepo})';
+    }
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _sectionHeader('Software & Firmware Updates'),
         const SizedBox(height: 8),
         Card(
           child: Column(
@@ -622,6 +721,131 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
             ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.system_update_alt_rounded),
+            title: Row(
+              children: [
+                const Flexible(child: Text('Firmware Update (OTA)')),
+                if (latestFw != null && latestFw.isPreRelease) ...[
+                  const SizedBox(width: 8),
+                  _statusPill('PRE-RELEASE', GhostColors.warning),
+                ],
+              ],
+            ),
+            subtitle: Text(
+              fwSubtitle,
+              style: TextStyle(fontSize: 12, color: fwSubColor),
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (hasFwUpdate) ...[
+                  _statusPill('v${latestFw.version}', fwAccent),
+                  const SizedBox(width: 4),
+                ],
+                if (ctrl.checkingRelease)
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                else
+                  IconButton(
+                    tooltip: 'Check for firmware update',
+                    onPressed: () =>
+                        ctrl.checkLatestFirmwareRelease(force: true),
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+                const Icon(Icons.chevron_right_rounded),
+              ],
+            ),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => OtaScreen(controller: ctrl),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: (ctrl.checkingAppRelease || ctrl.checkingRelease)
+                ? null
+                : () async {
+                    await Future.wait([
+                      ctrl.checkLatestAppRelease(force: true),
+                      ctrl.checkLatestFirmwareRelease(force: true),
+                    ]);
+                  },
+            icon: const Icon(Icons.sync_rounded, size: 18),
+            label: const Text('Check App & Firmware Now'),
+          ),
+        ),
+        const Divider(height: 32),
+        _sectionHeader('Update Settings & GitHub Source'),
+        const SizedBox(height: 4),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Auto-check GitHub releases'),
+          subtitle: const Text(
+            'Checks App & Firmware on startup and every 30 minutes.',
+            style: TextStyle(
+              fontSize: 12,
+              color: GhostColors.textSecondary,
+            ),
+          ),
+          value: s.autoCheckUpdates,
+          onChanged: (val) => ctrl.updateSettings(
+            s.copyWith(autoCheckUpdates: val),
+          ),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Row(
+            children: [
+              const Flexible(child: Text('Include Pre-releases (Beta)')),
+              const SizedBox(width: 8),
+              _statusPill('BETA', GhostColors.warning),
+            ],
+          ),
+          subtitle: const Text(
+            'Show beta/pre-release app & firmware updates highlighted in orange.',
+            style: TextStyle(
+              fontSize: 12,
+              color: GhostColors.textSecondary,
+            ),
+          ),
+          value: s.includePreReleases,
+          onChanged: (val) => ctrl.updateSettings(
+            s.copyWith(includePreReleases: val),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: Icon(
+              s.githubRepoPrivate ? Icons.lock_outline_rounded : Icons.public_rounded,
+            ),
+            title: const Text('GitHub Repository'),
+            subtitle: Text(
+              s.githubRepoPrivate
+                  ? '${s.githubRepo} · Private (${ctrl.hasGithubToken ? "PAT saved" : "No PAT token"})'
+                  : '${s.githubRepo} · Public',
+              style: const TextStyle(
+                fontSize: 12,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            trailing: TextButton(
+              onPressed: () => _openGithubSourceDialog(ctrl),
+              child: const Text('Configure'),
+            ),
+            onTap: () => _openGithubSourceDialog(ctrl),
           ),
         ),
       ],
@@ -1104,45 +1328,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             }
             await ctrl.updateSettings(s.copyWith(appLockEnabled: val));
           },
-        ),
-        const Divider(height: 32),
-        _sectionHeader('Updates & Beta Channel'),
-        const SizedBox(height: 4),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Row(
-            children: [
-              const Flexible(child: Text('Include Pre-releases (Beta)')),
-              const SizedBox(width: 8),
-              _statusPill('BETA', GhostColors.warning),
-            ],
-          ),
-          subtitle: const Text(
-            'Show beta/pre-release app & firmware updates highlighted in orange.',
-            style: TextStyle(
-              fontSize: 12,
-              color: GhostColors.textSecondary,
-            ),
-          ),
-          value: s.includePreReleases,
-          onChanged: (val) => ctrl.updateSettings(
-            s.copyWith(includePreReleases: val),
-          ),
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Auto-check GitHub releases'),
-          subtitle: const Text(
-            'Checks for new App & Firmware versions in the background.',
-            style: TextStyle(
-              fontSize: 12,
-              color: GhostColors.textSecondary,
-            ),
-          ),
-          value: s.autoCheckUpdates,
-          onChanged: (val) => ctrl.updateSettings(
-            s.copyWith(autoCheckUpdates: val),
-          ),
         ),
         const Divider(height: 32),
         _sectionHeader('Danger Zone', color: GhostColors.danger),

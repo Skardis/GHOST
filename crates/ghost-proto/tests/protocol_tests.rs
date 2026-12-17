@@ -541,14 +541,50 @@ fn cbor_and_fido_drive_roundtrip() {
         active_slot: 0,
         board_id: 1,
         max_slot_size: 0x14_0000,
-        fw_major: 1,
-        fw_minor: 6,
+        fw_major: 2,
+        fw_minor: 0,
+        min_app_major: 2,
+        min_app_minor: 0,
     };
     let ota_info_bytes = encode_ota_info_response(&ota_info);
+    assert_eq!(ota_info_bytes.len(), 12);
     assert_eq!(
         decode_response(&ota_info_bytes).unwrap(),
         Response::OtaInfo(ota_info)
     );
+
+    // Legacy 10-byte RSP_OTA_INFO still decodes with min_app = 0.0
+    assert_eq!(
+        decode_response(&ota_info_bytes[..10]).unwrap(),
+        Response::OtaInfo(OtaInfo {
+            min_app_major: 0,
+            min_app_minor: 0,
+            ..ota_info
+        })
+    );
+
+    // Client version negotiation & compatibility gate
+    let ver_cmd = ghost_proto::command::encode_set_client_version(2, 1);
+    assert_eq!(
+        decode_command(&ver_cmd).unwrap(),
+        Command::SetClientVersion {
+            app_major: 2,
+            app_minor: 1,
+        }
+    );
+    assert_eq!(
+        AckStatus::from_u8(0x05),
+        Some(AckStatus::IncompatibleVersion)
+    );
+
+    let mut srv = ServerSession::new();
+    assert!(!srv.is_client_app_compatible());
+    srv.set_client_app_version(1, 9);
+    assert!(!srv.is_client_app_compatible());
+    srv.set_client_app_version(2, 0);
+    assert!(srv.is_client_app_compatible());
+    srv.set_client_app_version(2, 1);
+    assert!(srv.is_client_app_compatible());
 
     let sec = [0x42u8; SECTOR_SIZE];
     let mut sec_buf: Vec<u8, 600> = Vec::new();

@@ -1,11 +1,14 @@
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::crypto::{
-    compute_transcript, constant_time_eq_32, decrypt_frame, derive_pairing_material,
-    derive_session_material, encrypt_frame, x25519_dh, x25519_public_key, CryptoError,
-    SecretKey32, SessionKeys, DIR_CLIENT_TO_SERVER, DIR_SERVER_TO_CLIENT, MSG_AUTH_RESULT,
-    MSG_CLIENT_AUTH, MSG_CLIENT_DATA, MSG_CLIENT_HELLO, MSG_PAIR_COMPLETE, MSG_PAIR_HELLO,
-    MSG_PAIR_REPLY, MSG_SERVER_DATA, MSG_SERVER_HELLO,
+use crate::{
+    crypto::{
+        compute_transcript, constant_time_eq_32, decrypt_frame, derive_pairing_material,
+        derive_session_material, encrypt_frame, x25519_dh, x25519_public_key, CryptoError,
+        SecretKey32, SessionKeys, DIR_CLIENT_TO_SERVER, DIR_SERVER_TO_CLIENT, MSG_AUTH_RESULT,
+        MSG_CLIENT_AUTH, MSG_CLIENT_DATA, MSG_CLIENT_HELLO, MSG_PAIR_COMPLETE, MSG_PAIR_HELLO,
+        MSG_PAIR_REPLY, MSG_SERVER_DATA, MSG_SERVER_HELLO,
+    },
+    MIN_APP_VERSION_MAJOR, MIN_APP_VERSION_MINOR,
 };
 
 pub const AUTH_STATUS_OK: u8 = 0x00;
@@ -53,6 +56,7 @@ enum ServerState {
 /// Server-side (ESP32-S3) GHOST v1 session state machine.
 pub struct ServerSession {
     state: ServerState,
+    client_app_version: Option<(u8, u8)>,
 }
 
 impl Default for ServerSession {
@@ -65,6 +69,7 @@ impl ServerSession {
     pub const fn new() -> Self {
         Self {
             state: ServerState::Idle,
+            client_app_version: None,
         }
     }
 
@@ -83,9 +88,27 @@ impl ServerSession {
         }
     }
 
+    pub fn set_client_app_version(&mut self, major: u8, minor: u8) {
+        self.client_app_version = Some((major, minor));
+    }
+
+    pub fn client_app_version(&self) -> Option<(u8, u8)> {
+        self.client_app_version
+    }
+
+    pub fn is_client_app_compatible(&self) -> bool {
+        if MIN_APP_VERSION_MAJOR == 0 && MIN_APP_VERSION_MINOR == 0 {
+            return true;
+        }
+        self.client_app_version
+            .map(|v| v >= (MIN_APP_VERSION_MAJOR, MIN_APP_VERSION_MINOR))
+            .unwrap_or(false)
+    }
+
     /// Resets and zeroizes any active or pending session state.
     pub fn reset(&mut self) {
         self.state = ServerState::Idle;
+        self.client_app_version = None;
     }
 
     /// Handles `0x20 PairHello` `[0x20 | phone_ephem_pk(32)]`.
@@ -109,6 +132,7 @@ impl ServerSession {
         let esp_pk = x25519_public_key(&esp_ephem_sk);
         let (sas_code, pending_psk) = derive_pairing_material(&ecdh, &phone_pk, &esp_pk);
 
+        self.client_app_version = None;
         self.state = ServerState::PairingPending {
             sas_code,
             pending_psk,
@@ -162,6 +186,7 @@ impl ServerSession {
         let transcript = compute_transcript(&c_pk, &c_nonce, &s_pk, &s_nonce);
         let (keys, server_auth, client_auth) = derive_session_material(&ecdh, psk, &transcript);
 
+        self.client_app_version = None;
         self.state = ServerState::AwaitingClientAuth {
             expected_client_auth: client_auth,
             pending_keys: keys,

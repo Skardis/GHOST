@@ -1110,8 +1110,10 @@ class _LinkScreenState extends State<LinkScreen> {
                   onPressed: () {
                     Navigator.of(context).push(
                       MaterialPageRoute<void>(
-                        builder: (_) =>
-                            SettingsScreen(controller: widget.controller),
+                        builder: (_) => SettingsScreen(
+                          controller: widget.controller,
+                          initialTabIndex: 3,
+                        ),
                       ),
                     );
                   },
