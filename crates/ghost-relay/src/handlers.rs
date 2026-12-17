@@ -22,6 +22,7 @@ use crate::models::{
     PendingInviteDto, RegisterReq, ResendCodeReq, RespondSessionReq, RespondSessionResp,
     UpdatePermissionsReq, UpdatePermissionsResp, UserDto, VerifyEmailReq,
 };
+use crate::version::VersionPolicyService;
 use crate::ws::HubState;
 
 #[derive(Clone, Default)]
@@ -56,6 +57,7 @@ pub struct AppState {
     pub rate_limiter: RateLimiter,
     pub resend_api_key: Option<String>,
     pub email_from: String,
+    pub version_policy: VersionPolicyService,
 }
 
 pub type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -162,6 +164,7 @@ fn require_user(state: &AppState, headers: &HeaderMap) -> Result<(UserDto, Strin
 }
 
 pub async fn health(State(state): State<AppState>) -> Json<HealthResp> {
+    let version_policy = state.version_policy.resolve().await;
     Json(HealthResp {
         ok: true,
         server: "ghost-relay-rust",
@@ -170,6 +173,8 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResp> {
         access_key_required: state.access_key.is_some(),
         registration_open: state.allow_registration,
         email_verification_required: state.resend_api_key.is_some(),
+        min_app_version: version_policy.required_version.clone(),
+        version_policy,
     })
 }
 

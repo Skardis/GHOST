@@ -9,6 +9,7 @@ import '../link/link_crypto.dart';
 import '../link/link_models.dart';
 import '../main.dart';
 import '../state/app_controller.dart';
+import 'settings_screen.dart';
 import 'widgets/layout_selector.dart';
 import 'widgets/qr_code_view.dart';
 
@@ -362,6 +363,10 @@ class _LinkScreenState extends State<LinkScreen> {
           return ListView(
             padding: const EdgeInsets.all(16),
             children: [
+              if (link.updateRequiredMessage != null) ...[
+                _buildUpdateRequiredCard(link),
+                const SizedBox(height: 16),
+              ],
               if (link.activeRole == LinkRole.host &&
                   link.phase != LinkConnectionPhase.idle) ...[
                 _buildActiveHostCard(link),
@@ -1066,6 +1071,85 @@ class _LinkScreenState extends State<LinkScreen> {
     );
   }
 
+  Widget _buildUpdateRequiredCard(LinkController link) {
+    return Card(
+      color: GhostColors.surfaceHigh,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: GhostColors.warning),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Icon(Icons.system_update_rounded,
+                    color: GhostColors.warning, size: 20),
+                SizedBox(width: 8),
+                Text(
+                  'App Update Required',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: GhostColors.warning,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              link.updateRequiredMessage ?? 'Please update GHOST App.',
+              style: const TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                FilledButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            SettingsScreen(controller: widget.controller),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.download_rounded, size: 16),
+                  label: const Text('Open App Update'),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: link.busy
+                      ? null
+                      : () => link.syncNow(checkInboxHealth: true),
+                  child: const Text('Retry'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _formatVersionPolicy(LinkVersionPolicy p) {
+    if (p.status == 'disabled' || p.mode == 'disabled') {
+      return 'App version check: Disabled (any version allowed)';
+    }
+    if (p.status == 'github_auth_required') {
+      return 'App version check: GitHub token needed for private repo (${p.repo})';
+    }
+    if (p.status != 'enforcing' || p.requiredVersion == null) {
+      return 'App version check: ${p.status} (${p.mode})';
+    }
+    final op = p.match == 'exact' ? '==' : '>=';
+    final preNote = p.match == 'exact'
+        ? 'exact match'
+        : (p.allowPrereleaseClients ? 'betas allowed' : 'stable only');
+    return 'Required app: $op v${p.requiredVersion} · $preNote · source: ${p.mode}';
+  }
+
   Widget _buildServerTab(LinkController link) {
     final health = link.healthInfo;
     return Column(
@@ -1182,6 +1266,16 @@ class _LinkScreenState extends State<LinkScreen> {
                       color: GhostColors.ready,
                     ),
                   ),
+                  if (health.versionPolicy != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      _formatVersionPolicy(health.versionPolicy!),
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: GhostColors.textSecondary,
+                      ),
+                    ),
+                  ],
                 ],
               ],
             ),

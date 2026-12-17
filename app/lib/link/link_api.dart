@@ -6,20 +6,28 @@ import 'package:http/http.dart' as http;
 import 'link_models.dart';
 
 class LinkApiException implements Exception {
-  LinkApiException(this.message, {this.statusCode, this.code});
+  LinkApiException(
+    this.message, {
+    this.statusCode,
+    this.code,
+    this.requiredVersion,
+  });
 
   final String message;
   final int? statusCode;
   final String? code;
+  final String? requiredVersion;
 
   @override
   String toString() => message;
 }
 
 class LinkApiClient {
-  LinkApiClient({http.Client? client}) : _http = client ?? http.Client();
+  LinkApiClient({http.Client? client, this.appVersion})
+      : _http = client ?? http.Client();
 
   final http.Client _http;
+  String? appVersion;
   static const Duration _timeout = Duration(seconds: 12);
 
   static String normalizeBaseUrl(String raw) {
@@ -72,6 +80,8 @@ class LinkApiClient {
         'X-Session-Token': sessionToken,
       if (accessKey != null && accessKey.trim().isNotEmpty)
         'X-Ghost-Key': accessKey.trim(),
+      if (appVersion != null && appVersion!.trim().isNotEmpty)
+        'X-Ghost-App-Version': appVersion!.trim(),
     };
 
     late http.Response res;
@@ -108,6 +118,7 @@ class LinkApiClient {
         msg,
         statusCode: res.statusCode,
         code: decoded['error'] as String?,
+        requiredVersion: decoded['requiredVersion'] as String?,
       );
     }
     return decoded;
@@ -464,7 +475,12 @@ class LinkApiClient {
 
   Future<WebSocket> connectInboxWs(String baseUrl, String bearerToken) async {
     final wsBase = httpToWsBase(baseUrl);
-    final url = '$wsBase/ws/inbox?token=${Uri.encodeQueryComponent(bearerToken)}';
+    final ver = appVersion?.trim();
+    final verQ = (ver != null && ver.isNotEmpty)
+        ? '&v=${Uri.encodeQueryComponent(ver)}'
+        : '';
+    final url =
+        '$wsBase/ws/inbox?token=${Uri.encodeQueryComponent(bearerToken)}$verQ';
     final ws = await WebSocket.connect(url).timeout(_timeout);
     ws.pingInterval = const Duration(seconds: 20);
     return ws;

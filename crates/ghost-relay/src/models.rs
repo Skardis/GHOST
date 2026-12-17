@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::version::VersionPolicyState;
+
 pub const ALLOWED_SCOPES: &[&str] = &["type"];
 pub const MAX_WS_TEXT_BYTES: usize = 65536;
 
@@ -255,4 +257,6 @@ pub struct HealthResp {
     pub access_key_required: bool,
     pub registration_open: bool,
     pub email_verification_required: bool,
+    pub min_app_version: Option<String>,
+    pub version_policy: VersionPolicyState,
 }

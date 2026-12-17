@@ -320,6 +320,39 @@ class LinkCapabilities {
   }
 }
 
+class LinkVersionPolicy {
+  const LinkVersionPolicy({
+    required this.mode,
+    this.requiredVersion,
+    this.match = 'gte',
+    this.allowPrereleaseClients = false,
+    this.latestIncludePrerelease = false,
+    this.repo = 'Skardis/GHOST',
+    this.status = 'disabled',
+  });
+
+  final String mode;
+  final String? requiredVersion;
+  final String match;
+  final bool allowPrereleaseClients;
+  final bool latestIncludePrerelease;
+  final String repo;
+  final String status;
+
+  factory LinkVersionPolicy.fromJson(Map<String, dynamic> json) {
+    return LinkVersionPolicy(
+      mode: (json['mode'] as String?) ?? 'disabled',
+      requiredVersion: json['requiredVersion'] as String?,
+      match: (json['match'] as String?) ?? 'gte',
+      allowPrereleaseClients: (json['allowPrereleaseClients'] as bool?) ?? false,
+      latestIncludePrerelease:
+          (json['latestIncludePrerelease'] as bool?) ?? false,
+      repo: (json['repo'] as String?) ?? 'Skardis/GHOST',
+      status: (json['status'] as String?) ?? 'disabled',
+    );
+  }
+}
+
 class LinkHealthInfo {
   const LinkHealthInfo({
     required this.ok,
@@ -329,6 +362,8 @@ class LinkHealthInfo {
     this.accessKeyRequired = false,
     this.registrationOpen = true,
     this.emailVerificationRequired = false,
+    this.minAppVersion,
+    this.versionPolicy,
   });
 
   final bool ok;
@@ -338,8 +373,11 @@ class LinkHealthInfo {
   final bool accessKeyRequired;
   final bool registrationOpen;
   final bool emailVerificationRequired;
+  final String? minAppVersion;
+  final LinkVersionPolicy? versionPolicy;
 
   factory LinkHealthInfo.fromJson(Map<String, dynamic> json) {
+    final rawPolicy = json['versionPolicy'];
     return LinkHealthInfo(
       ok: (json['ok'] as bool?) ?? false,
       server: (json['server'] as String?) ?? 'unknown',
@@ -349,6 +387,10 @@ class LinkHealthInfo {
       registrationOpen: (json['registrationOpen'] as bool?) ?? true,
       emailVerificationRequired:
           (json['emailVerificationRequired'] as bool?) ?? false,
+      minAppVersion: json['minAppVersion'] as String?,
+      versionPolicy: rawPolicy is Map<String, dynamic>
+          ? LinkVersionPolicy.fromJson(rawPolicy)
+          : null,
     );
   }
 }

@@ -15,6 +15,7 @@ import {
   verifyPassword,
 } from './auth';
 import { Env, PresenceStatus, SessionRow, UserDto } from './types';
+import { checkClientVersion, resolveVersionPolicy } from './version';
 
 export { InboxHub } from './inbox_do';
 export { SessionRelay } from './session_do';
@@ -32,7 +33,8 @@ const SECURITY_HEADERS: Record<string, string> = {
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Session-Token, X-Ghost-Key',
+  'Access-Control-Allow-Headers':
+    'Content-Type, Authorization, X-Session-Token, X-Ghost-Key, X-Ghost-App-Version',
 };
 
 function jsonResp(
@@ -234,6 +236,7 @@ export default {
 
     try {
       if (method === 'GET' && path === '/api/v1/health') {
+        const versionPolicy = await resolveVersionPolicy(env);
         return jsonResp({
           ok: true,
           server: 'ghost-relay-cloudflare',
@@ -242,7 +245,28 @@ export default {
           accessKeyRequired: Boolean(env.GHOST_ACCESS_KEY?.trim()),
           registrationOpen: env.ALLOW_REGISTRATION !== 'false',
           emailVerificationRequired: Boolean(env.RESEND_API_KEY?.trim()),
+          minAppVersion: versionPolicy.requiredVersion,
+          versionPolicy,
         });
+      }
+
+      if (path.startsWith('/api/v1/') || path === '/ws/inbox') {
+        const versionPolicy = await resolveVersionPolicy(env);
+        const clientVer =
+          request.headers.get('X-Ghost-App-Version') ?? url.searchParams.get('v');
+        const check = checkClientVersion(versionPolicy, clientVer);
+        if (!check.ok) {
+          return jsonResp(
+            {
+              error: 'APP_UPDATE_REQUIRED',
+              message: check.message ?? 'Please update GHOST App',
+              requiredVersion: check.requiredVersion ?? null,
+              match: check.match ?? 'gte',
+              allowPrereleaseClients: check.allowPrereleaseClients ?? false,
+            },
+            426,
+          );
+        }
       }
 
       if (method === 'POST' && path === '/api/v1/auth/register') {

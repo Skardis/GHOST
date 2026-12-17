@@ -329,6 +329,14 @@ class AppController extends ChangeNotifier {
     );
     await loadPresets();
     await refreshPairedDevices();
+    final nativeVer = await NativeBridge.getAppVersion();
+    if (nativeVer != null) {
+      final parsed = AppVersion.tryParse(nativeVer.versionName);
+      if (parsed != null) {
+        _appVersion = parsed;
+      }
+    }
+    link.setAppVersion(_appVersion.toString());
     await link.init();
     try {
       final token = await _secureStorage.read(key: _secureGithubTokenKey);
@@ -337,13 +345,6 @@ class AppController extends ChangeNotifier {
           : null;
     } catch (_) {
       _githubToken = null;
-    }
-    final nativeVer = await NativeBridge.getAppVersion();
-    if (nativeVer != null) {
-      final parsed = AppVersion.tryParse(nativeVer.versionName);
-      if (parsed != null) {
-        _appVersion = parsed;
-      }
     }
 
     if (_settings.autoCheckUpdates) {

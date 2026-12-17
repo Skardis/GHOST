@@ -6,6 +6,12 @@ export interface Env {
   ALLOW_REGISTRATION?: string;
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
+  REQUIRED_APP_VERSION?: string;
+  APP_VERSION_MATCH?: string;
+  LATEST_INCLUDE_PRERELEASE?: string;
+  ALLOW_PRERELEASE_CLIENTS?: string;
+  VERSION_CHECK_REPO?: string;
+  GITHUB_TOKEN?: string;
 }
 
 export interface UserDto {

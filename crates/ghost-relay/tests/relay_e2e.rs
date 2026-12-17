@@ -491,3 +491,159 @@ async fn email_otp_verification_flow() {
         .unwrap();
     assert_eq!(login_after.status(), 200);
 }
+
+#[tokio::test]
+async fn app_version_policy_enforcement() {
+    use ghost_relay::init_state_with_version_config;
+    use ghost_relay::version::{VersionConfig, VersionMatchMode};
+
+    // 1. GTE + stable clients only: blocks 1.0.9 and 1.2.0-beta.1, allows 1.1.0 & 1.2.0
+    let state_stable = init_state_with_version_config(
+        ":memory:",
+        None,
+        true,
+        VersionConfig {
+            required_app_version: "1.1.0".into(),
+            match_mode: VersionMatchMode::Gte,
+            latest_include_prerelease: false,
+            allow_prerelease_clients: false,
+            repo: "Skardis/GHOST".into(),
+            github_token: None,
+        },
+    )
+    .expect("in-memory sqlite");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, build_router(state_stable)).await;
+    });
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let client = reqwest::Client::new();
+
+    // Health always returns 200 with versionPolicy
+    let health: Value = client
+        .get(format!("{base}/api/v1/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["minAppVersion"], "1.1.0");
+    assert_eq!(health["versionPolicy"]["status"], "enforcing");
+    assert_eq!(health["versionPolicy"]["match"], "gte");
+    assert_eq!(health["versionPolicy"]["allowPrereleaseClients"], false);
+
+    let pk = fake_pub_key(0x55);
+    let old_client = client
+        .post(format!("{base}/api/v1/rooms"))
+        .header("X-Ghost-App-Version", "1.0.9")
+        .json(&json!({ "hostName": "Old", "hostPublicKey": pk }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(old_client.status(), 426);
+
+    let beta_client = client
+        .post(format!("{base}/api/v1/rooms"))
+        .header("X-Ghost-App-Version", "1.2.0-beta.1")
+        .json(&json!({ "hostName": "Beta", "hostPublicKey": pk }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(beta_client.status(), 426);
+
+    let ok_client = client
+        .post(format!("{base}/api/v1/rooms"))
+        .header("X-Ghost-App-Version", "1.1.0")
+        .json(&json!({ "hostName": "Stable", "hostPublicKey": pk }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_client.status(), 201);
+
+    // 2. GTE + allow_prerelease_clients = true (required 1.1.0-beta.5)
+    let state_beta = init_state_with_version_config(
+        ":memory:",
+        None,
+        true,
+        VersionConfig {
+            required_app_version: "1.1.0-beta.5".into(),
+            match_mode: VersionMatchMode::Gte,
+            latest_include_prerelease: true,
+            allow_prerelease_clients: true,
+            repo: "Skardis/GHOST".into(),
+            github_token: None,
+        },
+    )
+    .expect("in-memory sqlite");
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr2 = listener2.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener2, build_router(state_beta)).await;
+    });
+    let base2 = format!("http://127.0.0.1:{}", addr2.port());
+
+    let older_beta = client
+        .post(format!("{base2}/api/v1/rooms"))
+        .header("X-Ghost-App-Version", "1.1.0-beta.4")
+        .json(&json!({ "hostName": "OldBeta", "hostPublicKey": pk }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(older_beta.status(), 426);
+
+    let newer_beta = client
+        .post(format!("{base2}/api/v1/rooms"))
+        .header("X-Ghost-App-Version", "1.1.0-beta.6")
+        .json(&json!({ "hostName": "NewBeta", "hostPublicKey": pk }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(newer_beta.status(), 201);
+
+    // 3. EXACT mode: allows only 1.1.0, blocks 1.0.9 and 1.1.1
+    let state_exact = init_state_with_version_config(
+        ":memory:",
+        None,
+        true,
+        VersionConfig {
+            required_app_version: "1.1.0".into(),
+            match_mode: VersionMatchMode::Exact,
+            latest_include_prerelease: false,
+            allow_prerelease_clients: false,
+            repo: "Skardis/GHOST".into(),
+            github_token: None,
+        },
+    )
+    .expect("in-memory sqlite");
+    let listener3 = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr3 = listener3.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener3, build_router(state_exact)).await;
+    });
+    let base3 = format!("http://127.0.0.1:{}", addr3.port());
+
+    assert_eq!(
+        client
+            .post(format!("{base3}/api/v1/rooms"))
+            .header("X-Ghost-App-Version", "1.1.1")
+            .json(&json!({ "hostName": "Newer", "hostPublicKey": pk }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        426
+    );
+    assert_eq!(
+        client
+            .post(format!("{base3}/api/v1/rooms"))
+            .header("X-Ghost-App-Version", "1.1.0")
+            .json(&json!({ "hostName": "Exact", "hostPublicKey": pk }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        201
+    );
+}

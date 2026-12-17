@@ -172,6 +172,19 @@ class LinkController extends ChangeNotifier {
   String? _lastError;
   String? get lastError => _lastError;
 
+  String? _updateRequiredMessage;
+  String? get updateRequiredMessage => _updateRequiredMessage;
+
+  String? _requiredAppVersion;
+  String? get requiredAppVersion => _requiredAppVersion;
+
+  void setAppVersion(String version) {
+    final trimmed = version.trim();
+    if (trimmed.isNotEmpty) {
+      _api.appVersion = trimmed;
+    }
+  }
+
   bool _busy = false;
   bool get busy => _busy;
 
@@ -234,6 +247,27 @@ class LinkController extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool _handleApiError(Object error) {
+    if (error is LinkApiException &&
+        (error.statusCode == 426 || error.code == 'APP_UPDATE_REQUIRED')) {
+      _updateRequiredMessage = error.message;
+      _requiredAppVersion = error.requiredVersion;
+      _inboxReconnectTimer?.cancel();
+      _inboxReconnectTimer = null;
+      unawaited(_closeInboxWs());
+      notifyListeners();
+      return true;
+    }
+    return false;
+  }
+
+  void _clearUpdateRequired() {
+    if (_updateRequiredMessage != null || _requiredAppVersion != null) {
+      _updateRequiredMessage = null;
+      _requiredAppVersion = null;
+    }
+  }
+
   Future<void> _restoreAccountSilently() async {
     final tok = _authToken;
     if (tok == null || _serverUrl.isEmpty) return;
@@ -242,6 +276,7 @@ class LinkController extends ChangeNotifier {
       await refreshFriends();
       unawaited(_connectInboxWs());
     } on LinkApiException catch (e) {
+      if (_handleApiError(e)) return;
       if (e.statusCode == 401) {
         _authToken = null;
         _currentUser = null;
@@ -263,6 +298,7 @@ class LinkController extends ChangeNotifier {
     _serverUrl = norm;
     _healthInfo = null;
     _lastError = null;
+    _clearUpdateRequired();
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefServerUrl, norm);
@@ -312,6 +348,7 @@ class LinkController extends ChangeNotifier {
     required String token,
     required LinkUser user,
   }) async {
+    _clearUpdateRequired();
     _pendingVerificationEmail = null;
     _authToken = token;
     _currentUser = user;
@@ -338,6 +375,7 @@ class LinkController extends ChangeNotifier {
         publicKey: id.publicKeyBase64,
         accessKey: _effectiveAccessKey,
       );
+      _clearUpdateRequired();
       if (res.verificationRequired) {
         _pendingVerificationEmail = res.email;
         _statusEvents.add('Verification code sent to ${res.email}');
@@ -347,6 +385,9 @@ class LinkController extends ChangeNotifier {
       if (res.token != null && res.user != null) {
         await _completeSignedIn(token: res.token!, user: res.user!);
       }
+    } catch (e) {
+      _handleApiError(e);
+      rethrow;
     } finally {
       _setBusy(false);
     }
@@ -369,6 +410,7 @@ class LinkController extends ChangeNotifier {
       );
       await _completeSignedIn(token: res.token, user: res.user);
     } on LinkApiException catch (e) {
+      _handleApiError(e);
       if (e.code == 'EMAIL_NOT_VERIFIED') {
         _pendingVerificationEmail = email.trim();
         notifyListeners();
@@ -392,6 +434,9 @@ class LinkController extends ChangeNotifier {
         code: code.trim(),
       );
       await _completeSignedIn(token: res.token, user: res.user);
+    } catch (e) {
+      _handleApiError(e);
+      rethrow;
     } finally {
       _setBusy(false);
     }
@@ -406,6 +451,9 @@ class LinkController extends ChangeNotifier {
     try {
       await _api.resendVerificationCode(_serverUrl, email: email);
       _statusEvents.add('New verification code sent to $email');
+    } catch (e) {
+      _handleApiError(e);
+      rethrow;
     } finally {
       _setBusy(false);
     }
@@ -419,6 +467,7 @@ class LinkController extends ChangeNotifier {
   Future<void> logout() async {
     final tok = _authToken;
     _pendingVerificationEmail = null;
+    _clearUpdateRequired();
     _pausedAt = null;
     _lastSyncAt = null;
     _lastNetworkEventAt = null;
@@ -444,7 +493,20 @@ class LinkController extends ChangeNotifier {
   Future<void> refreshFriends() async {
     final tok = _authToken;
     if (tok == null || _serverUrl.isEmpty) return;
-    final res = await _api.listFriends(_serverUrl, tok);
+    late final ({
+      List<LinkFriend> friends,
+      List<LinkFriendRequest> incoming,
+      List<LinkFriendRequest> outgoing,
+      List<LinkIncomingInvite> pendingInvites,
+      List<LinkIncomingSessionRequest> pendingSessionRequests,
+    }) res;
+    try {
+      res = await _api.listFriends(_serverUrl, tok);
+    } catch (e) {
+      _handleApiError(e);
+      rethrow;
+    }
+    _clearUpdateRequired();
     _lastSyncAt = DateTime.now();
     _friends = res.friends;
     _incomingRequests = res.incoming;
@@ -537,6 +599,7 @@ class LinkController extends ChangeNotifier {
     final tok = _authToken;
     if (_disposed ||
         !_appInForeground ||
+        _updateRequiredMessage != null ||
         tok == null ||
         _serverUrl.isEmpty ||
         _inboxConnecting) {
@@ -591,7 +654,12 @@ class LinkController extends ChangeNotifier {
 
   void _scheduleInboxReconnect() {
     _inboxReconnectTimer?.cancel();
-    if (_disposed || _authToken == null || !_appInForeground) return;
+    if (_disposed ||
+        _authToken == null ||
+        !_appInForeground ||
+        _updateRequiredMessage != null) {
+      return;
+    }
     _inboxReconnectTimer = Timer(const Duration(seconds: 6), () {
       if (_currentUser == null) {
         unawaited(syncNow());
@@ -954,6 +1022,9 @@ class LinkController extends ChangeNotifier {
       );
       _statusEvents.add('Invite sent to ${friend.name}');
       notifyListeners();
+    } catch (e) {
+      _handleApiError(e);
+      rethrow;
     } finally {
       _setBusy(false);
     }
@@ -1065,6 +1136,9 @@ class LinkController extends ChangeNotifier {
       );
       notifyListeners();
       return room;
+    } catch (e) {
+      _handleApiError(e);
+      rethrow;
     } finally {
       _setBusy(false);
     }
@@ -1122,6 +1196,9 @@ class LinkController extends ChangeNotifier {
         token: sess.token,
         role: 'client',
       );
+    } catch (e) {
+      _handleApiError(e);
+      rethrow;
     } finally {
       _setBusy(false);
     }
@@ -1193,6 +1270,9 @@ class LinkController extends ChangeNotifier {
         token: sess.clientToken,
         role: 'client',
       );
+    } catch (e) {
+      _handleApiError(e);
+      rethrow;
     } finally {
       _setBusy(false);
     }

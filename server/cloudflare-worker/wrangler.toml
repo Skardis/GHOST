@@ -11,6 +11,11 @@ routes = [
 [vars]
 ALLOW_REGISTRATION = "true"
 EMAIL_FROM = "GHOST Link <noreply@ghostauth.martinskarda.cz>"
+REQUIRED_APP_VERSION = "latest"
+APP_VERSION_MATCH = "gte"
+LATEST_INCLUDE_PRERELEASE = "false"
+ALLOW_PRERELEASE_CLIENTS = "true"
+VERSION_CHECK_REPO = "Skardis/GHOST"
 
 [[d1_databases]]
 binding = "DB"
