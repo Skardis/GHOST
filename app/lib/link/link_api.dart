@@ -232,6 +232,8 @@ class LinkApiClient {
         List<LinkFriend> friends,
         List<LinkFriendRequest> incoming,
         List<LinkFriendRequest> outgoing,
+        List<LinkIncomingInvite> pendingInvites,
+        List<LinkIncomingSessionRequest> pendingSessionRequests,
       })> listFriends(String baseUrl, String bearerToken) async {
     final json = await _requestJson(
       'GET',
@@ -248,7 +250,34 @@ class LinkApiClient {
     final outgoing = (json['outgoingRequests'] as List<dynamic>? ?? const [])
         .map((e) => LinkFriendRequest.fromJson(e as Map<String, dynamic>))
         .toList();
-    return (friends: friends, incoming: incoming, outgoing: outgoing);
+    final pendingInvites = (json['pendingInvites'] as List<dynamic>? ?? const [])
+        .map((e) => LinkIncomingInvite.fromJson(e as Map<String, dynamic>))
+        .where((i) => i.sessionId.isNotEmpty && i.hostUserId.isNotEmpty)
+        .toList();
+    final pendingSessionRequests =
+        (json['pendingSessionRequests'] as List<dynamic>? ?? const [])
+            .map((e) {
+              final m = e as Map<String, dynamic>;
+              return LinkIncomingSessionRequest(
+                sessionId: (m['sessionId'] as String?) ?? '',
+                peerName: (m['clientName'] as String?) ?? 'Friend',
+                peerEmail: m['clientEmail'] as String?,
+                peerPublicKey: (m['clientPublicKey'] as String?) ?? '',
+                scopes: (m['scopes'] as List<dynamic>? ?? const ['type'])
+                    .map((s) => s.toString())
+                    .toList(),
+                isGuest: false,
+              );
+            })
+            .where((r) => r.sessionId.isNotEmpty)
+            .toList();
+    return (
+      friends: friends,
+      incoming: incoming,
+      outgoing: outgoing,
+      pendingInvites: pendingInvites,
+      pendingSessionRequests: pendingSessionRequests,
+    );
   }
 
   Future<({String friendshipId, String status})> sendFriendRequest(

@@ -74,10 +74,36 @@ pub struct FriendRequestItemDto {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PendingInviteDto {
+    pub session_id: String,
+    pub host_user_id: String,
+    pub host_name: String,
+    pub host_email: String,
+    pub host_public_key: String,
+    pub dongle_name: String,
+    pub scopes: Vec<String>,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingSessionRequestDto {
+    pub session_id: String,
+    pub client_name: String,
+    pub client_email: Option<String>,
+    pub client_public_key: String,
+    pub scopes: Vec<String>,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FriendsListResp {
     pub friends: Vec<FriendDto>,
     pub incoming_requests: Vec<FriendRequestItemDto>,
     pub outgoing_requests: Vec<FriendRequestItemDto>,
+    pub pending_invites: Vec<PendingInviteDto>,
+    pub pending_session_requests: Vec<PendingSessionRequestDto>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use crate::auth::{constant_time_equal_str, generate_room_code, generate_token, hash_token, now_unix};
-use crate::models::{FriendRequestItemDto, UserDto};
+use crate::models::{FriendRequestItemDto, PendingSessionRequestDto, UserDto};
 
 pub const AUTH_TOKEN_TTL_SECS: i64 = 30 * 24 * 3600;
 pub const FRIEND_SESSION_TTL_SECS: i64 = 3600;
@@ -777,6 +777,89 @@ impl Database {
             }
         }
         Ok((friends, incoming, outgoing))
+    }
+
+    pub fn list_pending_friend_invites(
+        &self,
+        client_user_id: &str,
+    ) -> Result<Vec<(String, String, String, String, String, Vec<String>, i64)>, String> {
+        let now = now_unix();
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT s.id, s.host_user_id, s.host_name, u.email, s.host_public_key,
+                        s.scopes, s.expires_at
+                 FROM sessions s
+                 JOIN users u ON u.id = s.host_user_id
+                 WHERE s.kind = 'friend'
+                   AND s.client_user_id = ?1
+                   AND s.status = 'approved'
+                   AND s.auto_approved = 0
+                   AND s.expires_at > ?2
+                 ORDER BY s.created_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![client_user_id, now], |r| {
+                let scopes_str: String = r.get(5)?;
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    serde_json::from_str::<Vec<String>>(&scopes_str)
+                        .unwrap_or_else(|_| vec!["type".into()]),
+                    r.get::<_, i64>(6)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_pending_session_requests(
+        &self,
+        host_user_id: &str,
+    ) -> Result<Vec<PendingSessionRequestDto>, String> {
+        let now = now_unix();
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT s.id, s.client_name, u.email, s.client_public_key, s.scopes, s.expires_at
+                 FROM sessions s
+                 LEFT JOIN users u ON u.id = s.client_user_id
+                 WHERE s.kind = 'friend'
+                   AND s.host_user_id = ?1
+                   AND s.status = 'pending'
+                   AND s.expires_at > ?2
+                 ORDER BY s.created_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![host_user_id, now], |r| {
+                let scopes_str: String = r.get(4)?;
+                Ok(PendingSessionRequestDto {
+                    session_id: r.get(0)?,
+                    client_name: r
+                        .get::<_, Option<String>>(1)?
+                        .unwrap_or_else(|| "Friend".into()),
+                    client_email: r.get(2)?,
+                    client_public_key: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    scopes: serde_json::from_str::<Vec<String>>(&scopes_str)
+                        .unwrap_or_else(|_| vec!["type".into()]),
+                    expires_at: r.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
     }
 
     pub fn create_friend_session(

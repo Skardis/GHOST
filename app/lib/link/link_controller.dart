@@ -118,6 +118,8 @@ class LinkController extends ChangeNotifier {
   String? get pendingVerificationEmail => _pendingVerificationEmail;
 
   final Map<String, LinkIncomingInvite> _pendingInvitesByHostId = {};
+  final Set<String> _notifiedInviteIds = {};
+  final Set<String> _notifiedRequestIds = {};
   List<LinkIncomingInvite> get pendingInvites =>
       _pendingInvitesByHostId.values.toList(growable: false);
   LinkIncomingInvite? pendingInviteFrom(String hostUserId) =>
@@ -128,6 +130,8 @@ class LinkController extends ChangeNotifier {
   StreamSubscription<dynamic>? _inboxSub;
   Timer? _inboxReconnectTimer;
   bool _inboxConnecting = false;
+  bool _appInForeground = true;
+  bool _syncInFlight = false;
   bool _disposed = false;
 
   // Active E2EE session state (either Host or Client)
@@ -240,8 +244,12 @@ class LinkController extends ChangeNotifier {
         try {
           await _secureStorage.delete(key: _secureAuthTokenKey);
         } catch (_) {}
+      } else {
+        _scheduleInboxReconnect();
       }
-    } catch (_) {}
+    } catch (_) {
+      _scheduleInboxReconnect();
+    }
   }
 
   Future<void> setServerUrl(String url) async {
@@ -408,6 +416,8 @@ class LinkController extends ChangeNotifier {
     final tok = _authToken;
     _pendingVerificationEmail = null;
     _pendingInvitesByHostId.clear();
+    _notifiedInviteIds.clear();
+    _notifiedRequestIds.clear();
     await _closeInboxWs();
     await disconnectActiveSession();
     _authToken = null;
@@ -431,6 +441,28 @@ class LinkController extends ChangeNotifier {
     _friends = res.friends;
     _incomingRequests = res.incoming;
     _outgoingRequests = res.outgoing;
+
+    final freshInvites = <String, LinkIncomingInvite>{};
+    for (final inv in res.pendingInvites) {
+      if (inv.sessionId == _activeSessionId) continue;
+      freshInvites.putIfAbsent(inv.hostUserId, () => inv);
+    }
+    _pendingInvitesByHostId
+      ..clear()
+      ..addAll(freshInvites);
+
+    for (final inv in freshInvites.values) {
+      if (_notifiedInviteIds.add(inv.sessionId)) {
+        _incomingInvites.add(inv);
+      }
+    }
+    for (final req in res.pendingSessionRequests) {
+      if (req.sessionId == _activeSessionId) continue;
+      if (_notifiedRequestIds.add(req.sessionId)) {
+        _incomingSessionRequests.add(req);
+      }
+    }
+
     notifyListeners();
   }
 
@@ -493,9 +525,13 @@ class LinkController extends ChangeNotifier {
     }
   }
 
-  Future<void> _connectInboxWs() async {
+  Future<void> _connectInboxWs({bool syncAfterConnect = false}) async {
     final tok = _authToken;
-    if (_disposed || tok == null || _serverUrl.isEmpty || _inboxConnecting) {
+    if (_disposed ||
+        !_appInForeground ||
+        tok == null ||
+        _serverUrl.isEmpty ||
+        _inboxConnecting) {
       return;
     }
     if (_inboxWs != null) return;
@@ -513,6 +549,9 @@ class LinkController extends ChangeNotifier {
         onError: (_) => _handleInboxClosed(),
       );
       sendPresenceUpdate();
+      if (syncAfterConnect) {
+        unawaited(refreshFriends().catchError((_) {}));
+      }
       notifyListeners();
     } catch (_) {
       _scheduleInboxReconnect();
@@ -535,10 +574,55 @@ class LinkController extends ChangeNotifier {
 
   void _scheduleInboxReconnect() {
     _inboxReconnectTimer?.cancel();
-    if (_disposed || _authToken == null) return;
+    if (_disposed || _authToken == null || !_appInForeground) return;
     _inboxReconnectTimer = Timer(const Duration(seconds: 6), () {
-      unawaited(_connectInboxWs());
+      if (_currentUser == null) {
+        unawaited(syncNow());
+      } else {
+        unawaited(_connectInboxWs(syncAfterConnect: true));
+      }
     });
+  }
+
+  Future<void> syncNow({bool forceReconnectInbox = false}) async {
+    if (_disposed ||
+        _syncInFlight ||
+        _authToken == null ||
+        _serverUrl.isEmpty) {
+      return;
+    }
+    _syncInFlight = true;
+    try {
+      if (_currentUser == null) {
+        await _restoreAccountSilently();
+        return;
+      }
+      await refreshFriends().catchError((_) {});
+      if (forceReconnectInbox) {
+        await _closeInboxWs();
+        await _connectInboxWs();
+      } else if (_inboxWs == null) {
+        unawaited(_connectInboxWs());
+      }
+    } finally {
+      _syncInFlight = false;
+    }
+  }
+
+  void onAppPaused() {
+    _appInForeground = false;
+    _inboxReconnectTimer?.cancel();
+    _inboxReconnectTimer = null;
+  }
+
+  Future<void> onAppResumed() async {
+    _appInForeground = true;
+    await syncNow(forceReconnectInbox: true);
+  }
+
+  Future<void> onNetworkAvailable() async {
+    if (!_appInForeground) return;
+    await syncNow(forceReconnectInbox: true);
   }
 
   Future<void> _closeInboxWs() async {
@@ -595,7 +679,9 @@ class LinkController extends ChangeNotifier {
         final invite = LinkIncomingInvite.fromJson(msg);
         if (invite.sessionId.isNotEmpty && invite.hostUserId.isNotEmpty) {
           _pendingInvitesByHostId[invite.hostUserId] = invite;
-          _incomingInvites.add(invite);
+          if (_notifiedInviteIds.add(invite.sessionId)) {
+            _incomingInvites.add(invite);
+          }
           notifyListeners();
         }
         break;
@@ -607,7 +693,7 @@ class LinkController extends ChangeNotifier {
         final scopes = (msg['scopes'] as List<dynamic>? ?? const ['type'])
             .map((e) => e.toString())
             .toList();
-        if (sid.isNotEmpty) {
+        if (sid.isNotEmpty && _notifiedRequestIds.add(sid)) {
           _incomingSessionRequests.add(
             LinkIncomingSessionRequest(
               sessionId: sid,

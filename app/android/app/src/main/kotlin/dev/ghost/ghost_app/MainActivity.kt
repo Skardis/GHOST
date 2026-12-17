@@ -30,6 +30,7 @@ class MainActivity : FlutterFragmentActivity() {
         private const val WIFI_CHANNEL = "dev.ghost.ghost_app/wifi"
         private const val FILES_CHANNEL = "dev.ghost.ghost_app/files"
         private const val SHARE_CHANNEL = "dev.ghost.ghost_app/share"
+        private const val NETWORK_CHANNEL = "dev.ghost.ghost_app/network"
         private const val REQ_PICK_FILE = 4101
         private const val REQ_SAVE_FILE = 4102
 
@@ -39,6 +40,8 @@ class MainActivity : FlutterFragmentActivity() {
 
     private var widgetMethodChannel: MethodChannel? = null
     private var shareMethodChannel: MethodChannel? = null
+    private var networkMethodChannel: MethodChannel? = null
+    private var internetNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var pendingPresetId: String? = null
     private var pendingSharedText: String? = null
     private var pendingDeepLink: String? = null
@@ -94,6 +97,15 @@ class MainActivity : FlutterFragmentActivity() {
         if (activeWidgetChannel === widgetMethodChannel) {
             activeWidgetChannel = null
         }
+        internetNetworkCallback?.let { cb ->
+            try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {
+            }
+        }
+        internetNetworkCallback = null
+        networkMethodChannel = null
         disconnectWifiInternal()
         super.onDestroy()
     }
@@ -293,6 +305,36 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
         shareMethodChannel = sChannel
+
+        // 5. Internet connectivity observer for automatic GHOST Link reconnect/sync
+        val nChannel = MethodChannel(messenger, NETWORK_CHANNEL)
+        networkMethodChannel = nChannel
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            internetNetworkCallback?.let { oldCb ->
+                try {
+                    cm?.unregisterNetworkCallback(oldCb)
+                } catch (_: Exception) {
+                }
+            }
+            if (cm != null) {
+                val mainHandler = Handler(Looper.getMainLooper())
+                val cb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        if (network == activeWifiNetwork) return
+                        mainHandler.post {
+                            networkMethodChannel?.invokeMethod("online", true)
+                        }
+                    }
+                }
+                val req = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(req, cb)
+                internetNetworkCallback = cb
+            }
+        } catch (_: Exception) {
+        }
     }
 
     @Suppress("DEPRECATION")

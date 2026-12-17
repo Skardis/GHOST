@@ -640,7 +640,69 @@ export default {
           }
         }
 
-        return jsonResp({ friends, incomingRequests, outgoingRequests });
+        const now = nowUnix();
+        const pendingInvites: Array<Record<string, unknown>> = [];
+        const inviteRows = await env.DB.prepare(
+          `SELECT s.id, s.host_user_id, s.host_name, s.host_public_key, s.scopes, s.expires_at,
+                  u.email AS host_email
+           FROM sessions s
+           JOIN users u ON u.id = s.host_user_id
+           WHERE s.kind = 'friend'
+             AND s.client_user_id = ?1
+             AND s.status = 'approved'
+             AND s.auto_approved = 0
+             AND s.expires_at > ?2
+           ORDER BY s.created_at DESC`,
+        )
+          .bind(userId, now)
+          .all<Record<string, unknown>>();
+        for (const r of inviteRows.results) {
+          const hostUserId = String(r.host_user_id);
+          const presence = await getUserPresence(env, hostUserId);
+          pendingInvites.push({
+            sessionId: String(r.id),
+            hostUserId,
+            hostName: String(r.host_name),
+            hostEmail: String(r.host_email ?? ''),
+            hostPublicKey: String(r.host_public_key),
+            dongleName: presence.hostingDongleName ?? 'GHOST Dongle',
+            scopes: parseScopes(String(r.scopes)),
+            expiresAt: Number(r.expires_at),
+          });
+        }
+
+        const pendingSessionRequests: Array<Record<string, unknown>> = [];
+        const reqRows = await env.DB.prepare(
+          `SELECT s.id, s.client_name, s.client_public_key, s.scopes, s.expires_at,
+                  u.email AS client_email
+           FROM sessions s
+           LEFT JOIN users u ON u.id = s.client_user_id
+           WHERE s.kind = 'friend'
+             AND s.host_user_id = ?1
+             AND s.status = 'pending'
+             AND s.expires_at > ?2
+           ORDER BY s.created_at DESC`,
+        )
+          .bind(userId, now)
+          .all<Record<string, unknown>>();
+        for (const r of reqRows.results) {
+          pendingSessionRequests.push({
+            sessionId: String(r.id),
+            clientName: String(r.client_name ?? 'Friend'),
+            clientEmail: r.client_email ? String(r.client_email) : null,
+            clientPublicKey: String(r.client_public_key ?? ''),
+            scopes: parseScopes(String(r.scopes)),
+            expiresAt: Number(r.expires_at),
+          });
+        }
+
+        return jsonResp({
+          friends,
+          incomingRequests,
+          outgoingRequests,
+          pendingInvites,
+          pendingSessionRequests,
+        });
       }
 
       if (method === 'POST' && path === '/api/v1/friends/request') {

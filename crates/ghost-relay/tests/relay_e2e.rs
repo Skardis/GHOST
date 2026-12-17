@@ -231,6 +231,11 @@ async fn full_relay_lifecycle() {
     );
     assert_eq!(friends_resp["friends"][0]["theyAllowMe"], true);
     assert_eq!(friends_resp["friends"][0]["iAllowThem"], false);
+    let pending_invs = friends_resp["pendingInvites"].as_array().unwrap();
+    assert_eq!(pending_invs.len(), 1);
+    assert_eq!(pending_invs[0]["sessionId"], invite_sid);
+    assert_eq!(pending_invs[0]["hostUserId"], bob_id);
+    assert_eq!(pending_invs[0]["dongleName"], "GHOST-Zero");
     assert!(!alice_id.is_empty());
 
     // 5. One-time guest room without account + single-claim 409 check

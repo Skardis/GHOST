@@ -19,8 +19,8 @@ use crate::models::{
     AuthResp, CreateFriendSessionReq, CreateFriendSessionResp, CreateRoomReq, CreateRoomResp,
     FriendDto, FriendRequestReq, FriendRequestResp, FriendsListResp, HealthResp,
     InviteFriendSessionReq, InviteFriendSessionResp, JoinRoomReq, JoinRoomResp, LoginReq, MeResp,
-    RegisterReq, ResendCodeReq, RespondSessionReq, RespondSessionResp, UpdatePermissionsReq,
-    UpdatePermissionsResp, UserDto, VerifyEmailReq,
+    PendingInviteDto, RegisterReq, ResendCodeReq, RespondSessionReq, RespondSessionResp,
+    UpdatePermissionsReq, UpdatePermissionsResp, UserDto, VerifyEmailReq,
 };
 use crate::ws::HubState;
 
@@ -467,10 +467,51 @@ pub async fn list_friends(
         })
         .collect();
 
+    let invite_rows = state
+        .db
+        .list_pending_friend_invites(&user.id)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "DB_ERROR", &e))?;
+    let pending_invites = invite_rows
+        .into_iter()
+        .map(
+            |(
+                session_id,
+                host_user_id,
+                host_name,
+                host_email,
+                host_public_key,
+                scopes,
+                expires_at,
+            )| {
+                let dongle_name = state
+                    .hub
+                    .presence_for(&host_user_id)
+                    .hosting_dongle_name
+                    .unwrap_or_else(|| "GHOST Dongle".to_string());
+                PendingInviteDto {
+                    session_id,
+                    host_user_id,
+                    host_name,
+                    host_email,
+                    host_public_key,
+                    dongle_name,
+                    scopes,
+                    expires_at,
+                }
+            },
+        )
+        .collect();
+    let pending_session_requests = state
+        .db
+        .list_pending_session_requests(&user.id)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "DB_ERROR", &e))?;
+
     Ok(Json(FriendsListResp {
         friends,
         incoming_requests: incoming,
         outgoing_requests: outgoing,
+        pending_invites,
+        pending_session_requests,
     }))
 }
 

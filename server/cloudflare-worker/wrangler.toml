@@ -10,6 +10,7 @@ routes = [
 
 [vars]
 ALLOW_REGISTRATION = "true"
+EMAIL_FROM = "GHOST Link <noreply@mail.martinskarda.cz>"
 
 [[d1_databases]]
 binding = "DB"

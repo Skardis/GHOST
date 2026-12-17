@@ -8,6 +8,7 @@ import '../link/link_models.dart';
 import '../main.dart';
 import '../models/fido_drive.dart';
 import '../services/biometric_service.dart';
+import '../services/network_bridge.dart';
 import '../services/share_bridge.dart';
 import '../services/widget_bridge.dart';
 import '../state/app_controller.dart';
@@ -37,6 +38,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   StreamSubscription<FidoPromptEvent>? _fidoSub;
   StreamSubscription<LinkIncomingSessionRequest>? _linkReqSub;
   StreamSubscription<LinkIncomingInvite>? _linkInviteSub;
+  StreamSubscription<void>? _networkSub;
+  final Set<String> _shownInviteDialogs = {};
   BuildContext? _fidoDialogContext;
   bool _locked = false;
   bool _wasBackgrounded = false;
@@ -55,6 +58,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _fidoSub = widget.controller.onFidoPrompt.listen(_handleFidoPrompt);
     _linkReqSub = widget.controller.link.onIncomingRequest.listen(_handleLinkRequest);
     _linkInviteSub = widget.controller.link.onIncomingInvite.listen(_handleLinkInvite);
+    _networkSub = NetworkBridge.instance.onNetworkAvailable.listen(
+      (_) => unawaited(widget.controller.link.onNetworkAvailable()),
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       widget.controller.startAutoConnectMonitor();
       if (_locked) {
@@ -71,6 +77,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       final deepLink = await ShareBridge.instance.consumePendingDeepLink();
       if (deepLink != null && mounted) {
         _handleDeepLink(deepLink);
+      } else if (mounted && widget.controller.link.pendingInvites.isNotEmpty) {
+        unawaited(_handleLinkInvite(widget.controller.link.pendingInvites.first));
       }
     });
   }
@@ -79,6 +87,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       widget.controller.stopAutoConnectMonitor();
+      widget.controller.link.onAppPaused();
       if (widget.controller.settings.appLockEnabled) {
         _wasBackgrounded = true;
       }
@@ -86,6 +95,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
     if (state == AppLifecycleState.resumed) {
       widget.controller.startAutoConnectMonitor();
+      unawaited(widget.controller.link.onAppResumed());
       if (widget.controller.settings.appLockEnabled && _wasBackgrounded) {
         _wasBackgrounded = false;
         if (!BiometricService.instance.isPromptActive && !_locked) {
@@ -134,6 +144,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _fidoSub?.cancel();
     _linkReqSub?.cancel();
     _linkInviteSub?.cancel();
+    _networkSub?.cancel();
     super.dispose();
   }
 
@@ -249,7 +260,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }
 
   Future<void> _handleLinkInvite(LinkIncomingInvite invite) async {
-    if (!mounted) return;
+    if (!mounted || !_shownInviteDialogs.add(invite.sessionId)) return;
     final accept = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
