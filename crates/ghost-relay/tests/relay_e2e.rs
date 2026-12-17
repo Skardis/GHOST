@@ -146,8 +146,11 @@ async fn full_relay_lifecycle() {
     assert_eq!(s_auto["status"], "approved");
     assert_eq!(s_auto["autoApproved"], true);
 
-    // 4. Bob's inbox presence appears in Alice's friends list
+    // 4. Real-time presence_update + per-friend session_invite push via inbox WS
     let ws_base = base.replacen("http://", "ws://", 1);
+    let (mut alice_inbox, _) = connect_async(format!("{ws_base}/ws/inbox?token={alice_token}"))
+        .await
+        .unwrap();
     let (mut bob_inbox, _) = connect_async(format!("{ws_base}/ws/inbox?token={bob_token}"))
         .await
         .unwrap();
@@ -160,6 +163,55 @@ async fn full_relay_lifecycle() {
         .await
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    // Alice should receive real-time presence_update without calling GET /friends
+    let mut saw_presence_hosting = false;
+    for _ in 0..4 {
+        if let Some(Ok(Message::Text(txt))) = alice_inbox.next().await {
+            let v: Value = serde_json::from_str(&txt).unwrap();
+            if v["t"] == "presence_update"
+                && v["userId"] == bob_id
+                && v["hosting"] == true
+                && v["hostingDongleName"] == "GHOST-Zero"
+            {
+                saw_presence_hosting = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_presence_hosting, "Alice did not receive real-time presence_update");
+
+    // Bob invites Alice directly via POST /api/v1/sessions/invite
+    let invite_res = client
+        .post(format!("{base}/api/v1/sessions/invite"))
+        .bearer_auth(&bob_token)
+        .json(&json!({
+            "clientUserId": alice_id,
+            "dongleName": "GHOST-Zero",
+            "scopes": ["type"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invite_res.status(), 201);
+    let invite_json: Value = invite_res.json().await.unwrap();
+    let invite_sid = invite_json["sessionId"].as_str().unwrap().to_string();
+
+    let mut saw_invite = false;
+    for _ in 0..4 {
+        if let Some(Ok(Message::Text(txt))) = alice_inbox.next().await {
+            let v: Value = serde_json::from_str(&txt).unwrap();
+            if v["t"] == "session_invite"
+                && v["sessionId"] == invite_sid
+                && v["hostUserId"] == bob_id
+                && v["dongleName"] == "GHOST-Zero"
+            {
+                saw_invite = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_invite, "Alice did not receive real-time session_invite");
 
     let friends_resp: Value = client
         .get(format!("{base}/api/v1/friends"))
@@ -365,4 +417,72 @@ async fn access_key_and_registration_gate() {
         .await
         .unwrap();
     assert_eq!(join_ok.status(), 200);
+}
+
+#[tokio::test]
+async fn email_otp_verification_flow() {
+    use ghost_relay::auth::{hash_email_otp, hash_password};
+
+    let state = init_state_with_config(":memory:", None, true).expect("in-memory sqlite");
+    let email = "verify@example.com";
+    let pw_hash = hash_password("password123").unwrap();
+    let code_hash = hash_email_otp(email, "482910");
+    state
+        .db
+        .upsert_unverified_user_and_otp(
+            "VerifyUser",
+            email,
+            &pw_hash,
+            &fake_pub_key(0x77),
+            &code_hash,
+            900,
+        )
+        .unwrap();
+
+    let app = build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let client = reqwest::Client::new();
+
+    // Unverified user cannot log in -> 403 EMAIL_NOT_VERIFIED
+    let login_before = client
+        .post(format!("{base}/api/v1/auth/login"))
+        .json(&json!({ "email": email, "password": "password123" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login_before.status(), 403);
+
+    // Wrong OTP -> 400
+    let wrong_otp = client
+        .post(format!("{base}/api/v1/auth/verify-email"))
+        .json(&json!({ "email": email, "code": "000000" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_otp.status(), 400);
+
+    // Valid OTP -> 200 with bearer token
+    let ok_otp = client
+        .post(format!("{base}/api/v1/auth/verify-email"))
+        .json(&json!({ "email": email, "code": "482910" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_otp.status(), 200);
+    let ok_json: Value = ok_otp.json().await.unwrap();
+    assert!(!ok_json["token"].as_str().unwrap().is_empty());
+
+    // Verified user can now log in normally -> 200
+    let login_after = client
+        .post(format!("{base}/api/v1/auth/login"))
+        .json(&json!({ "email": email, "password": "password123" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login_after.status(), 200);
 }

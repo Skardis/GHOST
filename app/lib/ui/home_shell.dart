@@ -36,6 +36,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   StreamSubscription<String>? _deepLinkSub;
   StreamSubscription<FidoPromptEvent>? _fidoSub;
   StreamSubscription<LinkIncomingSessionRequest>? _linkReqSub;
+  StreamSubscription<LinkIncomingInvite>? _linkInviteSub;
   BuildContext? _fidoDialogContext;
   bool _locked = false;
   bool _wasBackgrounded = false;
@@ -53,6 +54,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _deepLinkSub = ShareBridge.instance.onDeepLink.listen(_handleDeepLink);
     _fidoSub = widget.controller.onFidoPrompt.listen(_handleFidoPrompt);
     _linkReqSub = widget.controller.link.onIncomingRequest.listen(_handleLinkRequest);
+    _linkInviteSub = widget.controller.link.onIncomingInvite.listen(_handleLinkInvite);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       widget.controller.startAutoConnectMonitor();
       if (_locked) {
@@ -131,6 +133,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _deepLinkSub?.cancel();
     _fidoSub?.cancel();
     _linkReqSub?.cancel();
+    _linkInviteSub?.cancel();
     super.dispose();
   }
 
@@ -242,6 +245,83 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         req,
         approve: approve,
       );
+    }
+  }
+
+  Future<void> _handleLinkInvite(LinkIncomingInvite invite) async {
+    if (!mounted) return;
+    final accept = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.hub_outlined, size: 22),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Dongle Invite',
+                style: TextStyle(fontSize: 16),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${invite.hostName} invited you to type on ${invite.dongleName}',
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            ),
+            if (invite.hostEmail.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                invite.hostEmail,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: GhostColors.textSecondary,
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            const Text(
+              'End-to-end encrypted blind typing — keystrokes are never stored or echoed back to the host.',
+              style: TextStyle(fontSize: 12, color: GhostColors.textSecondary),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Decline'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Connect'),
+          ),
+        ],
+      ),
+    );
+    if (accept == true) {
+      try {
+        await widget.controller.link.acceptIncomingInvite(invite);
+        if (!mounted) return;
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => LinkScreen(
+              controller: widget.controller,
+              initialTabIndex: 1,
+            ),
+          ),
+        );
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString())),
+        );
+      }
+    } else if (accept == false) {
+      await widget.controller.link.declineIncomingInvite(invite);
     }
   }
 

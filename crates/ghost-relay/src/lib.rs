@@ -16,9 +16,10 @@ use tower_http::cors::{Any, CorsLayer};
 
 use crate::db::Database;
 use crate::handlers::{
-    accept_friend_request, create_friend_session, create_room, delete_friend, health, join_room,
-    list_friends, login, logout, me, register, respond_session, revoke_session,
-    send_friend_request, update_friend_permissions, ws_inbox, ws_session, AppState, RateLimiter,
+    accept_friend_request, create_friend_session, create_room, delete_friend, health,
+    invite_friend_session, join_room, list_friends, login, logout, me, register, resend_code,
+    respond_session, revoke_session, send_friend_request, update_friend_permissions, verify_email,
+    ws_inbox, ws_session, AppState, RateLimiter,
 };
 use crate::ws::HubState;
 
@@ -40,6 +41,8 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/auth/register", post(register))
+        .route("/api/v1/auth/verify-email", post(verify_email))
+        .route("/api/v1/auth/resend-code", post(resend_code))
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/me", get(me))
         .route("/api/v1/auth/logout", post(logout))
@@ -52,6 +55,7 @@ pub fn build_router(state: AppState) -> Router {
             patch(update_friend_permissions),
         )
         .route("/api/v1/sessions/friend", post(create_friend_session))
+        .route("/api/v1/sessions/invite", post(invite_friend_session))
         .route("/api/v1/sessions/{id}/respond", post(respond_session))
         .route("/api/v1/sessions/{id}/revoke", post(revoke_session))
         .route("/api/v1/rooms", post(create_room))
@@ -82,11 +86,22 @@ pub fn init_state_with_config(
 ) -> Result<AppState, rusqlite::Error> {
     let db = Database::open(db_path)?;
     let hub = HubState::default();
+    let resend_api_key = std::env::var("RESEND_API_KEY")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let email_from = std::env::var("GHOST_EMAIL_FROM")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "GHOST Link <noreply@martinskarda.cz>".to_string());
     Ok(AppState {
         db,
         hub,
         access_key,
         allow_registration,
         rate_limiter: RateLimiter::default(),
+        resend_api_key,
+        email_from,
     })
 }

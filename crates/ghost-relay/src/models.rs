@@ -182,6 +182,43 @@ pub struct JoinRoomResp {
     pub expires_at: i64,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyEmailReq {
+    pub email: String,
+    pub code: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResendCodeReq {
+    pub email: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteFriendSessionReq {
+    pub client_user_id: String,
+    #[serde(default)]
+    pub dongle_name: Option<String>,
+    #[serde(default)]
+    pub scopes: Option<Vec<String>>,
+    #[serde(default)]
+    pub ttl_seconds: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteFriendSessionResp {
+    pub session_id: String,
+    pub status: String,
+    pub host_token: String,
+    pub client_name: String,
+    pub client_public_key: String,
+    pub scopes: Vec<String>,
+    pub expires_at: i64,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthResp {
@@ -191,4 +228,5 @@ pub struct HealthResp {
     pub p2p_signaling: bool,
     pub access_key_required: bool,
     pub registration_open: bool,
+    pub email_verification_required: bool,
 }

@@ -10,15 +10,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::auth::{
-    constant_time_equal_str, hash_password, normalize_email, normalize_room_code, now_unix,
-    sanitize_scopes, validate_ed25519_pub, verify_password,
+    constant_time_equal_str, generate_otp6, hash_email_otp, hash_password, normalize_email,
+    normalize_room_code, now_unix, sanitize_scopes, send_verification_email_resend,
+    validate_ed25519_pub, verify_password,
 };
 use crate::db::Database;
 use crate::models::{
     AuthResp, CreateFriendSessionReq, CreateFriendSessionResp, CreateRoomReq, CreateRoomResp,
-    FriendDto, FriendRequestReq, FriendRequestResp, FriendsListResp, HealthResp, JoinRoomReq,
-    JoinRoomResp, LoginReq, MeResp, RegisterReq, RespondSessionReq, RespondSessionResp,
-    UpdatePermissionsReq, UpdatePermissionsResp, UserDto,
+    FriendDto, FriendRequestReq, FriendRequestResp, FriendsListResp, HealthResp,
+    InviteFriendSessionReq, InviteFriendSessionResp, JoinRoomReq, JoinRoomResp, LoginReq, MeResp,
+    RegisterReq, ResendCodeReq, RespondSessionReq, RespondSessionResp, UpdatePermissionsReq,
+    UpdatePermissionsResp, UserDto, VerifyEmailReq,
 };
 use crate::ws::HubState;
 
@@ -52,6 +54,8 @@ pub struct AppState {
     pub access_key: Option<String>,
     pub allow_registration: bool,
     pub rate_limiter: RateLimiter,
+    pub resend_api_key: Option<String>,
+    pub email_from: String,
 }
 
 pub type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -165,6 +169,7 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResp> {
         p2p_signaling: true,
         access_key_required: state.access_key.is_some(),
         registration_open: state.allow_registration,
+        email_verification_required: state.resend_api_key.is_some(),
     })
 }
 
@@ -172,7 +177,7 @@ pub async fn register(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<RegisterReq>,
-) -> Result<(StatusCode, Json<AuthResp>), ApiError> {
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     if !state.allow_registration {
         return Err(err(
             StatusCode::FORBIDDEN,
@@ -206,8 +211,50 @@ pub async fn register(
     let pw_hash = hash_password(&req.password)
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "HASH_ERROR", &e))?;
 
+    if let Some(ref resend_key) = state.resend_api_key {
+        let code = generate_otp6();
+        let code_hash = hash_email_otp(&email, &code);
+        match state.db.upsert_unverified_user_and_otp(
+            &name,
+            &email,
+            &pw_hash,
+            &pub_key,
+            &code_hash,
+            900,
+        ) {
+            Ok(()) => {}
+            Err(c) if c == "EMAIL_EXISTS" => {
+                return Err(err(
+                    StatusCode::CONFLICT,
+                    "EMAIL_EXISTS",
+                    "An account with this email already exists",
+                ))
+            }
+            Err(e) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "DB_ERROR", &e)),
+        }
+        send_verification_email_resend(resend_key, &state.email_from, &email, &name, &code)
+            .await
+            .map_err(|e| err(StatusCode::BAD_GATEWAY, "EMAIL_ERROR", &e))?;
+
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "verificationRequired": true,
+                "email": email,
+                "expiresInSeconds": 900,
+            })),
+        ));
+    }
+
     match state.db.create_user(&name, &email, &pw_hash, &pub_key) {
-        Ok((user, token)) => Ok((StatusCode::CREATED, Json(AuthResp { token, user }))),
+        Ok((user, token)) => Ok((
+            StatusCode::CREATED,
+            Json(json!({
+                "verificationRequired": false,
+                "token": token,
+                "user": user,
+            })),
+        )),
         Err(code) if code == "EMAIL_EXISTS" => Err(err(
             StatusCode::CONFLICT,
             "EMAIL_EXISTS",
@@ -215,6 +262,97 @@ pub async fn register(
         )),
         Err(e) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, "DB_ERROR", &e)),
     }
+}
+
+pub async fn verify_email(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<VerifyEmailReq>,
+) -> Result<Json<AuthResp>, ApiError> {
+    enforce_rate_limit(&state, &headers, "verify_email", 10, 300)?;
+    let Some(email) = normalize_email(&req.email) else {
+        return Err(err(StatusCode::BAD_REQUEST, "INVALID_EMAIL", "Invalid email address"));
+    };
+    let code = req.code.trim();
+    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "INVALID_CODE",
+            "Enter the 6-digit verification code",
+        ));
+    }
+    let code_hash = hash_email_otp(&email, code);
+    match state.db.verify_email_otp(&email, &code_hash) {
+        Ok((user, token)) => Ok(Json(AuthResp { token, user })),
+        Err(c) if c == "OTP_NOT_FOUND" => Err(err(
+            StatusCode::NOT_FOUND,
+            "OTP_NOT_FOUND",
+            "No active verification code for this email",
+        )),
+        Err(c) if c == "OTP_EXPIRED" => Err(err(
+            StatusCode::GONE,
+            "OTP_EXPIRED",
+            "Verification code expired — request a new one",
+        )),
+        Err(c) if c == "OTP_TOO_MANY_ATTEMPTS" => Err(err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "OTP_TOO_MANY_ATTEMPTS",
+            "Too many wrong attempts — request a new code",
+        )),
+        Err(c) if c == "INVALID_OTP" => Err(err(
+            StatusCode::BAD_REQUEST,
+            "INVALID_OTP",
+            "Incorrect verification code",
+        )),
+        Err(e) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, "DB_ERROR", &e)),
+    }
+}
+
+pub async fn resend_code(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ResendCodeReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    enforce_rate_limit(&state, &headers, "resend_code", 4, 600)?;
+    let Some(email) = normalize_email(&req.email) else {
+        return Err(err(StatusCode::BAD_REQUEST, "INVALID_EMAIL", "Invalid email address"));
+    };
+    let Some(ref resend_key) = state.resend_api_key else {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "VERIFICATION_NOT_ENABLED",
+            "Email verification is not enabled",
+        ));
+    };
+    let code = generate_otp6();
+    let code_hash = hash_email_otp(&email, &code);
+    let name = match state.db.prepare_otp_resend(&email, &code_hash, 900) {
+        Ok(name) => name,
+        Err(c) if c == "USER_NOT_FOUND" => {
+            return Err(err(StatusCode::NOT_FOUND, "USER_NOT_FOUND", "Account not found"))
+        }
+        Err(c) if c == "ALREADY_VERIFIED" => {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "ALREADY_VERIFIED",
+                "Email is already verified",
+            ))
+        }
+        Err(c) if c == "COOLDOWN" => {
+            return Err(err(
+                StatusCode::TOO_MANY_REQUESTS,
+                "COOLDOWN",
+                "Wait 45 seconds before requesting another code",
+            ))
+        }
+        Err(e) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "DB_ERROR", &e)),
+    };
+
+    send_verification_email_resend(resend_key, &state.email_from, &email, &name, &code)
+        .await
+        .map_err(|e| err(StatusCode::BAD_GATEWAY, "EMAIL_ERROR", &e))?;
+
+    Ok(Json(json!({ "ok": true, "expiresInSeconds": 900 })))
 }
 
 pub async fn login(
@@ -247,6 +385,13 @@ pub async fn login(
             StatusCode::UNAUTHORIZED,
             "INVALID_CREDENTIALS",
             "Invalid email or password",
+        ));
+    }
+    if !found.email_verified {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "EMAIL_NOT_VERIFIED",
+            "Please verify your email address with the 6-digit code first",
         ));
     }
 
@@ -514,6 +659,66 @@ pub async fn create_friend_session(
     }
 }
 
+pub async fn invite_friend_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<InviteFriendSessionReq>,
+) -> Result<(StatusCode, Json<InviteFriendSessionResp>), ApiError> {
+    let (user, _) = require_user(&state, &headers)?;
+    let scopes = sanitize_scopes(req.scopes);
+    let ttl = req.ttl_seconds.unwrap_or(900);
+    let dongle_name = req
+        .dongle_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("GHOST Dongle")
+        .to_string();
+
+    match state
+        .db
+        .create_friend_invite_session(&user, req.client_user_id.trim(), &scopes, ttl)
+    {
+        Ok((sess, host_token)) => {
+            if let Some(ref client_id) = sess.client_user_id {
+                state.hub.notify_user(
+                    client_id,
+                    json!({
+                        "t": "session_invite",
+                        "sessionId": sess.id,
+                        "hostUserId": user.id,
+                        "hostName": user.name,
+                        "hostEmail": user.email,
+                        "hostPublicKey": user.public_key,
+                        "dongleName": dongle_name,
+                        "scopes": sess.scopes,
+                        "expiresAt": sess.expires_at,
+                    }),
+                );
+            }
+            Ok((
+                StatusCode::CREATED,
+                Json(InviteFriendSessionResp {
+                    session_id: sess.id,
+                    status: sess.status,
+                    host_token,
+                    client_name: sess.client_name.unwrap_or_default(),
+                    client_public_key: sess.client_public_key.unwrap_or_default(),
+                    scopes: sess.scopes,
+                    expires_at: sess.expires_at,
+                }),
+            ))
+        }
+        Err(c) if c == "CLIENT_NOT_FOUND" => Err(err(StatusCode::NOT_FOUND, "CLIENT_NOT_FOUND", "Friend not found")),
+        Err(c) if c == "NOT_FRIENDS" => Err(err(
+            StatusCode::FORBIDDEN,
+            "NOT_FRIENDS",
+            "You must be accepted friends to invite",
+        )),
+        Err(e) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, "DB_ERROR", &e)),
+    }
+}
+
 pub async fn respond_session(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -705,8 +910,9 @@ pub async fn ws_inbox(
         .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Invalid auth token"))?;
 
     let hub = state.hub.clone();
+    let db = state.db.clone();
     Ok(ws.on_upgrade(move |socket| async move {
-        hub.handle_inbox_ws(user.id, socket).await;
+        hub.handle_inbox_ws(db, user.id, socket).await;
     }))
 }
 

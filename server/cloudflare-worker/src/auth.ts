@@ -152,3 +152,39 @@ export function sanitizeScopes(requested?: unknown): string[] {
   if (out.length === 0) out.push('type');
   return out;
 }
+
+export function generateOtp6(): string {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return String(arr[0] % 1_000_000).padStart(6, '0');
+}
+
+export async function hashEmailOtp(email: string, code: string): Promise<string> {
+  return hashToken(`GHOST-OTP:${email.trim().toLowerCase()}:${code.trim()}`);
+}
+
+export async function sendVerificationEmailResend(
+  apiKey: string,
+  from: string,
+  toEmail: string,
+  name: string,
+  code: string,
+): Promise<void> {
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from,
+      to: [toEmail],
+      subject: `GHOST Link verification code: ${code}`,
+      text: `Hi ${name},\n\nYour GHOST Link verification code is:\n\n${code}\n\nThis code expires in 15 minutes. If you did not request it, ignore this email.\n`,
+    }),
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Email delivery failed (${res.status}): ${errText}`);
+  }
+}

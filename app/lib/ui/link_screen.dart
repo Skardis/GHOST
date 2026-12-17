@@ -40,6 +40,7 @@ class _LinkScreenState extends State<LinkScreen> {
   final _authNameCtrl = TextEditingController();
   final _authEmailCtrl = TextEditingController();
   final _authPassCtrl = TextEditingController();
+  final _otpCodeCtrl = TextEditingController();
   bool _obscureAuthPass = true;
 
   // Server
@@ -85,6 +86,7 @@ class _LinkScreenState extends State<LinkScreen> {
     _authNameCtrl.dispose();
     _authEmailCtrl.dispose();
     _authPassCtrl.dispose();
+    _otpCodeCtrl.dispose();
     _serverUrlCtrl.dispose();
     _accessKeyCtrl.dispose();
     _remoteTextCtrl.dispose();
@@ -156,6 +158,28 @@ class _LinkScreenState extends State<LinkScreen> {
         );
       }
       _authPassCtrl.clear();
+    } catch (e) {
+      _snack(e.toString());
+    }
+  }
+
+  Future<void> _submitVerifyEmail() async {
+    final code = _otpCodeCtrl.text.trim();
+    if (code.length != 6) {
+      _snack('Enter the 6-digit verification code');
+      return;
+    }
+    try {
+      await widget.controller.link.verifyEmailCode(code);
+      _otpCodeCtrl.clear();
+    } catch (e) {
+      _snack(e.toString());
+    }
+  }
+
+  Future<void> _resendVerificationCode() async {
+    try {
+      await widget.controller.link.resendVerificationCode();
     } catch (e) {
       _snack(e.toString());
     }
@@ -596,6 +620,75 @@ class _LinkScreenState extends State<LinkScreen> {
 
   Widget _buildFriendsTab(LinkController link) {
     if (!link.isSignedIn) {
+      final pendingEmail = link.pendingVerificationEmail;
+      if (pendingEmail != null) {
+        return Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Verify Your Email',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Enter the 6-digit verification code sent to $pendingEmail.',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: GhostColors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: _otpCodeCtrl,
+                  keyboardType: TextInputType.number,
+                  maxLength: 6,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontFamily: 'monospace',
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 6,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: '6-digit code',
+                    counterText: '',
+                  ),
+                ),
+                const SizedBox(height: 14),
+                FilledButton(
+                  onPressed: link.busy ? null : _submitVerifyEmail,
+                  child: const Text('Verify & Sign In'),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: link.busy ? null : _resendVerificationCode,
+                        child: const Text('Resend Code'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton(
+                      onPressed: link.busy
+                          ? null
+                          : () {
+                              _otpCodeCtrl.clear();
+                              link.clearPendingVerification();
+                            },
+                      child: const Text('Change Email'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+
       return Card(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -608,7 +701,7 @@ class _LinkScreenState extends State<LinkScreen> {
               ),
               const SizedBox(height: 6),
               const Text(
-                'Add trusted friends or teammates by email and enable Always Allow for instant E2EE remote typing.',
+                'Add trusted friends or teammates by email and invite them directly or allow auto-connect.',
                 style: TextStyle(fontSize: 12, color: GhostColors.textSecondary),
               ),
               const SizedBox(height: 14),
@@ -664,27 +757,49 @@ class _LinkScreenState extends State<LinkScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Card(
-          child: SwitchListTile(
-            title: const Text('Host Dongle for Friends'),
-            subtitle: Text(
-              hasDongle
-                  ? 'Let approved friends connect to ${widget.controller.connectedDevices.first.displayName}'
-                  : 'Connect a GHOST Dongle first to host for friends',
-              style: const TextStyle(
-                fontSize: 12,
-                color: GhostColors.textSecondary,
-              ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 9,
+                  height: 9,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: link.isInboxConnected
+                        ? GhostColors.ready
+                        : GhostColors.warning,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        link.isInboxConnected
+                            ? 'Live sync active'
+                            : 'Reconnecting live sync…',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        hasDongle
+                            ? '${widget.controller.connectedDevices.first.displayName} ready — tap Invite on any friend'
+                            : 'Connect a GHOST Dongle to invite friends',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: GhostColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-            value: link.friendHostingEnabled,
-            onChanged: hasDongle
-                ? (v) async {
-                    try {
-                      await link.setFriendHostingEnabled(v);
-                    } catch (e) {
-                      _snack(e.toString());
-                    }
-                  }
-                : null,
           ),
         ),
         const SizedBox(height: 12),
@@ -772,120 +887,179 @@ class _LinkScreenState extends State<LinkScreen> {
           )
         else
           for (final f in link.friends)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            width: 9,
-                            height: 9,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: f.hosting
-                                  ? GhostColors.ready
-                                  : (f.online
-                                      ? GhostColors.warning
-                                      : GhostColors.textSecondary),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  f.name,
-                                  style: const TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                Text(
-                                  f.hosting
-                                      ? 'Hosting ${f.hostingDongleName ?? "GHOST Dongle"}'
-                                      : (f.online ? 'Online' : f.email),
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: f.hosting
-                                        ? GhostColors.ready
-                                        : GhostColors.textSecondary,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (f.hosting)
-                            FilledButton(
-                              onPressed: link.busy
-                                  ? null
-                                  : () async {
-                                      try {
-                                        await link.connectToFriend(f);
-                                      } catch (e) {
-                                        _snack(e.toString());
-                                      }
-                                    },
-                              child: const Text('Connect'),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      const Divider(height: 16),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        title: const Text(
-                          'Always Allow Typing on My Dongle',
-                          style: TextStyle(fontSize: 13),
-                        ),
-                        subtitle: Text(
-                          f.theyAllowMe
-                              ? 'They also granted you auto-connect'
-                              : 'Ask me each time unless enabled',
+            _buildFriendCard(link, f, hasDongle),
+      ],
+    );
+  }
+
+  Widget _buildFriendCard(
+    LinkController link,
+    LinkFriend f,
+    bool hasDongle,
+  ) {
+    final pendingInvite = link.pendingInviteFrom(f.userId);
+    final showActions = pendingInvite != null || hasDongle || f.hosting;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 9,
+                    height: 9,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: f.hosting
+                          ? GhostColors.ready
+                          : (f.online
+                              ? GhostColors.warning
+                              : GhostColors.textSecondary),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          f.name,
                           style: const TextStyle(
-                            fontSize: 11,
-                            color: GhostColors.textSecondary,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                        value: f.iAllowThem,
-                        onChanged: (v) async {
-                          try {
-                            await link.setFriendAlwaysAllow(f.friendshipId, v);
-                          } catch (e) {
-                            _snack(e.toString());
-                          }
-                        },
+                        Text(
+                          pendingInvite != null
+                              ? 'Invited you to ${pendingInvite.dongleName}'
+                              : f.hosting
+                                  ? 'Dongle ready (${f.hostingDongleName ?? "GHOST Dongle"})'
+                                  : (f.online ? 'Online' : f.email),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: (pendingInvite != null || f.hosting)
+                                ? GhostColors.ready
+                                : GhostColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (showActions) ...[
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (pendingInvite != null) ...[
+                      FilledButton.icon(
+                        onPressed: link.busy
+                            ? null
+                            : () async {
+                                try {
+                                  await link.acceptIncomingInvite(pendingInvite);
+                                } catch (e) {
+                                  _snack(e.toString());
+                                }
+                              },
+                        icon: const Icon(Icons.login_rounded, size: 16),
+                        label: const Text('Accept Invite'),
                       ),
-                      Row(
-                        children: [
-                          TextButton.icon(
-                            onPressed: () => _showSafetyNumberDialog(f),
-                            icon: const Icon(Icons.verified_user_outlined, size: 16),
-                            label: const Text('Safety Number'),
-                          ),
-                          const Spacer(),
-                          TextButton.icon(
-                            style: TextButton.styleFrom(
-                              foregroundColor: GhostColors.danger,
-                            ),
-                            onPressed: () => link.removeFriend(f.friendshipId),
-                            icon: const Icon(Icons.delete_outline_rounded, size: 16),
-                            label: const Text('Remove'),
-                          ),
-                        ],
+                      IconButton(
+                        tooltip: 'Decline invite',
+                        onPressed: link.busy
+                            ? null
+                            : () => link.declineIncomingInvite(pendingInvite),
+                        icon: const Icon(Icons.close_rounded, size: 18),
                       ),
                     ],
+                    if (hasDongle)
+                      OutlinedButton.icon(
+                        onPressed: link.busy
+                            ? null
+                            : () async {
+                                try {
+                                  await link.inviteFriend(f);
+                                } catch (e) {
+                                  _snack(e.toString());
+                                }
+                              },
+                        icon: const Icon(Icons.send_rounded, size: 16),
+                        label: const Text('Invite'),
+                      ),
+                    if (f.hosting)
+                      FilledButton(
+                        onPressed: link.busy
+                            ? null
+                            : () async {
+                                try {
+                                  await link.connectToFriend(f);
+                                } catch (e) {
+                                  _snack(e.toString());
+                                }
+                              },
+                        child: const Text('Connect'),
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 8),
+              const Divider(height: 16),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: const Text(
+                  'Always Allow Typing on My Dongle',
+                  style: TextStyle(fontSize: 13),
+                ),
+                subtitle: Text(
+                  f.theyAllowMe
+                      ? 'They also granted you auto-connect'
+                      : 'Ask me each time unless enabled',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: GhostColors.textSecondary,
                   ),
                 ),
+                value: f.iAllowThem,
+                onChanged: (v) async {
+                  try {
+                    await link.setFriendAlwaysAllow(f.friendshipId, v);
+                  } catch (e) {
+                    _snack(e.toString());
+                  }
+                },
               ),
-            ),
-      ],
+              Row(
+                children: [
+                  TextButton.icon(
+                    onPressed: () => _showSafetyNumberDialog(f),
+                    icon: const Icon(Icons.verified_user_outlined, size: 16),
+                    label: const Text('Safety Number'),
+                  ),
+                  const Spacer(),
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      foregroundColor: GhostColors.danger,
+                    ),
+                    onPressed: () => link.removeFriend(f.friendshipId),
+                    icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                    label: const Text('Remove'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

@@ -114,10 +114,17 @@ class LinkController extends ChangeNotifier {
   List<LinkFriendRequest> _outgoingRequests = const [];
   List<LinkFriendRequest> get outgoingRequests => _outgoingRequests;
 
-  bool _friendHostingEnabled = false;
-  bool get friendHostingEnabled => _friendHostingEnabled;
+  String? _pendingVerificationEmail;
+  String? get pendingVerificationEmail => _pendingVerificationEmail;
+
+  final Map<String, LinkIncomingInvite> _pendingInvitesByHostId = {};
+  List<LinkIncomingInvite> get pendingInvites =>
+      _pendingInvitesByHostId.values.toList(growable: false);
+  LinkIncomingInvite? pendingInviteFrom(String hostUserId) =>
+      _pendingInvitesByHostId[hostUserId];
 
   WebSocket? _inboxWs;
+  bool get isInboxConnected => _inboxWs != null;
   StreamSubscription<dynamic>? _inboxSub;
   Timer? _inboxReconnectTimer;
   bool _inboxConnecting = false;
@@ -172,13 +179,16 @@ class LinkController extends ChangeNotifier {
   Stream<LinkIncomingSessionRequest> get onIncomingRequest =>
       _incomingSessionRequests.stream;
 
+  final StreamController<LinkIncomingInvite> _incomingInvites =
+      StreamController<LinkIncomingInvite>.broadcast();
+  Stream<LinkIncomingInvite> get onIncomingInvite => _incomingInvites.stream;
+
   final StreamController<String> _statusEvents =
       StreamController<String>.broadcast();
   Stream<String> get onStatusEvent => _statusEvents.stream;
 
   bool get isHostingLive =>
-      (_activeRole == LinkRole.host && _phase != LinkConnectionPhase.idle) ||
-      _friendHostingEnabled;
+      _activeRole == LinkRole.host && _phase != LinkConnectionPhase.idle;
 
   String? get activeDeepLinkString {
     final room = _activeRoom;
@@ -286,6 +296,18 @@ class LinkController extends ChangeNotifier {
     return info;
   }
 
+  Future<void> _completeSignedIn({
+    required String token,
+    required LinkUser user,
+  }) async {
+    _pendingVerificationEmail = null;
+    _authToken = token;
+    _currentUser = user;
+    await _secureStorage.write(key: _secureAuthTokenKey, value: token);
+    await refreshFriends();
+    unawaited(_connectInboxWs());
+  }
+
   Future<void> register({
     required String name,
     required String email,
@@ -304,11 +326,15 @@ class LinkController extends ChangeNotifier {
         publicKey: id.publicKeyBase64,
         accessKey: _effectiveAccessKey,
       );
-      _authToken = res.token;
-      _currentUser = res.user;
-      await _secureStorage.write(key: _secureAuthTokenKey, value: res.token);
-      await refreshFriends();
-      unawaited(_connectInboxWs());
+      if (res.verificationRequired) {
+        _pendingVerificationEmail = res.email;
+        _statusEvents.add('Verification code sent to ${res.email}');
+        notifyListeners();
+        return;
+      }
+      if (res.token != null && res.user != null) {
+        await _completeSignedIn(token: res.token!, user: res.user!);
+      }
     } finally {
       _setBusy(false);
     }
@@ -329,19 +355,59 @@ class LinkController extends ChangeNotifier {
         password: password,
         publicKey: id.publicKeyBase64,
       );
-      _authToken = res.token;
-      _currentUser = res.user;
-      await _secureStorage.write(key: _secureAuthTokenKey, value: res.token);
-      await refreshFriends();
-      unawaited(_connectInboxWs());
+      await _completeSignedIn(token: res.token, user: res.user);
+    } on LinkApiException catch (e) {
+      if (e.code == 'EMAIL_NOT_VERIFIED') {
+        _pendingVerificationEmail = email.trim();
+        notifyListeners();
+      }
+      rethrow;
     } finally {
       _setBusy(false);
     }
   }
 
+  Future<void> verifyEmailCode(String code) async {
+    final email = _pendingVerificationEmail;
+    if (email == null || email.isEmpty) {
+      throw StateError('No pending email verification');
+    }
+    _setBusy(true);
+    try {
+      final res = await _api.verifyEmail(
+        _serverUrl,
+        email: email,
+        code: code.trim(),
+      );
+      await _completeSignedIn(token: res.token, user: res.user);
+    } finally {
+      _setBusy(false);
+    }
+  }
+
+  Future<void> resendVerificationCode() async {
+    final email = _pendingVerificationEmail;
+    if (email == null || email.isEmpty) {
+      throw StateError('No pending email verification');
+    }
+    _setBusy(true);
+    try {
+      await _api.resendVerificationCode(_serverUrl, email: email);
+      _statusEvents.add('New verification code sent to $email');
+    } finally {
+      _setBusy(false);
+    }
+  }
+
+  void clearPendingVerification() {
+    _pendingVerificationEmail = null;
+    notifyListeners();
+  }
+
   Future<void> logout() async {
     final tok = _authToken;
-    _friendHostingEnabled = false;
+    _pendingVerificationEmail = null;
+    _pendingInvitesByHostId.clear();
     await _closeInboxWs();
     await disconnectActiveSession();
     _authToken = null;
@@ -403,29 +469,11 @@ class LinkController extends ChangeNotifier {
     await refreshFriends();
   }
 
-  Future<void> setFriendHostingEnabled(bool enabled) async {
-    if (enabled && !isSignedIn) {
-      throw StateError('Sign in to host for friends');
-    }
-    if (enabled) {
-      final st = readDongleStatus();
-      if (!st.hasDongle) {
-        throw StateError('Connect a GHOST Dongle first');
-      }
-    }
-    _friendHostingEnabled = enabled;
-    if (enabled) {
-      await _connectInboxWs();
-    }
-    sendPresenceUpdate();
-    notifyListeners();
-  }
-
   void sendPresenceUpdate() {
     final ws = _inboxWs;
     if (ws == null) return;
     final st = readDongleStatus();
-    final effectiveHosting = _friendHostingEnabled && st.hasDongle;
+    final effectiveHosting = st.hasDongle;
     try {
       ws.add(jsonEncode({
         't': 'presence',
@@ -465,6 +513,7 @@ class LinkController extends ChangeNotifier {
         onError: (_) => _handleInboxClosed(),
       );
       sendPresenceUpdate();
+      notifyListeners();
     } catch (_) {
       _scheduleInboxReconnect();
     } finally {
@@ -476,6 +525,9 @@ class LinkController extends ChangeNotifier {
     _inboxSub?.cancel();
     _inboxSub = null;
     _inboxWs = null;
+    if (!_disposed) {
+      notifyListeners();
+    }
     if (!_disposed && _authToken != null) {
       _scheduleInboxReconnect();
     }
@@ -513,6 +565,40 @@ class LinkController extends ChangeNotifier {
       case 'friend_update':
         unawaited(refreshFriends().catchError((_) {}));
         break;
+      case 'presence_update':
+        final uid = (msg['userId'] as String?) ?? '';
+        if (uid.isEmpty) break;
+        final online = msg['online'] == true;
+        final hosting = msg['hosting'] == true;
+        final dongleName = msg['hostingDongleName'] as String?;
+        var changed = false;
+        _friends = [
+          for (final f in _friends)
+            if (f.userId == uid)
+              (() {
+                changed = true;
+                return f.copyWith(
+                  online: online,
+                  hosting: hosting,
+                  hostingDongleName: hosting ? dongleName : null,
+                  clearDongleName: !hosting,
+                );
+              })()
+            else
+              f,
+        ];
+        if (changed) {
+          notifyListeners();
+        }
+        break;
+      case 'session_invite':
+        final invite = LinkIncomingInvite.fromJson(msg);
+        if (invite.sessionId.isNotEmpty && invite.hostUserId.isNotEmpty) {
+          _pendingInvitesByHostId[invite.hostUserId] = invite;
+          _incomingInvites.add(invite);
+          notifyListeners();
+        }
+        break;
       case 'session_request':
         final sid = (msg['sessionId'] as String?) ?? '';
         final peerName = (msg['clientName'] as String?) ?? 'Friend';
@@ -538,7 +624,7 @@ class LinkController extends ChangeNotifier {
         final sid = (msg['sessionId'] as String?) ?? '';
         final peerName = (msg['clientName'] as String?) ?? 'Trusted Friend';
         final peerPk = (msg['clientPublicKey'] as String?) ?? '';
-        if (sid.isNotEmpty && _friendHostingEnabled && readDongleStatus().hasDongle) {
+        if (sid.isNotEmpty && readDongleStatus().hasDongle) {
           unawaited(_acceptAndHostFriendSession(
             sessionId: sid,
             peerName: peerName,
@@ -565,6 +651,11 @@ class LinkController extends ChangeNotifier {
         break;
       case 'session_revoked':
         final sid = (msg['sessionId'] as String?) ?? '';
+        final beforeInvites = _pendingInvitesByHostId.length;
+        _pendingInvitesByHostId.removeWhere((_, inv) => inv.sessionId == sid);
+        if (_pendingInvitesByHostId.length != beforeInvites) {
+          notifyListeners();
+        }
         if (_activeSessionId == sid) {
           _statusEvents.add('Remote session revoked by peer');
           unawaited(_teardownActiveSession(notifyServer: false));
@@ -640,6 +731,118 @@ class LinkController extends ChangeNotifier {
           ? 'Trusted friend $peerName connected automatically'
           : 'Connected with $peerName',
     );
+  }
+
+  /// Host explicitly invites a specific friend to type on the local dongle.
+  Future<void> inviteFriend(LinkFriend friend) async {
+    final tok = _authToken;
+    if (tok == null) throw StateError('Sign in first');
+    final st = readDongleStatus();
+    if (!st.hasDongle) {
+      throw StateError('Connect a GHOST Dongle first');
+    }
+    final id = _identity ??= await LinkIdentity.loadOrCreate(
+      secureStorage: _secureStorage,
+    );
+
+    _setBusy(true);
+    try {
+      await _teardownActiveSession(notifyServer: true);
+      await _connectInboxWs();
+
+      final sess = await _api.inviteFriendSession(
+        _serverUrl,
+        tok,
+        clientUserId: friend.userId,
+        dongleName: st.dongleName,
+        scopes: const ['type'],
+      );
+
+      _activeRole = LinkRole.host;
+      _activeSessionId = sess.sessionId;
+      _activeSessionToken = sess.token;
+      _activePeerName = friend.name;
+      _activeExpectedPeerPubKey = friend.publicKey;
+      _activeSessionApproved = true;
+      _activeIsGuest = false;
+      _blindPacketsTyped = 0;
+      _phase = LinkConnectionPhase.waitingPeer;
+      _e2ee = await LinkE2eeSession.create(
+        sessionId: sess.sessionId,
+        role: LinkRole.host,
+        identity: id,
+      );
+
+      _hostAutoExpireTimer?.cancel();
+      _hostAutoExpireTimer = Timer(const Duration(minutes: 15), () {
+        if (_activeSessionId == sess.sessionId) {
+          _statusEvents.add('Invite to ${friend.name} expired');
+          unawaited(_teardownActiveSession(notifyServer: false));
+        }
+      });
+
+      await _connectSessionWs(
+        sessionId: sess.sessionId,
+        token: sess.token,
+        role: 'host',
+      );
+      _statusEvents.add('Invite sent to ${friend.name}');
+      notifyListeners();
+    } finally {
+      _setBusy(false);
+    }
+  }
+
+  /// Client accepts an incoming direct invite from a friend.
+  Future<void> acceptIncomingInvite(LinkIncomingInvite invite) async {
+    final tok = _authToken;
+    if (tok == null) throw StateError('Sign in first');
+    _pendingInvitesByHostId.remove(invite.hostUserId);
+    final id = _identity ??= await LinkIdentity.loadOrCreate(
+      secureStorage: _secureStorage,
+    );
+
+    _setBusy(true);
+    try {
+      await _teardownActiveSession(notifyServer: true);
+      await _connectInboxWs();
+
+      _activeRole = LinkRole.client;
+      _activeSessionId = invite.sessionId;
+      _activeSessionToken = tok;
+      _activePeerName = invite.hostName;
+      _activeExpectedPeerPubKey = invite.hostPublicKey;
+      _activeSessionApproved = true;
+      _activeIsGuest = false;
+      _remoteCapabilities = null;
+      _phase = LinkConnectionPhase.handshaking;
+      _e2ee = await LinkE2eeSession.create(
+        sessionId: invite.sessionId,
+        role: LinkRole.client,
+        identity: id,
+      );
+      notifyListeners();
+
+      await _connectSessionWs(
+        sessionId: invite.sessionId,
+        token: tok,
+        role: 'client',
+      );
+    } finally {
+      _setBusy(false);
+    }
+  }
+
+  Future<void> declineIncomingInvite(LinkIncomingInvite invite) async {
+    _pendingInvitesByHostId.remove(invite.hostUserId);
+    notifyListeners();
+    if (_authToken != null && _serverUrl.isNotEmpty) {
+      unawaited(
+        _api
+            .revokeSession(_serverUrl, invite.sessionId, bearerToken: _authToken)
+            .catchError((_) {}),
+      );
+    }
   }
 
   /// Creates a one-time Guest Room (no account required!) and waits on Host WS.
@@ -1209,6 +1412,7 @@ class LinkController extends ChangeNotifier {
     unawaited(_teardownActiveSession(notifyServer: false));
     unawaited(_closeInboxWs());
     _incomingSessionRequests.close();
+    _incomingInvites.close();
     _statusEvents.close();
     super.dispose();
   }

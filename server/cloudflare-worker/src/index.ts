@@ -1,13 +1,16 @@
 import {
   constantTimeEqualStr,
+  generateOtp6,
   generateRoomCode,
   generateToken,
+  hashEmailOtp,
   hashPassword,
   hashToken,
   normalizeEmail,
   normalizeRoomCode,
   nowUnix,
   sanitizeScopes,
+  sendVerificationEmailResend,
   validateEd25519Pub,
   verifyPassword,
 } from './auth';
@@ -238,6 +241,7 @@ export default {
           p2pSignaling: true,
           accessKeyRequired: Boolean(env.GHOST_ACCESS_KEY?.trim()),
           registrationOpen: env.ALLOW_REGISTRATION !== 'false',
+          emailVerificationRequired: Boolean(env.RESEND_API_KEY?.trim()),
         });
       }
 
@@ -268,24 +272,78 @@ export default {
           return errResp(400, 'INVALID_PUBLIC_KEY', 'Expected base64url 32-byte Ed25519 public key');
         }
 
-        const existing = await env.DB.prepare('SELECT id FROM users WHERE email = ?1')
+        const existing = await env.DB.prepare(
+          'SELECT id, email_verified FROM users WHERE email = ?1',
+        )
           .bind(email)
-          .first();
-        if (existing) {
+          .first<{ id: string; email_verified: number }>();
+        if (existing && existing.email_verified !== 0) {
           return errResp(409, 'EMAIL_EXISTS', 'An account with this email already exists');
         }
 
-        const userId = crypto.randomUUID();
         const now = nowUnix();
         const pwHash = await hashPassword(password);
+        const resendKey = env.RESEND_API_KEY?.trim() ?? '';
+
+        if (resendKey.length > 0) {
+          const userId = existing?.id ?? crypto.randomUUID();
+          const code = generateOtp6();
+          const codeHash = await hashEmailOtp(email, code);
+          const expiresAt = now + 900;
+          const from = env.EMAIL_FROM?.trim() || 'GHOST Link <noreply@martinskarda.cz>';
+
+          if (existing) {
+            await env.DB.prepare(
+              'UPDATE users SET name = ?1, password_hash = ?2, public_key = ?3 WHERE id = ?4',
+            )
+              .bind(name, pwHash, publicKey, userId)
+              .run();
+          } else {
+            await env.DB.prepare(
+              `INSERT INTO users (id, name, email, password_hash, public_key, email_verified, created_at)
+               VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)`,
+            )
+              .bind(userId, name, email, pwHash, publicKey, now)
+              .run();
+          }
+
+          await env.DB.prepare(
+            `INSERT INTO email_verifications (email, code_hash, attempts, expires_at, last_sent_at)
+             VALUES (?1, ?2, 0, ?3, ?4)
+             ON CONFLICT(email) DO UPDATE SET
+               code_hash = excluded.code_hash,
+               attempts = 0,
+               expires_at = excluded.expires_at,
+               last_sent_at = excluded.last_sent_at`,
+          )
+            .bind(email, codeHash, expiresAt, now)
+            .run();
+
+          await sendVerificationEmailResend(resendKey, from, email, name, code);
+
+          return jsonResp(
+            {
+              verificationRequired: true,
+              email,
+              expiresInSeconds: 900,
+            },
+            202,
+          );
+        }
+
+        const userId = existing?.id ?? crypto.randomUUID();
         const token = generateToken();
         const tHash = await hashToken(token);
 
         await env.DB.batch([
-          env.DB.prepare(
-            `INSERT INTO users (id, name, email, password_hash, public_key, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)`,
-          ).bind(userId, name, email, pwHash, publicKey, now),
+          existing
+            ? env.DB.prepare(
+                'UPDATE users SET name = ?1, password_hash = ?2, public_key = ?3, email_verified = 1 WHERE id = ?4',
+              ).bind(name, pwHash, publicKey, userId)
+            : env.DB.prepare(
+                `INSERT INTO users (id, name, email, password_hash, public_key, email_verified, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)`,
+              ).bind(userId, name, email, pwHash, publicKey, now),
           env.DB.prepare(
             `INSERT INTO auth_tokens (token_hash, user_id, expires_at, created_at)
              VALUES (?1, ?2, ?3, ?4)`,
@@ -294,11 +352,147 @@ export default {
 
         return jsonResp(
           {
+            verificationRequired: false,
             token,
             user: { id: userId, name, email, publicKey, createdAt: now },
           },
           201,
         );
+      }
+
+      if (method === 'POST' && path === '/api/v1/auth/verify-email') {
+        const limitErr = await checkRateLimit(env, 'verify_email', clientIp(request), 10, 300);
+        if (limitErr) return limitErr;
+        const body = await readJsonBody(request);
+        if (body instanceof Response) return body;
+        const email = typeof body.email === 'string' ? normalizeEmail(body.email) : null;
+        const code = typeof body.code === 'string' ? body.code.trim() : '';
+        if (!email) return errResp(400, 'INVALID_EMAIL', 'Invalid email address');
+        if (!/^\d{6}$/.test(code)) {
+          return errResp(400, 'INVALID_CODE', 'Enter the 6-digit verification code');
+        }
+
+        const otpRow = await env.DB.prepare(
+          'SELECT code_hash, attempts, expires_at FROM email_verifications WHERE email = ?1',
+        )
+          .bind(email)
+          .first<{ code_hash: string; attempts: number; expires_at: number }>();
+        if (!otpRow) {
+          return errResp(404, 'OTP_NOT_FOUND', 'No active verification code for this email');
+        }
+        const now = nowUnix();
+        if (otpRow.expires_at <= now) {
+          await env.DB.prepare('DELETE FROM email_verifications WHERE email = ?1').bind(email).run();
+          return errResp(410, 'OTP_EXPIRED', 'Verification code expired — request a new one');
+        }
+
+        const expectedHash = await hashEmailOtp(email, code);
+        if (!(await constantTimeEqualStr(expectedHash, otpRow.code_hash))) {
+          const nextAttempts = otpRow.attempts + 1;
+          if (nextAttempts >= 5) {
+            await env.DB.prepare('DELETE FROM email_verifications WHERE email = ?1')
+              .bind(email)
+              .run();
+            return errResp(
+              429,
+              'OTP_TOO_MANY_ATTEMPTS',
+              'Too many wrong attempts — request a new code',
+            );
+          }
+          await env.DB.prepare(
+            'UPDATE email_verifications SET attempts = ?1 WHERE email = ?2',
+          )
+            .bind(nextAttempts, email)
+            .run();
+          return errResp(400, 'INVALID_OTP', 'Incorrect verification code');
+        }
+
+        const userRow = await env.DB.prepare(
+          'SELECT id, name, email, public_key, created_at FROM users WHERE email = ?1',
+        )
+          .bind(email)
+          .first<{
+            id: string;
+            name: string;
+            email: string;
+            public_key: string;
+            created_at: number;
+          }>();
+        if (!userRow) return errResp(404, 'USER_NOT_FOUND', 'Account not found');
+
+        const token = generateToken();
+        const tHash = await hashToken(token);
+        await env.DB.batch([
+          env.DB.prepare('UPDATE users SET email_verified = 1 WHERE id = ?1').bind(userRow.id),
+          env.DB.prepare('DELETE FROM email_verifications WHERE email = ?1').bind(email),
+          env.DB.prepare(
+            `INSERT INTO auth_tokens (token_hash, user_id, expires_at, created_at)
+             VALUES (?1, ?2, ?3, ?4)`,
+          ).bind(tHash, userRow.id, now + AUTH_TOKEN_TTL_SECS, now),
+        ]);
+
+        return jsonResp({
+          token,
+          user: {
+            id: userRow.id,
+            name: userRow.name,
+            email: userRow.email,
+            publicKey: userRow.public_key,
+            createdAt: userRow.created_at,
+          },
+        });
+      }
+
+      if (method === 'POST' && path === '/api/v1/auth/resend-code') {
+        const limitErr = await checkRateLimit(env, 'resend_code', clientIp(request), 4, 600);
+        if (limitErr) return limitErr;
+        const body = await readJsonBody(request);
+        if (body instanceof Response) return body;
+        const email = typeof body.email === 'string' ? normalizeEmail(body.email) : null;
+        if (!email) return errResp(400, 'INVALID_EMAIL', 'Invalid email address');
+
+        const resendKey = env.RESEND_API_KEY?.trim() ?? '';
+        if (!resendKey) {
+          return errResp(400, 'VERIFICATION_NOT_ENABLED', 'Email verification is not enabled');
+        }
+
+        const userRow = await env.DB.prepare(
+          'SELECT id, name, email_verified FROM users WHERE email = ?1',
+        )
+          .bind(email)
+          .first<{ id: string; name: string; email_verified: number }>();
+        if (!userRow) return errResp(404, 'USER_NOT_FOUND', 'Account not found');
+        if (userRow.email_verified !== 0) {
+          return errResp(400, 'ALREADY_VERIFIED', 'Email is already verified');
+        }
+
+        const now = nowUnix();
+        const prev = await env.DB.prepare(
+          'SELECT last_sent_at FROM email_verifications WHERE email = ?1',
+        )
+          .bind(email)
+          .first<{ last_sent_at: number }>();
+        if (prev && now - prev.last_sent_at < 45) {
+          return errResp(429, 'COOLDOWN', 'Wait 45 seconds before requesting another code');
+        }
+
+        const code = generateOtp6();
+        const codeHash = await hashEmailOtp(email, code);
+        const from = env.EMAIL_FROM?.trim() || 'GHOST Link <noreply@martinskarda.cz>';
+        await env.DB.prepare(
+          `INSERT INTO email_verifications (email, code_hash, attempts, expires_at, last_sent_at)
+           VALUES (?1, ?2, 0, ?3, ?4)
+           ON CONFLICT(email) DO UPDATE SET
+             code_hash = excluded.code_hash,
+             attempts = 0,
+             expires_at = excluded.expires_at,
+             last_sent_at = excluded.last_sent_at`,
+        )
+          .bind(email, codeHash, now + 900, now)
+          .run();
+
+        await sendVerificationEmailResend(resendKey, from, email, userRow.name, code);
+        return jsonResp({ ok: true, expiresInSeconds: 900 });
       }
 
       if (method === 'POST' && path === '/api/v1/auth/login') {
@@ -311,7 +505,7 @@ export default {
         if (!email) return errResp(401, 'INVALID_CREDENTIALS', 'Invalid email or password');
 
         const row = await env.DB.prepare(
-          'SELECT id, name, email, password_hash, public_key, created_at FROM users WHERE email = ?1',
+          'SELECT id, name, email, password_hash, public_key, email_verified, created_at FROM users WHERE email = ?1',
         )
           .bind(email)
           .first<{
@@ -320,11 +514,19 @@ export default {
             email: string;
             password_hash: string;
             public_key: string;
+            email_verified: number;
             created_at: number;
           }>();
 
         if (!row || !(await verifyPassword(password, row.password_hash))) {
           return errResp(401, 'INVALID_CREDENTIALS', 'Invalid email or password');
+        }
+        if (row.email_verified === 0) {
+          return errResp(
+            403,
+            'EMAIL_NOT_VERIFIED',
+            'Please verify your email address with the 6-digit code first',
+          );
         }
 
         let pk = row.public_key;
@@ -680,6 +882,94 @@ export default {
         );
       }
 
+      if (method === 'POST' && path === '/api/v1/sessions/invite') {
+        const auth = await requireUser(env, request);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (body instanceof Response) return body;
+        const clientUserId =
+          typeof body.clientUserId === 'string' ? body.clientUserId.trim() : '';
+        const dongleName =
+          typeof body.dongleName === 'string' ? body.dongleName.trim() : 'GHOST Dongle';
+        const scopes = sanitizeScopes(body.scopes);
+        const rawTtl = typeof body.ttlSeconds === 'number' ? body.ttlSeconds : 900;
+        const ttl = Math.min(3600, Math.max(60, Math.floor(rawTtl)));
+
+        const peer = await env.DB.prepare(
+          'SELECT id, name, email, public_key FROM users WHERE id = ?1',
+        )
+          .bind(clientUserId)
+          .first<{ id: string; name: string; email: string; public_key: string }>();
+        if (!peer) return errResp(404, 'CLIENT_NOT_FOUND', 'Friend not found');
+
+        const f = await env.DB.prepare(
+          `SELECT status FROM friendships
+           WHERE (requester_id = ?1 AND addressee_id = ?2)
+              OR (requester_id = ?2 AND addressee_id = ?1)`,
+        )
+          .bind(auth.user.id, clientUserId)
+          .first<{ status: string }>();
+        if (!f || f.status !== 'accepted') {
+          return errResp(403, 'NOT_FRIENDS', 'You must be accepted friends to invite');
+        }
+
+        const sessionId = crypto.randomUUID();
+        const hostToken = generateToken();
+        const clientToken = generateToken();
+        const hostTokenHash = await hashToken(hostToken);
+        const clientTokenHash = await hashToken(clientToken);
+        const now = nowUnix();
+        const expiresAt = now + ttl;
+
+        await env.DB.prepare(
+          `INSERT INTO sessions (
+             id, kind, host_user_id, client_user_id, host_name, host_public_key,
+             client_name, client_public_key, host_token_hash, client_token_hash,
+             scopes, status, auto_approved, expires_at, created_at
+           ) VALUES (?1, 'friend', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'approved', 0, ?11, ?12)`,
+        )
+          .bind(
+            sessionId,
+            auth.user.id,
+            peer.id,
+            auth.user.name,
+            auth.user.publicKey,
+            peer.name,
+            peer.public_key,
+            hostTokenHash,
+            clientTokenHash,
+            JSON.stringify(scopes),
+            expiresAt,
+            now,
+          )
+          .run();
+
+        await notifyUserInbox(env, peer.id, {
+          t: 'session_invite',
+          sessionId,
+          hostUserId: auth.user.id,
+          hostName: auth.user.name,
+          hostEmail: auth.user.email,
+          hostPublicKey: auth.user.publicKey,
+          dongleName,
+          scopes,
+          expiresAt,
+        });
+
+        return jsonResp(
+          {
+            sessionId,
+            status: 'approved',
+            hostToken,
+            clientName: peer.name,
+            clientPublicKey: peer.public_key,
+            scopes,
+            expiresAt,
+          },
+          201,
+        );
+      }
+
       const respondMatch = path.match(/^\/api\/v1\/sessions\/([^/]+)\/respond$/);
       if (method === 'POST' && respondMatch) {
         const auth = await requireUser(env, request);
@@ -905,7 +1195,9 @@ export default {
         const user = await authenticateBearer(env, token);
         if (!user) return errResp(401, 'UNAUTHORIZED', 'Invalid auth token');
         const doId = env.INBOX_HUB.idFromName(user.id);
-        return env.INBOX_HUB.get(doId).fetch(request);
+        const doUrl = new URL(request.url);
+        doUrl.searchParams.set('userId', user.id);
+        return env.INBOX_HUB.get(doId).fetch(new Request(doUrl.toString(), request));
       }
 
       const wsSessionMatch = path.match(/^\/ws\/session\/([^/]+)$/);

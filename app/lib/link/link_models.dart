@@ -73,6 +73,82 @@ class LinkFriend {
       hostingDongleName: json['hostingDongleName'] as String?,
     );
   }
+
+  LinkFriend copyWith({
+    bool? online,
+    bool? hosting,
+    String? hostingDongleName,
+    bool clearDongleName = false,
+  }) {
+    return LinkFriend(
+      friendshipId: friendshipId,
+      userId: userId,
+      name: name,
+      email: email,
+      publicKey: publicKey,
+      iAllowThem: iAllowThem,
+      myScopesForThem: myScopesForThem,
+      theyAllowMe: theyAllowMe,
+      theirScopesForMe: theirScopesForMe,
+      online: online ?? this.online,
+      hosting: hosting ?? this.hosting,
+      hostingDongleName:
+          clearDongleName ? null : (hostingDongleName ?? this.hostingDongleName),
+    );
+  }
+}
+
+class LinkRegisterResult {
+  const LinkRegisterResult({
+    required this.verificationRequired,
+    required this.email,
+    this.expiresInSeconds = 900,
+    this.token,
+    this.user,
+  });
+
+  final bool verificationRequired;
+  final String email;
+  final int expiresInSeconds;
+  final String? token;
+  final LinkUser? user;
+}
+
+class LinkIncomingInvite {
+  const LinkIncomingInvite({
+    required this.sessionId,
+    required this.hostUserId,
+    required this.hostName,
+    required this.hostEmail,
+    required this.hostPublicKey,
+    required this.dongleName,
+    required this.scopes,
+    required this.expiresAt,
+  });
+
+  final String sessionId;
+  final String hostUserId;
+  final String hostName;
+  final String hostEmail;
+  final String hostPublicKey;
+  final String dongleName;
+  final List<String> scopes;
+  final int expiresAt;
+
+  factory LinkIncomingInvite.fromJson(Map<String, dynamic> json) {
+    return LinkIncomingInvite(
+      sessionId: (json['sessionId'] as String?) ?? '',
+      hostUserId: (json['hostUserId'] as String?) ?? '',
+      hostName: (json['hostName'] as String?) ?? 'Friend',
+      hostEmail: (json['hostEmail'] as String?) ?? '',
+      hostPublicKey: (json['hostPublicKey'] as String?) ?? '',
+      dongleName: (json['dongleName'] as String?) ?? 'GHOST Dongle',
+      scopes: (json['scopes'] as List<dynamic>? ?? const ['type'])
+          .map((e) => e.toString())
+          .toList(),
+      expiresAt: (json['expiresAt'] as num?)?.toInt() ?? 0,
+    );
+  }
 }
 
 class LinkFriendRequest {
@@ -252,6 +328,7 @@ class LinkHealthInfo {
     required this.p2pSignaling,
     this.accessKeyRequired = false,
     this.registrationOpen = true,
+    this.emailVerificationRequired = false,
   });
 
   final bool ok;
@@ -260,6 +337,7 @@ class LinkHealthInfo {
   final bool p2pSignaling;
   final bool accessKeyRequired;
   final bool registrationOpen;
+  final bool emailVerificationRequired;
 
   factory LinkHealthInfo.fromJson(Map<String, dynamic> json) {
     return LinkHealthInfo(
@@ -269,6 +347,8 @@ class LinkHealthInfo {
       p2pSignaling: (json['p2pSignaling'] as bool?) ?? false,
       accessKeyRequired: (json['accessKeyRequired'] as bool?) ?? false,
       registrationOpen: (json['registrationOpen'] as bool?) ?? true,
+      emailVerificationRequired:
+          (json['emailVerificationRequired'] as bool?) ?? false,
     );
   }
 }

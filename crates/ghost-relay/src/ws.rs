@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
+use crate::db::Database;
 use crate::models::MAX_WS_TEXT_BYTES;
 
 #[derive(Debug, Clone, Default)]
@@ -102,7 +103,23 @@ impl HubState {
         }
     }
 
-    pub async fn handle_inbox_ws(&self, user_id: String, socket: WebSocket) {
+    pub fn broadcast_presence(&self, db: &Database, user_id: &str, online: bool, hosting: bool, dongle_name: Option<&str>) {
+        let Ok(friend_ids) = db.list_accepted_friend_ids(user_id) else {
+            return;
+        };
+        let payload = json!({
+            "t": "presence_update",
+            "userId": user_id,
+            "online": online,
+            "hosting": online && hosting,
+            "hostingDongleName": if online && hosting { dongle_name } else { None },
+        });
+        for fid in friend_ids {
+            self.notify_user(&fid, payload.clone());
+        }
+    }
+
+    pub async fn handle_inbox_ws(&self, db: Database, user_id: String, socket: WebSocket) {
         let (mut ws_tx, mut ws_rx) = socket.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
         let conn_id = {
@@ -120,6 +137,7 @@ impl HubState {
             );
             id
         };
+        self.broadcast_presence(&db, &user_id, true, false, None);
 
         let writer = tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
@@ -156,10 +174,11 @@ impl HubState {
                                 if let Some(peer) = guard.inboxes.get_mut(&user_id) {
                                     if peer.conn_id == conn_id {
                                         peer.hosting = hosting;
-                                        peer.dongle_name = if hosting { dongle } else { None };
+                                        peer.dongle_name = if hosting { dongle.clone() } else { None };
                                     }
                                 }
                             }
+                            self.broadcast_presence(&db, &user_id, true, hosting, dongle.as_deref());
                         }
                         _ => {}
                     }
@@ -169,10 +188,18 @@ impl HubState {
             }
         }
 
-        if let Ok(mut guard) = self.inner.lock() {
+        let removed = if let Ok(mut guard) = self.inner.lock() {
             if guard.inboxes.get(&user_id).map(|p| p.conn_id) == Some(conn_id) {
                 guard.inboxes.remove(&user_id);
+                true
+            } else {
+                false
             }
+        } else {
+            false
+        };
+        if removed {
+            self.broadcast_presence(&db, &user_id, false, false, None);
         }
         drop(tx);
         let _ = writer.await;

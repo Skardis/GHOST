@@ -130,3 +130,45 @@ pub fn sanitize_scopes(requested: Option<Vec<String>>) -> Vec<String> {
     }
     out
 }
+
+pub fn generate_otp6() -> String {
+    let mut buf = [0u8; 4];
+    OsRng.fill_bytes(&mut buf);
+    let num = u32::from_be_bytes(buf) % 1_000_000;
+    format!("{num:06}")
+}
+
+pub fn hash_email_otp(email: &str, code: &str) -> String {
+    hash_token(&format!("GHOST-OTP:{}:{}", email.trim().to_ascii_lowercase(), code.trim()))
+}
+
+pub async fn send_verification_email_resend(
+    api_key: &str,
+    from: &str,
+    to_email: &str,
+    name: &str,
+    code: &str,
+) -> Result<(), String> {
+    let client = reqwest::Client::new();
+    let res = client
+        .post("https://api.resend.com/emails")
+        .bearer_auth(api_key)
+        .json(&serde_json::json!({
+            "from": from,
+            "to": [to_email],
+            "subject": format!("GHOST Link verification code: {code}"),
+            "text": format!(
+                "Hi {name},\n\nYour GHOST Link verification code is:\n\n{code}\n\nThis code expires in 15 minutes. If you did not request it, ignore this email.\n"
+            ),
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach Resend: {e}"))?;
+
+    if !res.status().is_success() {
+        let status = res.status();
+        let body = res.text().await.unwrap_or_default();
+        return Err(format!("Email delivery failed ({status}): {body}"));
+    }
+    Ok(())
+}

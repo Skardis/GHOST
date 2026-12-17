@@ -4,7 +4,16 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     public_key TEXT NOT NULL,
+    email_verified INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS email_verifications (
+    email TEXT PRIMARY KEY,
+    code_hash TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL,
+    last_sent_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS auth_tokens (

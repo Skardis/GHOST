@@ -4,6 +4,8 @@ export interface Env {
   SESSION_RELAY: DurableObjectNamespace;
   GHOST_ACCESS_KEY?: string;
   ALLOW_REGISTRATION?: string;
+  RESEND_API_KEY?: string;
+  EMAIL_FROM?: string;
 }
 
 export interface UserDto {

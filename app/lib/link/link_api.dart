@@ -118,7 +118,7 @@ class LinkApiClient {
     return LinkHealthInfo.fromJson(json);
   }
 
-  Future<({String token, LinkUser user})> register(
+  Future<LinkRegisterResult> register(
     String baseUrl, {
     required String name,
     required String email,
@@ -138,9 +138,51 @@ class LinkApiClient {
         'publicKey': publicKey,
       },
     );
+    if (json['verificationRequired'] == true) {
+      return LinkRegisterResult(
+        verificationRequired: true,
+        email: (json['email'] as String?) ?? email,
+        expiresInSeconds: (json['expiresInSeconds'] as num?)?.toInt() ?? 900,
+      );
+    }
+    final user = LinkUser.fromJson(json['user'] as Map<String, dynamic>);
+    return LinkRegisterResult(
+      verificationRequired: false,
+      email: user.email,
+      token: json['token'] as String,
+      user: user,
+    );
+  }
+
+  Future<({String token, LinkUser user})> verifyEmail(
+    String baseUrl, {
+    required String email,
+    required String code,
+  }) async {
+    final json = await _requestJson(
+      'POST',
+      baseUrl,
+      '/api/v1/auth/verify-email',
+      body: {
+        'email': email,
+        'code': code,
+      },
+    );
     return (
       token: json['token'] as String,
       user: LinkUser.fromJson(json['user'] as Map<String, dynamic>),
+    );
+  }
+
+  Future<void> resendVerificationCode(
+    String baseUrl, {
+    required String email,
+  }) async {
+    await _requestJson(
+      'POST',
+      baseUrl,
+      '/api/v1/auth/resend-code',
+      body: {'email': email},
     );
   }
 
@@ -283,6 +325,40 @@ class LinkApiClient {
       body: {'hostUserId': hostUserId, 'scopes': scopes},
     );
     return LinkSessionInfo.fromFriendResp(json);
+  }
+
+  Future<LinkSessionInfo> inviteFriendSession(
+    String baseUrl,
+    String bearerToken, {
+    required String clientUserId,
+    String? dongleName,
+    List<String> scopes = const ['type'],
+  }) async {
+    final json = await _requestJson(
+      'POST',
+      baseUrl,
+      '/api/v1/sessions/invite',
+      bearerToken: bearerToken,
+      body: {
+        'clientUserId': clientUserId,
+        if (dongleName != null && dongleName.isNotEmpty)
+          'dongleName': dongleName,
+        'scopes': scopes,
+      },
+    );
+    return LinkSessionInfo(
+      sessionId: (json['sessionId'] as String?) ?? '',
+      status: (json['status'] as String?) ?? 'approved',
+      autoApproved: true,
+      token: (json['hostToken'] as String?) ?? '',
+      peerName: (json['clientName'] as String?) ?? 'Friend',
+      peerPublicKey: (json['clientPublicKey'] as String?) ?? '',
+      scopes: (json['scopes'] as List<dynamic>? ?? const ['type'])
+          .map((e) => e.toString())
+          .toList(),
+      expiresAt: (json['expiresAt'] as num?)?.toInt() ?? 0,
+      isGuestRoom: false,
+    );
   }
 
   Future<void> respondSession(

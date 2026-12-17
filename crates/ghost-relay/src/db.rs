@@ -2,7 +2,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
-use crate::auth::{generate_room_code, generate_token, hash_token, now_unix};
+use crate::auth::{constant_time_equal_str, generate_room_code, generate_token, hash_token, now_unix};
 use crate::models::{FriendRequestItemDto, UserDto};
 
 pub const AUTH_TOKEN_TTL_SECS: i64 = 30 * 24 * 3600;
@@ -45,6 +45,7 @@ pub struct SessionRecord {
 pub struct AuthUserWithHash {
     pub user: UserDto,
     pub password_hash: String,
+    pub email_verified: bool,
 }
 
 impl Database {
@@ -65,7 +66,16 @@ impl Database {
                 email TEXT NOT NULL UNIQUE,
                 password_hash TEXT NOT NULL,
                 public_key TEXT NOT NULL,
+                email_verified INTEGER NOT NULL DEFAULT 1,
                 created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS email_verifications (
+                email TEXT PRIMARY KEY,
+                code_hash TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                expires_at INTEGER NOT NULL,
+                last_sent_at INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS auth_tokens (
@@ -118,6 +128,10 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
             ",
         )?;
+        let _ = conn.execute(
+            "ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1",
+            [],
+        );
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -131,43 +145,197 @@ impl Database {
         public_key: &str,
     ) -> Result<(UserDto, String), String> {
         let now = now_unix();
-        let user = UserDto {
-            id: Uuid::new_v4().to_string(),
-            name: name.to_string(),
-            email: email.to_string(),
-            public_key: public_key.to_string(),
-            created_at: now,
-        };
         let raw_token = generate_token();
         let token_hash = hash_token(&raw_token);
 
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
-        let exists: Option<String> = conn
+        let exists: Option<(String, i64)> = conn
             .query_row(
-                "SELECT id FROM users WHERE email = ?1",
+                "SELECT id, email_verified FROM users WHERE email = ?1",
                 params![email],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
+        if let Some((_, verified)) = exists.as_ref() {
+            if *verified != 0 {
+                return Err("EMAIL_EXISTS".to_string());
+            }
+        }
+
+        let user_id = exists
+            .as_ref()
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+
         if exists.is_some() {
-            return Err("EMAIL_EXISTS".to_string());
+            conn.execute(
+                "UPDATE users SET name = ?1, password_hash = ?2, public_key = ?3, email_verified = 1 WHERE id = ?4",
+                params![name, password_hash, public_key, user_id],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            conn.execute(
+                "INSERT INTO users (id, name, email, password_hash, public_key, email_verified, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)",
+                params![user_id, name, email, password_hash, public_key, now],
+            )
+            .map_err(|e| e.to_string())?;
         }
 
         conn.execute(
-            "INSERT INTO users (id, name, email, password_hash, public_key, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                user.id,
-                user.name,
-                user.email,
-                password_hash,
-                user.public_key,
-                user.created_at
-            ],
+            "INSERT INTO auth_tokens (token_hash, user_id, expires_at, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![token_hash, user_id, now + AUTH_TOKEN_TTL_SECS, now],
         )
         .map_err(|e| e.to_string())?;
 
+        Ok((
+            UserDto {
+                id: user_id,
+                name: name.to_string(),
+                email: email.to_string(),
+                public_key: public_key.to_string(),
+                created_at: now,
+            },
+            raw_token,
+        ))
+    }
+
+    pub fn upsert_unverified_user_and_otp(
+        &self,
+        name: &str,
+        email: &str,
+        password_hash: &str,
+        public_key: &str,
+        code_hash: &str,
+        ttl_secs: i64,
+    ) -> Result<(), String> {
+        let now = now_unix();
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let exists: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT id, email_verified FROM users WHERE email = ?1",
+                params![email],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some((_, verified)) = exists.as_ref() {
+            if *verified != 0 {
+                return Err("EMAIL_EXISTS".to_string());
+            }
+        }
+
+        let user_id = exists
+            .as_ref()
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+        if exists.is_some() {
+            conn.execute(
+                "UPDATE users SET name = ?1, password_hash = ?2, public_key = ?3 WHERE id = ?4",
+                params![name, password_hash, public_key, user_id],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            conn.execute(
+                "INSERT INTO users (id, name, email, password_hash, public_key, email_verified, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
+                params![user_id, name, email, password_hash, public_key, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        conn.execute(
+            "INSERT INTO email_verifications (email, code_hash, attempts, expires_at, last_sent_at)
+             VALUES (?1, ?2, 0, ?3, ?4)
+             ON CONFLICT(email) DO UPDATE SET
+               code_hash = excluded.code_hash,
+               attempts = 0,
+               expires_at = excluded.expires_at,
+               last_sent_at = excluded.last_sent_at",
+            params![email, code_hash, now + ttl_secs, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn verify_email_otp(
+        &self,
+        email: &str,
+        expected_code_hash: &str,
+    ) -> Result<(UserDto, String), String> {
+        let now = now_unix();
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let otp_row: Option<(String, i64, i64)> = conn
+            .query_row(
+                "SELECT code_hash, attempts, expires_at FROM email_verifications WHERE email = ?1",
+                params![email],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((stored_hash, attempts, expires_at)) = otp_row else {
+            return Err("OTP_NOT_FOUND".to_string());
+        };
+        if expires_at <= now {
+            let _ = conn.execute(
+                "DELETE FROM email_verifications WHERE email = ?1",
+                params![email],
+            );
+            return Err("OTP_EXPIRED".to_string());
+        }
+        if !constant_time_equal_str(expected_code_hash, &stored_hash) {
+            let next_attempts = attempts + 1;
+            if next_attempts >= 5 {
+                let _ = conn.execute(
+                    "DELETE FROM email_verifications WHERE email = ?1",
+                    params![email],
+                );
+                return Err("OTP_TOO_MANY_ATTEMPTS".to_string());
+            }
+            conn.execute(
+                "UPDATE email_verifications SET attempts = ?1 WHERE email = ?2",
+                params![next_attempts, email],
+            )
+            .map_err(|e| e.to_string())?;
+            return Err("INVALID_OTP".to_string());
+        }
+
+        let user: Option<UserDto> = conn
+            .query_row(
+                "SELECT id, name, email, public_key, created_at FROM users WHERE email = ?1",
+                params![email],
+                |row| {
+                    Ok(UserDto {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        email: row.get(2)?,
+                        public_key: row.get(3)?,
+                        created_at: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(user) = user else {
+            return Err("USER_NOT_FOUND".to_string());
+        };
+
+        conn.execute(
+            "UPDATE users SET email_verified = 1 WHERE id = ?1",
+            params![user.id],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM email_verifications WHERE email = ?1",
+            params![email],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let raw_token = generate_token();
+        let token_hash = hash_token(&raw_token);
         conn.execute(
             "INSERT INTO auth_tokens (token_hash, user_id, expires_at, created_at)
              VALUES (?1, ?2, ?3, ?4)",
@@ -178,10 +346,59 @@ impl Database {
         Ok((user, raw_token))
     }
 
+    pub fn prepare_otp_resend(
+        &self,
+        email: &str,
+        code_hash: &str,
+        ttl_secs: i64,
+    ) -> Result<String, String> {
+        let now = now_unix();
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let row: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT name, email_verified FROM users WHERE email = ?1",
+                params![email],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((name, verified)) = row else {
+            return Err("USER_NOT_FOUND".to_string());
+        };
+        if verified != 0 {
+            return Err("ALREADY_VERIFIED".to_string());
+        }
+        let last_sent: Option<i64> = conn
+            .query_row(
+                "SELECT last_sent_at FROM email_verifications WHERE email = ?1",
+                params![email],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(prev) = last_sent {
+            if now - prev < 45 {
+                return Err("COOLDOWN".to_string());
+            }
+        }
+        conn.execute(
+            "INSERT INTO email_verifications (email, code_hash, attempts, expires_at, last_sent_at)
+             VALUES (?1, ?2, 0, ?3, ?4)
+             ON CONFLICT(email) DO UPDATE SET
+               code_hash = excluded.code_hash,
+               attempts = 0,
+               expires_at = excluded.expires_at,
+               last_sent_at = excluded.last_sent_at",
+            params![email, code_hash, now + ttl_secs, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(name)
+    }
+
     pub fn find_user_by_email(&self, email: &str) -> Result<Option<AuthUserWithHash>, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         conn.query_row(
-            "SELECT id, name, email, public_key, created_at, password_hash
+            "SELECT id, name, email, public_key, created_at, password_hash, email_verified
              FROM users WHERE email = ?1",
             params![email],
             |row| {
@@ -194,6 +411,7 @@ impl Database {
                         created_at: row.get(4)?,
                     },
                     password_hash: row.get(5)?,
+                    email_verified: row.get::<_, i64>(6)? != 0,
                 })
             },
         )
@@ -687,6 +905,123 @@ impl Database {
                 expires_at,
             },
             client_token,
+        ))
+    }
+
+    pub fn list_accepted_friend_ids(&self, user_id: &str) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT requester_id, addressee_id
+                 FROM friendships
+                 WHERE status = 'accepted' AND (requester_id = ?1 OR addressee_id = ?1)",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![user_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut ids = Vec::new();
+        for item in rows {
+            let (req_id, addr_id) = item.map_err(|e| e.to_string())?;
+            ids.push(if req_id == user_id { addr_id } else { req_id });
+        }
+        Ok(ids)
+    }
+
+    pub fn create_friend_invite_session(
+        &self,
+        host_user: &UserDto,
+        client_user_id: &str,
+        scopes: &[String],
+        ttl_seconds: i64,
+    ) -> Result<(SessionRecord, String), String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let client_user: Option<UserDto> = conn
+            .query_row(
+                "SELECT id, name, email, public_key, created_at FROM users WHERE id = ?1",
+                params![client_user_id],
+                |r| {
+                    Ok(UserDto {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        email: r.get(2)?,
+                        public_key: r.get(3)?,
+                        created_at: r.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(peer) = client_user else {
+            return Err("CLIENT_NOT_FOUND".to_string());
+        };
+
+        let status_row: Option<String> = conn
+            .query_row(
+                "SELECT status FROM friendships
+                 WHERE (requester_id = ?1 AND addressee_id = ?2)
+                    OR (requester_id = ?2 AND addressee_id = ?1)",
+                params![host_user.id, client_user_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if status_row.as_deref() != Some("accepted") {
+            return Err("NOT_FRIENDS".to_string());
+        }
+
+        let session_id = Uuid::new_v4().to_string();
+        let host_token = generate_token();
+        let client_token = generate_token();
+        let host_token_hash = hash_token(&host_token);
+        let client_token_hash = hash_token(&client_token);
+        let now = now_unix();
+        let expires_at = now + ttl_seconds.clamp(60, 3600);
+        let scopes_json = serde_json::to_string(scopes).unwrap_or_else(|_| "[\"type\"]".into());
+
+        conn.execute(
+            "INSERT INTO sessions (
+                id, kind, host_user_id, client_user_id, host_name, host_public_key,
+                client_name, client_public_key, host_token_hash, client_token_hash,
+                scopes, status, auto_approved, expires_at, created_at
+             ) VALUES (?1, 'friend', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'approved', 0, ?11, ?12)",
+            params![
+                session_id,
+                host_user.id,
+                peer.id,
+                host_user.name,
+                host_user.public_key,
+                peer.name,
+                peer.public_key,
+                host_token_hash,
+                client_token_hash,
+                scopes_json,
+                expires_at,
+                now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok((
+            SessionRecord {
+                id: session_id,
+                kind: "friend".into(),
+                host_user_id: Some(host_user.id.clone()),
+                client_user_id: Some(peer.id),
+                host_name: host_user.name.clone(),
+                host_public_key: host_user.public_key.clone(),
+                client_name: Some(peer.name),
+                client_public_key: Some(peer.public_key),
+                host_token_hash,
+                client_token_hash: Some(client_token_hash),
+                scopes: scopes.to_vec(),
+                status: "approved".into(),
+                auto_approved: false,
+                expires_at,
+            },
+            host_token,
         ))
     }
 
