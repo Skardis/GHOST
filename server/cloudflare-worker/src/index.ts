@@ -1,4 +1,5 @@
 import {
+  constantTimeEqualStr,
   generateRoomCode,
   generateToken,
   hashPassword,
@@ -17,25 +18,124 @@ export { SessionRelay } from './session_do';
 
 const AUTH_TOKEN_TTL_SECS = 30 * 24 * 3600;
 const FRIEND_SESSION_TTL_SECS = 3600;
+const MAX_JSON_BODY_BYTES = 16 * 1024;
+
+const SECURITY_HEADERS: Record<string, string> = {
+  'X-Content-Type-Options': 'nosniff',
+  'Cache-Control': 'no-store',
+  'X-Robots-Tag': 'noindex, nofollow',
+};
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Session-Token',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Session-Token, X-Ghost-Key',
 };
 
-function jsonResp(data: unknown, status = 200): Response {
+function jsonResp(
+  data: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json',
+      ...SECURITY_HEADERS,
       ...CORS_HEADERS,
+      ...extraHeaders,
     },
   });
 }
 
-function errResp(status: number, code: string, message: string): Response {
-  return jsonResp({ error: code, message }, status);
+function errResp(
+  status: number,
+  code: string,
+  message: string,
+  extraHeaders?: Record<string, string>,
+): Response {
+  return jsonResp({ error: code, message }, status, extraHeaders);
+}
+
+function clientIp(request: Request): string {
+  return (
+    request.headers.get('CF-Connecting-IP')?.trim() ||
+    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown'
+  );
+}
+
+async function readJsonBody(request: Request): Promise<Record<string, unknown> | Response> {
+  const lenHeader = Number(request.headers.get('Content-Length') ?? '0');
+  if (Number.isFinite(lenHeader) && lenHeader > MAX_JSON_BODY_BYTES) {
+    return errResp(413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds 16 KiB limit');
+  }
+  const text = await request.text();
+  if (new TextEncoder().encode(text).byteLength > MAX_JSON_BODY_BYTES) {
+    return errResp(413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds 16 KiB limit');
+  }
+  if (!text.trim()) return {};
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return errResp(400, 'INVALID_JSON', 'Expected JSON object');
+    }
+    return parsed as Record<string, unknown>;
+  } catch {
+    return errResp(400, 'INVALID_JSON', 'Malformed JSON body');
+  }
+}
+
+async function checkRateLimit(
+  env: Env,
+  bucket: string,
+  ip: string,
+  maxHits: number,
+  windowSecs: number,
+): Promise<Response | null> {
+  const now = nowUnix();
+  const key = `${bucket}:${ip}`;
+  const row = await env.DB.prepare(
+    'SELECT hits, reset_at FROM rate_limits WHERE bucket_key = ?1',
+  )
+    .bind(key)
+    .first<{ hits: number; reset_at: number }>();
+
+  if (!row || row.reset_at <= now) {
+    const resetAt = now + windowSecs;
+    await env.DB.prepare(
+      `INSERT INTO rate_limits (bucket_key, hits, reset_at) VALUES (?1, 1, ?2)
+       ON CONFLICT(bucket_key) DO UPDATE SET hits = 1, reset_at = excluded.reset_at`,
+    )
+      .bind(key, resetAt)
+      .run();
+    return null;
+  }
+
+  if (row.hits >= maxHits) {
+    const retryAfter = Math.max(1, row.reset_at - now);
+    return errResp(
+      429,
+      'RATE_LIMITED',
+      'Too many requests, try again shortly',
+      { 'Retry-After': String(retryAfter) },
+    );
+  }
+
+  await env.DB.prepare('UPDATE rate_limits SET hits = hits + 1 WHERE bucket_key = ?1')
+    .bind(key)
+    .run();
+  return null;
+}
+
+async function requireAccessKey(env: Env, request: Request): Promise<Response | null> {
+  const expected = env.GHOST_ACCESS_KEY?.trim();
+  if (!expected) return null;
+  const supplied = request.headers.get('X-Ghost-Key')?.trim() ?? '';
+  if (!supplied || !(await constantTimeEqualStr(supplied, expected))) {
+    return errResp(403, 'ACCESS_KEY_REQUIRED', 'Valid X-Ghost-Key server access key required');
+  }
+  return null;
 }
 
 function extractBearer(request: Request): string | null {
@@ -136,11 +236,21 @@ export default {
           server: 'ghost-relay-cloudflare',
           version: '1.0.0',
           p2pSignaling: true,
+          accessKeyRequired: Boolean(env.GHOST_ACCESS_KEY?.trim()),
+          registrationOpen: env.ALLOW_REGISTRATION !== 'false',
         });
       }
 
       if (method === 'POST' && path === '/api/v1/auth/register') {
-        const body = (await request.json()) as Record<string, unknown>;
+        if (env.ALLOW_REGISTRATION === 'false') {
+          return errResp(403, 'REGISTRATION_DISABLED', 'Public registration is disabled on this server');
+        }
+        const accessErr = await requireAccessKey(env, request);
+        if (accessErr) return accessErr;
+        const limitErr = await checkRateLimit(env, 'register', clientIp(request), 5, 600);
+        if (limitErr) return limitErr;
+        const body = await readJsonBody(request);
+        if (body instanceof Response) return body;
         const name = typeof body.name === 'string' ? body.name.trim() : '';
         const email = typeof body.email === 'string' ? normalizeEmail(body.email) : null;
         const password = typeof body.password === 'string' ? body.password : '';
@@ -192,7 +302,10 @@ export default {
       }
 
       if (method === 'POST' && path === '/api/v1/auth/login') {
-        const body = (await request.json()) as Record<string, unknown>;
+        const limitErr = await checkRateLimit(env, 'login', clientIp(request), 12, 300);
+        if (limitErr) return limitErr;
+        const body = await readJsonBody(request);
+        if (body instanceof Response) return body;
         const email = typeof body.email === 'string' ? normalizeEmail(body.email) : null;
         const password = typeof body.password === 'string' ? body.password : '';
         if (!email) return errResp(401, 'INVALID_CREDENTIALS', 'Invalid email or password');
@@ -331,7 +444,8 @@ export default {
       if (method === 'POST' && path === '/api/v1/friends/request') {
         const auth = await requireUser(env, request);
         if (auth instanceof Response) return auth;
-        const body = (await request.json()) as Record<string, unknown>;
+        const body = await readJsonBody(request);
+        if (body instanceof Response) return body;
         const email = typeof body.email === 'string' ? normalizeEmail(body.email) : null;
         if (!email) return errResp(400, 'INVALID_EMAIL', 'Invalid email address');
 
@@ -405,7 +519,8 @@ export default {
         const auth = await requireUser(env, request);
         if (auth instanceof Response) return auth;
         const fid = permMatch[1];
-        const body = (await request.json()) as Record<string, unknown>;
+        const body = await readJsonBody(request);
+        if (body instanceof Response) return body;
         const alwaysAllow = Boolean(body.alwaysAllow);
         const scopes = sanitizeScopes(body.scopes);
         const row = await env.DB.prepare(
@@ -464,7 +579,8 @@ export default {
       if (method === 'POST' && path === '/api/v1/sessions/friend') {
         const auth = await requireUser(env, request);
         if (auth instanceof Response) return auth;
-        const body = (await request.json()) as Record<string, unknown>;
+        const body = await readJsonBody(request);
+        if (body instanceof Response) return body;
         const hostUserId = typeof body.hostUserId === 'string' ? body.hostUserId.trim() : '';
         const scopes = sanitizeScopes(body.scopes);
 
@@ -569,7 +685,8 @@ export default {
         const auth = await requireUser(env, request);
         if (auth instanceof Response) return auth;
         const sessionId = respondMatch[1];
-        const body = (await request.json()) as Record<string, unknown>;
+        const body = await readJsonBody(request);
+        if (body instanceof Response) return body;
         const approve = Boolean(body.approve);
 
         const sess = await env.DB.prepare('SELECT * FROM sessions WHERE id = ?1')
@@ -645,7 +762,12 @@ export default {
       }
 
       if (method === 'POST' && path === '/api/v1/rooms') {
-        const body = (await request.json()) as Record<string, unknown>;
+        const accessErr = await requireAccessKey(env, request);
+        if (accessErr) return accessErr;
+        const limitErr = await checkRateLimit(env, 'rooms_create', clientIp(request), 10, 600);
+        if (limitErr) return limitErr;
+        const body = await readJsonBody(request);
+        if (body instanceof Response) return body;
         const hostName = typeof body.hostName === 'string' ? body.hostName.trim() : '';
         const hostPublicKey =
           typeof body.hostPublicKey === 'string' ? validateEd25519Pub(body.hostPublicKey) : null;
@@ -702,10 +824,13 @@ export default {
 
       const joinMatch = path.match(/^\/api\/v1\/rooms\/([^/]+)\/join$/);
       if (method === 'POST' && joinMatch) {
+        const limitErr = await checkRateLimit(env, 'rooms_join', clientIp(request), 10, 300);
+        if (limitErr) return limitErr;
         const code = normalizeRoomCode(decodeURIComponent(joinMatch[1]));
         if (!code) return errResp(400, 'INVALID_CODE', 'Invalid 8-character room code');
 
-        const body = (await request.json()) as Record<string, unknown>;
+        const body = await readJsonBody(request);
+        if (body instanceof Response) return body;
         const guestName = typeof body.guestName === 'string' ? body.guestName.trim() : '';
         const guestPublicKey =
           typeof body.guestPublicKey === 'string' ? validateEd25519Pub(body.guestPublicKey) : null;

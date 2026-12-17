@@ -349,5 +349,57 @@ void main() {
         throwsA(isA<FirmwareUpdateException>()),
       );
     });
+
+    test('AppVersion compares pre-releases and honors includePreReleases flag',
+        () async {
+      final b1 = AppVersion.tryParse('app-v1.1.0-beta.1')!;
+      final b2 = AppVersion.tryParse('app-v1.1.0-beta.2')!;
+      final rc1 = AppVersion.tryParse('app-v1.1.0-rc.1')!;
+      final stable = AppVersion.tryParse('app-v1.1.0')!;
+
+      expect(b1.preRelease, 'beta.1');
+      expect(b2 > b1, isTrue);
+      expect(rc1 > b2, isTrue);
+      expect(stable > rc1, isTrue);
+      expect(stable > b2, isTrue);
+
+      final payload = jsonEncode([
+        {
+          'tag_name': 'app-v1.0.2',
+          'name': 'Stable 1.0.2',
+          'prerelease': false,
+          'assets': [
+            {
+              'name': 'ghost-android.apk',
+              'browser_download_url': 'https://example.com/102.apk',
+              'size': 50000000,
+            },
+          ],
+        },
+        {
+          'tag_name': 'app-v1.1.0-beta.2',
+          'name': 'Beta 2',
+          'prerelease': true,
+          'assets': [
+            {
+              'name': 'ghost-android.apk',
+              'browser_download_url': 'https://example.com/110b2.apk',
+              'size': 55000000,
+            },
+          ],
+        },
+      ]);
+
+      final client = MockClient((_) async => http.Response(payload, 200));
+      final svc = FirmwareUpdateService(client: client);
+
+      final stableOnly = await svc.fetchLatestAppRelease(includePreReleases: false);
+      expect(stableOnly!.version, const AppVersion(1, 0, 2));
+      expect(stableOnly.isPreRelease, isFalse);
+
+      final withBeta = await svc.fetchLatestAppRelease(includePreReleases: true);
+      expect(withBeta!.version, b2);
+      expect(withBeta.isPreRelease, isTrue);
+    });
   });
 }

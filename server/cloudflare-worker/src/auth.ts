@@ -41,6 +41,17 @@ export async function hashToken(token: string): Promise<string> {
   return base64UrlEncode(digest);
 }
 
+export async function constantTimeEqualStr(a: string, b: string): Promise<boolean> {
+  const enc = new TextEncoder();
+  const ha = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(a)));
+  const hb = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(b)));
+  let diff = 0;
+  for (let i = 0; i < ha.length; i++) {
+    diff |= ha[i] ^ hb[i];
+  }
+  return diff === 0;
+}
+
 export async function hashPassword(password: string): Promise<string> {
   const salt = new Uint8Array(16);
   crypto.getRandomValues(salt);

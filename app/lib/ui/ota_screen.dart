@@ -513,12 +513,39 @@ class _OtaScreenState extends State<OtaScreen> {
                   release.name == release.tagName
                       ? 'Latest: ${release.tagName}'
                       : '${release.name} (${release.tagName})',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
+                    color: release.isPreRelease
+                        ? GhostColors.warning
+                        : GhostColors.textPrimary,
                   ),
                 ),
               ),
+              if (release.isPreRelease) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: GhostColors.warning.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: GhostColors.warning.withValues(alpha: 0.55),
+                    ),
+                  ),
+                  child: const Text(
+                    'PRE-RELEASE',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: GhostColors.warning,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
               if (checking)
                 const SizedBox(
                   width: 14,

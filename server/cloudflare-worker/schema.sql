@@ -55,3 +55,9 @@ CREATE TABLE IF NOT EXISTS guest_rooms (
 CREATE INDEX IF NOT EXISTS idx_friendships_req ON friendships(requester_id);
 CREATE INDEX IF NOT EXISTS idx_friendships_addr ON friendships(addressee_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS rate_limits (
+    bucket_key TEXT PRIMARY KEY,
+    hits INTEGER NOT NULL,
+    reset_at INTEGER NOT NULL
+);

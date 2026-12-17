@@ -1,11 +1,20 @@
 name = "ghost-relay"
 main = "src/index.ts"
 compatibility_date = "2025-01-15"
+workers_dev = false
+
+routes = [
+  { pattern = "ghost.martinskarda.cz", custom_domain = true },
+  { pattern = "ghost.martinskarda.com", custom_domain = true }
+]
+
+[vars]
+ALLOW_REGISTRATION = "true"
 
 [[d1_databases]]
 binding = "DB"
 database_name = "ghost-relay-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "5377b630-5cda-43e1-8a29-d2a3f5383def"
 
 [[durable_objects.bindings]]
 name = "INBOX_HUB"

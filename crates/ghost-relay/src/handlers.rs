@@ -6,10 +6,12 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use crate::auth::{
-    hash_password, normalize_email, normalize_room_code, sanitize_scopes, validate_ed25519_pub,
-    verify_password,
+    constant_time_equal_str, hash_password, normalize_email, normalize_room_code, now_unix,
+    sanitize_scopes, validate_ed25519_pub, verify_password,
 };
 use crate::db::Database;
 use crate::models::{
@@ -20,10 +22,36 @@ use crate::models::{
 };
 use crate::ws::HubState;
 
+#[derive(Clone, Default)]
+pub struct RateLimiter {
+    buckets: Arc<Mutex<HashMap<String, (u32, i64)>>>,
+}
+
+impl RateLimiter {
+    pub fn check(&self, bucket: &str, ip: &str, max_hits: u32, window_secs: i64) -> Option<i64> {
+        let now = now_unix();
+        let key = format!("{bucket}:{ip}");
+        let mut guard = self.buckets.lock().ok()?;
+        let entry = guard.entry(key).or_insert((0, now + window_secs));
+        if entry.1 <= now {
+            *entry = (1, now + window_secs);
+            return None;
+        }
+        if entry.0 >= max_hits {
+            return Some((entry.1 - now).max(1));
+        }
+        entry.0 += 1;
+        None
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: Database,
     pub hub: HubState,
+    pub access_key: Option<String>,
+    pub allow_registration: bool,
+    pub rate_limiter: RateLimiter,
 }
 
 pub type ApiError = (StatusCode, Json<serde_json::Value>);
@@ -36,6 +64,60 @@ fn err(status: StatusCode, code: &str, message: &str) -> ApiError {
             "message": message,
         })),
     )
+}
+
+fn client_ip(headers: &HeaderMap) -> String {
+    if let Some(ip) = headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()) {
+        let t = ip.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        if let Some(first) = xff.split(',').next().map(str::trim) {
+            if !first.is_empty() {
+                return first.to_string();
+            }
+        }
+    }
+    "local".to_string()
+}
+
+fn require_access_key(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let Some(expected) = state.access_key.as_deref() else {
+        return Ok(());
+    };
+    let supplied = headers
+        .get("x-ghost-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+    if supplied.is_empty() || !constant_time_equal_str(supplied, expected) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "ACCESS_KEY_REQUIRED",
+            "Valid X-Ghost-Key server access key required",
+        ));
+    }
+    Ok(())
+}
+
+fn enforce_rate_limit(
+    state: &AppState,
+    headers: &HeaderMap,
+    bucket: &str,
+    max_hits: u32,
+    window_secs: i64,
+) -> Result<(), ApiError> {
+    let ip = client_ip(headers);
+    if let Some(_retry_after) = state.rate_limiter.check(bucket, &ip, max_hits, window_secs) {
+        return Err(err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "RATE_LIMITED",
+            "Too many requests, try again shortly",
+        ));
+    }
+    Ok(())
 }
 
 fn extract_bearer(headers: &HeaderMap) -> Option<String> {
@@ -75,19 +157,31 @@ fn require_user(state: &AppState, headers: &HeaderMap) -> Result<(UserDto, Strin
     Ok((user, token))
 }
 
-pub async fn health() -> Json<HealthResp> {
+pub async fn health(State(state): State<AppState>) -> Json<HealthResp> {
     Json(HealthResp {
         ok: true,
         server: "ghost-relay-rust",
         version: env!("CARGO_PKG_VERSION"),
         p2p_signaling: true,
+        access_key_required: state.access_key.is_some(),
+        registration_open: state.allow_registration,
     })
 }
 
 pub async fn register(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<RegisterReq>,
 ) -> Result<(StatusCode, Json<AuthResp>), ApiError> {
+    if !state.allow_registration {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "REGISTRATION_DISABLED",
+            "Public registration is disabled on this server",
+        ));
+    }
+    require_access_key(&state, &headers)?;
+    enforce_rate_limit(&state, &headers, "register", 5, 600)?;
     let name = req.name.trim().to_string();
     if name.is_empty() || name.len() > 64 {
         return Err(err(StatusCode::BAD_REQUEST, "INVALID_NAME", "Name must be 1..64 characters"));
@@ -125,8 +219,10 @@ pub async fn register(
 
 pub async fn login(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<LoginReq>,
 ) -> Result<Json<AuthResp>, ApiError> {
+    enforce_rate_limit(&state, &headers, "login", 12, 300)?;
     let Some(email) = normalize_email(&req.email) else {
         return Err(err(
             StatusCode::UNAUTHORIZED,
@@ -494,8 +590,11 @@ pub async fn revoke_session(
 
 pub async fn create_room(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<CreateRoomReq>,
 ) -> Result<(StatusCode, Json<CreateRoomResp>), ApiError> {
+    require_access_key(&state, &headers)?;
+    enforce_rate_limit(&state, &headers, "rooms_create", 10, 600)?;
     let host_name = req.host_name.trim();
     if host_name.is_empty() || host_name.len() > 64 {
         return Err(err(
@@ -533,9 +632,11 @@ pub async fn create_room(
 
 pub async fn join_room(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(raw_code): Path<String>,
     Json(req): Json<JoinRoomReq>,
 ) -> Result<Json<JoinRoomResp>, ApiError> {
+    enforce_rate_limit(&state, &headers, "rooms_join", 10, 300)?;
     let Some(code) = normalize_room_code(&raw_code) else {
         return Err(err(StatusCode::BAD_REQUEST, "INVALID_CODE", "Invalid 8-character room code"));
     };

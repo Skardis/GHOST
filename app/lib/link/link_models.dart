@@ -250,12 +250,16 @@ class LinkHealthInfo {
     required this.server,
     required this.version,
     required this.p2pSignaling,
+    this.accessKeyRequired = false,
+    this.registrationOpen = true,
   });
 
   final bool ok;
   final String server;
   final String version;
   final bool p2pSignaling;
+  final bool accessKeyRequired;
+  final bool registrationOpen;
 
   factory LinkHealthInfo.fromJson(Map<String, dynamic> json) {
     return LinkHealthInfo(
@@ -263,6 +267,8 @@ class LinkHealthInfo {
       server: (json['server'] as String?) ?? 'unknown',
       version: (json['version'] as String?) ?? '0.0.0',
       p2pSignaling: (json['p2pSignaling'] as bool?) ?? false,
+      accessKeyRequired: (json['accessKeyRequired'] as bool?) ?? false,
+      registrationOpen: (json['registrationOpen'] as bool?) ?? true,
     );
   }
 }

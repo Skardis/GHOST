@@ -44,6 +44,8 @@ class _LinkScreenState extends State<LinkScreen> {
 
   // Server
   late final TextEditingController _serverUrlCtrl;
+  late final TextEditingController _accessKeyCtrl;
+  bool _obscureAccessKey = true;
   bool _testingServer = false;
 
   // Active remote client typing
@@ -65,6 +67,8 @@ class _LinkScreenState extends State<LinkScreen> {
         TextEditingController(text: widget.controller.link.guestDisplayName);
     _serverUrlCtrl =
         TextEditingController(text: widget.controller.link.serverUrl);
+    _accessKeyCtrl =
+        TextEditingController(text: widget.controller.link.accessKey);
     _pressEnter = widget.controller.settings.pressEnterAfterTyping;
 
     _statusSub = widget.controller.link.onStatusEvent.listen((msg) {
@@ -82,6 +86,7 @@ class _LinkScreenState extends State<LinkScreen> {
     _authEmailCtrl.dispose();
     _authPassCtrl.dispose();
     _serverUrlCtrl.dispose();
+    _accessKeyCtrl.dispose();
     _remoteTextCtrl.dispose();
     super.dispose();
   }
@@ -911,9 +916,44 @@ class _LinkScreenState extends State<LinkScreen> {
                 TextField(
                   controller: _serverUrlCtrl,
                   keyboardType: TextInputType.url,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Server URL',
-                    hintText: 'https://ghost-relay.example.workers.dev',
+                    hintText: LinkController.defaultServerUrl,
+                    suffixIcon: _serverUrlCtrl.text.trim() !=
+                            LinkController.defaultServerUrl
+                        ? TextButton(
+                            onPressed: () async {
+                              _serverUrlCtrl.text =
+                                  LinkController.defaultServerUrl;
+                              await link
+                                  .setServerUrl(LinkController.defaultServerUrl);
+                              _snack('Reset to default GHOST server');
+                            },
+                            child: const Text('Default'),
+                          )
+                        : null,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _accessKeyCtrl,
+                  obscureText: _obscureAccessKey,
+                  decoration: InputDecoration(
+                    labelText: 'Server Access Key (Optional)',
+                    hintText: link.isUsingBuiltInDefaultKey
+                        ? 'Using built-in key for default server'
+                        : 'Required if GHOST_ACCESS_KEY is set on server',
+                    helperText: link.isUsingBuiltInDefaultKey
+                        ? 'Built-in key active for default server (leave empty or override)'
+                        : null,
+                    helperMaxLines: 2,
+                    suffixIcon: IconButton(
+                      icon: Icon(_obscureAccessKey
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined),
+                      onPressed: () =>
+                          setState(() => _obscureAccessKey = !_obscureAccessKey),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -923,9 +963,10 @@ class _LinkScreenState extends State<LinkScreen> {
                       child: OutlinedButton(
                         onPressed: () async {
                           await link.setServerUrl(_serverUrlCtrl.text);
-                          _snack('Server URL saved');
+                          await link.setAccessKey(_accessKeyCtrl.text);
+                          _snack('Server settings saved');
                         },
-                        child: const Text('Save URL'),
+                        child: const Text('Save'),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -936,6 +977,7 @@ class _LinkScreenState extends State<LinkScreen> {
                             : () async {
                                 setState(() => _testingServer = true);
                                 try {
+                                  await link.setAccessKey(_accessKeyCtrl.text);
                                   final h = await link
                                       .testConnection(_serverUrlCtrl.text);
                                   _snack('Connected to ${h.server} v${h.version}');
@@ -955,7 +997,9 @@ class _LinkScreenState extends State<LinkScreen> {
                 if (health != null) ...[
                   const SizedBox(height: 10),
                   Text(
-                    'OK · ${health.server} v${health.version}${health.p2pSignaling ? " · P2P signaling ready" : ""}',
+                    'OK · ${health.server} v${health.version}'
+                    '${health.accessKeyRequired ? " · Access key protected" : ""}'
+                    '${!health.registrationOpen ? " · Registration closed" : ""}',
                     style: const TextStyle(
                       fontSize: 12,
                       color: GhostColors.ready,

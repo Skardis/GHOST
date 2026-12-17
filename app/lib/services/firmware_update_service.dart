@@ -53,13 +53,15 @@ class FirmwareVersion implements Comparable<FirmwareVersion> {
 }
 
 class AppVersion implements Comparable<AppVersion> {
-  const AppVersion(this.major, this.minor, this.patch);
+  const AppVersion(this.major, this.minor, this.patch, [this.preRelease]);
 
   final int major;
   final int minor;
   final int patch;
+  final String? preRelease;
 
-  static final RegExp _pattern = RegExp(r'v?(\d+)\.(\d+)(?:\.(\d+))?');
+  static final RegExp _pattern =
+      RegExp(r'v?(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?');
 
   static AppVersion? tryParse(String raw) {
     final cleaned = raw.trim().split('+').first;
@@ -68,8 +70,34 @@ class AppVersion implements Comparable<AppVersion> {
     final major = int.tryParse(m.group(1)!);
     final minor = int.tryParse(m.group(2)!);
     final patch = m.group(3) != null ? int.tryParse(m.group(3)!) : 0;
+    final pre = m.group(4)?.trim();
     if (major == null || minor == null || patch == null) return null;
-    return AppVersion(major, minor, patch);
+    return AppVersion(
+      major,
+      minor,
+      patch,
+      (pre != null && pre.isNotEmpty) ? pre : null,
+    );
+  }
+
+  static int _comparePreRelease(String a, String b) {
+    final partsA = a.split('.');
+    final partsB = b.split('.');
+    final len = partsA.length < partsB.length ? partsA.length : partsB.length;
+    for (var i = 0; i < len; i++) {
+      final pa = partsA[i];
+      final pb = partsB[i];
+      if (pa == pb) continue;
+      final na = int.tryParse(pa);
+      final nb = int.tryParse(pb);
+      if (na != null && nb != null) {
+        return na.compareTo(nb);
+      }
+      if (na != null && nb == null) return -1;
+      if (na == null && nb != null) return 1;
+      return pa.compareTo(pb);
+    }
+    return partsA.length.compareTo(partsB.length);
   }
 
   @override
@@ -78,7 +106,14 @@ class AppVersion implements Comparable<AppVersion> {
     if (maj != 0) return maj;
     final min = minor.compareTo(other.minor);
     if (min != 0) return min;
-    return patch.compareTo(other.patch);
+    final pat = patch.compareTo(other.patch);
+    if (pat != 0) return pat;
+    final aPre = preRelease;
+    final bPre = other.preRelease;
+    if (aPre == null && bPre == null) return 0;
+    if (aPre == null) return 1; // Stable > Pre-release
+    if (bPre == null) return -1;
+    return _comparePreRelease(aPre, bPre);
   }
 
   bool operator >(AppVersion other) => compareTo(other) > 0;
@@ -88,13 +123,15 @@ class AppVersion implements Comparable<AppVersion> {
       other is AppVersion &&
       other.major == major &&
       other.minor == minor &&
-      other.patch == patch;
+      other.patch == patch &&
+      other.preRelease == preRelease;
 
   @override
-  int get hashCode => Object.hash(major, minor, patch);
+  int get hashCode => Object.hash(major, minor, patch, preRelease);
 
   @override
-  String toString() => '$major.$minor.$patch';
+  String toString() =>
+      preRelease == null ? '$major.$minor.$patch' : '$major.$minor.$patch-$preRelease';
 }
 
 class GitHubReleaseAsset {
@@ -144,6 +181,7 @@ class GitHubFirmwareRelease {
     this.devkitAsset,
     this.s3ZeroAsset,
     this.checksumsAsset,
+    this.isPreRelease = false,
   });
 
   final String tagName;
@@ -155,6 +193,7 @@ class GitHubFirmwareRelease {
   final GitHubReleaseAsset? devkitAsset;
   final GitHubReleaseAsset? s3ZeroAsset;
   final GitHubReleaseAsset? checksumsAsset;
+  final bool isPreRelease;
 
   GitHubReleaseAsset? assetForBoard(int boardId) =>
       boardId == 1 ? s3ZeroAsset : devkitAsset;
@@ -200,6 +239,7 @@ class GitHubFirmwareRelease {
       devkitAsset: devkitAsset,
       s3ZeroAsset: s3ZeroAsset,
       checksumsAsset: checksumsAsset,
+      isPreRelease: json['prerelease'] == true,
     );
   }
 }
@@ -214,6 +254,7 @@ class GitHubAppRelease {
     required this.publishedAt,
     required this.apkAsset,
     this.checksumsAsset,
+    this.isPreRelease = false,
   });
 
   final String tagName;
@@ -224,6 +265,7 @@ class GitHubAppRelease {
   final DateTime? publishedAt;
   final GitHubReleaseAsset apkAsset;
   final GitHubReleaseAsset? checksumsAsset;
+  final bool isPreRelease;
 
   bool isNewerThan(AppVersion current) => version > current;
 
@@ -258,6 +300,7 @@ class GitHubAppRelease {
       publishedAt: pubRaw != null ? DateTime.tryParse(pubRaw) : null,
       apkAsset: apkAsset,
       checksumsAsset: checksumsAsset,
+      isPreRelease: json['prerelease'] == true || version.preRelease != null,
     );
   }
 }
@@ -292,6 +335,7 @@ class FirmwareUpdateService {
   Future<List<Map<String, dynamic>>> _fetchReleasesList({
     required String repo,
     String? authToken,
+    bool includePreReleases = false,
   }) async {
     final uri = Uri.https(
       'api.github.com',
@@ -334,11 +378,14 @@ class FirmwareUpdateService {
       if (decoded is List) {
         return decoded
             .whereType<Map<String, dynamic>>()
-            .where((r) => r['draft'] != true && r['prerelease'] != true)
+            .where((r) =>
+                r['draft'] != true &&
+                (includePreReleases || r['prerelease'] != true))
             .toList(growable: false);
       }
       if (decoded is Map<String, dynamic>) {
-        if (decoded['draft'] == true || decoded['prerelease'] == true) {
+        if (decoded['draft'] == true ||
+            (!includePreReleases && decoded['prerelease'] == true)) {
           return const [];
         }
         return [decoded];
@@ -354,8 +401,13 @@ class FirmwareUpdateService {
   Future<GitHubFirmwareRelease?> fetchLatestRelease({
     String repo = defaultRepo,
     String? authToken,
+    bool includePreReleases = false,
   }) async {
-    final releases = await _fetchReleasesList(repo: repo, authToken: authToken);
+    final releases = await _fetchReleasesList(
+      repo: repo,
+      authToken: authToken,
+      includePreReleases: includePreReleases,
+    );
     GitHubFirmwareRelease? best;
     for (final item in releases) {
       final parsed = GitHubFirmwareRelease.fromGitHubJson(item);
@@ -370,8 +422,13 @@ class FirmwareUpdateService {
   Future<GitHubAppRelease?> fetchLatestAppRelease({
     String repo = defaultRepo,
     String? authToken,
+    bool includePreReleases = false,
   }) async {
-    final releases = await _fetchReleasesList(repo: repo, authToken: authToken);
+    final releases = await _fetchReleasesList(
+      repo: repo,
+      authToken: authToken,
+      includePreReleases: includePreReleases,
+    );
     GitHubAppRelease? best;
     for (final item in releases) {
       final parsed = GitHubAppRelease.fromGitHubJson(item);

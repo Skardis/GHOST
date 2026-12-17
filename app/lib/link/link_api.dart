@@ -59,6 +59,7 @@ class LinkApiClient {
     String path, {
     String? bearerToken,
     String? sessionToken,
+    String? accessKey,
     Map<String, dynamic>? body,
   }) async {
     final url = _uri(baseUrl, path);
@@ -69,6 +70,8 @@ class LinkApiClient {
         'Authorization': 'Bearer $bearerToken',
       if (sessionToken != null && sessionToken.isNotEmpty)
         'X-Session-Token': sessionToken,
+      if (accessKey != null && accessKey.trim().isNotEmpty)
+        'X-Ghost-Key': accessKey.trim(),
     };
 
     late http.Response res;
@@ -121,11 +124,13 @@ class LinkApiClient {
     required String email,
     required String password,
     required String publicKey,
+    String? accessKey,
   }) async {
     final json = await _requestJson(
       'POST',
       baseUrl,
       '/api/v1/auth/register',
+      accessKey: accessKey,
       body: {
         'name': name,
         'email': email,
@@ -316,11 +321,13 @@ class LinkApiClient {
     required String hostPublicKey,
     List<String> scopes = const ['type'],
     int ttlSeconds = 900,
+    String? accessKey,
   }) async {
     final json = await _requestJson(
       'POST',
       baseUrl,
       '/api/v1/rooms',
+      accessKey: accessKey,
       body: {
         'hostName': hostName,
         'hostPublicKey': hostPublicKey,

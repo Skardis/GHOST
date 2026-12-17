@@ -1,12 +1,12 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use futures_util::{SinkExt, StreamExt};
-use ghost_relay::{build_router, init_state};
+use ghost_relay::{build_router, init_state_with_config};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 async fn spawn_server() -> String {
-    let state = init_state(":memory:").expect("in-memory sqlite");
+    let state = init_state_with_config(":memory:", None, true).expect("in-memory sqlite");
     let app = build_router(state);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().unwrap();
@@ -291,4 +291,78 @@ async fn full_relay_lifecycle() {
         .await
         .unwrap();
     assert_eq!(rev.status(), 200);
+}
+
+#[tokio::test]
+async fn access_key_and_registration_gate() {
+    let state = init_state_with_config(
+        ":memory:",
+        Some("super-secret-relay-key".to_string()),
+        true,
+    )
+    .expect("in-memory sqlite");
+    let app = build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let client = reqwest::Client::new();
+    let pk = fake_pub_key(0x55);
+
+    let health: Value = client
+        .get(format!("{base}/api/v1/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["accessKeyRequired"], true);
+    assert_eq!(health["registrationOpen"], true);
+
+    // Register without X-Ghost-Key -> 403
+    let r_no_key = client
+        .post(format!("{base}/api/v1/auth/register"))
+        .json(&json!({
+            "name": "Intruder",
+            "email": "intruder@example.com",
+            "password": "password123",
+            "publicKey": pk
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_no_key.status(), 403);
+
+    // Create room without X-Ghost-Key -> 403
+    let room_no_key = client
+        .post(format!("{base}/api/v1/rooms"))
+        .json(&json!({ "hostName": "Host", "hostPublicKey": pk }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(room_no_key.status(), 403);
+
+    // Create room WITH valid X-Ghost-Key -> 201
+    let room_ok = client
+        .post(format!("{base}/api/v1/rooms"))
+        .header("X-Ghost-Key", "super-secret-relay-key")
+        .json(&json!({ "hostName": "Host", "hostPublicKey": pk }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(room_ok.status(), 201);
+    let room_json: Value = room_ok.json().await.unwrap();
+    let code = room_json["roomCode"].as_str().unwrap();
+
+    // Guest can join WITHOUT needing the master server key
+    let join_ok = client
+        .post(format!("{base}/api/v1/rooms/{code}/join"))
+        .json(&json!({ "guestName": "Guest", "guestPublicKey": pk }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(join_ok.status(), 200);
 }

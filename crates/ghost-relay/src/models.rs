@@ -189,4 +189,6 @@ pub struct HealthResp {
     pub server: &'static str,
     pub version: &'static str,
     pub p2p_signaling: bool,
+    pub access_key_required: bool,
+    pub registration_open: bool,
 }

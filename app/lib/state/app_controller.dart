@@ -86,6 +86,7 @@ class AppController extends ChangeNotifier {
   static const _prefDirectDriveMb = 'ghost_direct_drive_mb';
   static const _prefAppLock = 'ghost_app_lock_enabled';
   static const _prefAutoCheckUpdates = 'ghost_auto_check_updates';
+  static const _prefIncludePreReleases = 'ghost_include_prereleases';
   static const _prefGithubRepo = 'ghost_github_repo';
   static const _prefGithubRepoPrivate = 'ghost_github_repo_private';
   static const _securePresetsKey = 'ghost_macro_presets_v1';
@@ -320,6 +321,7 @@ class AppController extends ChangeNotifier {
       ),
       appLockEnabled: prefs.getBool(_prefAppLock) ?? false,
       autoCheckUpdates: prefs.getBool(_prefAutoCheckUpdates) ?? true,
+      includePreReleases: prefs.getBool(_prefIncludePreReleases) ?? false,
       githubRepo: FirmwareUpdateService.normalizeRepo(
         prefs.getString(_prefGithubRepo) ?? FirmwareUpdateService.defaultRepo,
       ),
@@ -363,6 +365,8 @@ class AppController extends ChangeNotifier {
 
   Future<void> updateSettings(AppSettings next) async {
     final disabledVault = _settings.bitwardenEnabled && !next.bitwardenEnabled;
+    final preReleaseChanged =
+        _settings.includePreReleases != next.includePreReleases;
     var enabled = next.enabledLayoutIds;
     if (enabled.isEmpty) {
       enabled = ['us'];
@@ -398,8 +402,23 @@ class AppController extends ChangeNotifier {
     await prefs.setInt(_prefDirectDriveMb, _settings.directWifiCapacityMb);
     await prefs.setBool(_prefAppLock, _settings.appLockEnabled);
     await prefs.setBool(_prefAutoCheckUpdates, _settings.autoCheckUpdates);
+    await prefs.setBool(_prefIncludePreReleases, _settings.includePreReleases);
     await prefs.setString(_prefGithubRepo, _settings.githubRepo);
     await prefs.setBool(_prefGithubRepoPrivate, _settings.githubRepoPrivate);
+
+    if (preReleaseChanged) {
+      _lastReleaseCheckAt = null;
+      _latestRelease = null;
+      _noReleasePublished = false;
+      _releaseCheckError = null;
+      _lastAppReleaseCheckAt = null;
+      _latestAppRelease = null;
+      _noAppReleasePublished = false;
+      _appReleaseError = null;
+      notifyListeners();
+      unawaited(checkLatestFirmwareRelease(force: true, silent: true));
+      unawaited(checkLatestAppRelease(force: true, silent: true));
+    }
   }
 
   Future<void> toggleLayoutEnabled(String id) async {
@@ -997,6 +1016,7 @@ class AppController extends ChangeNotifier {
       final rel = await firmwareUpdates.fetchLatestAppRelease(
         repo: _settings.githubRepo,
         authToken: _effectiveGithubToken,
+        includePreReleases: _settings.includePreReleases,
       );
       _latestAppRelease = rel;
       _noAppReleasePublished = rel == null;
@@ -1093,6 +1113,7 @@ class AppController extends ChangeNotifier {
       final rel = await firmwareUpdates.fetchLatestRelease(
         repo: _settings.githubRepo,
         authToken: _effectiveGithubToken,
+        includePreReleases: _settings.includePreReleases,
       );
       _latestRelease = rel;
       _noReleasePublished = rel == null;

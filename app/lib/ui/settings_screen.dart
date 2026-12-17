@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../main.dart';
+import '../models/app_settings.dart';
 import '../models/fido_drive.dart';
 import '../services/biometric_service.dart';
 import '../state/app_controller.dart';
@@ -323,698 +324,857 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Settings')),
-      body: ListenableBuilder(
-        listenable: widget.controller,
-        builder: (context, _) {
-          final ctrl = widget.controller;
-          final s = ctrl.settings;
-          final pairedCount = ctrl.pairedDevices.length;
-          final onlineCount = ctrl.ble.authenticatedIds.length;
-          final enabledLayouts = ctrl.enabledLayouts;
+    return DefaultTabController(
+      length: 4,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Settings'),
+          bottom: const TabBar(
+            isScrollable: false,
+            indicatorColor: GhostColors.textPrimary,
+            labelColor: GhostColors.textPrimary,
+            unselectedLabelColor: GhostColors.textSecondary,
+            dividerColor: GhostColors.border,
+            labelStyle: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            unselectedLabelStyle: TextStyle(fontSize: 13),
+            tabs: [
+              Tab(text: 'Hardware'),
+              Tab(text: 'Input'),
+              Tab(text: 'Account'),
+              Tab(text: 'Security'),
+            ],
+          ),
+        ),
+        body: ListenableBuilder(
+          listenable: widget.controller,
+          builder: (context, _) {
+            final ctrl = widget.controller;
+            final s = ctrl.settings;
+            return TabBarView(
+              children: [
+                _buildHardwareTab(context, ctrl),
+                _buildInputTab(context, ctrl, s),
+                _buildAccountTab(context, ctrl, s),
+                _buildSecurityTab(context, ctrl, s),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
 
-          return ListView(
-            padding: const EdgeInsets.all(16),
+  Widget _sectionHeader(String title, {Color color = GhostColors.textSecondary}) {
+    return Text(
+      title,
+      style: TextStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+        color: color,
+      ),
+    );
+  }
+
+  Widget _statusPill(String text, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.5)),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+          color: color,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHardwareTab(BuildContext context, AppController ctrl) {
+    final pairedCount = ctrl.pairedDevices.length;
+    final onlineCount = ctrl.ble.authenticatedIds.length;
+    final primaryInfo = ctrl.primaryOtaInfo;
+    final latestFw = ctrl.latestRelease;
+    final hasFwUpdate =
+        ctrl.hasAnyFirmwareUpdate && primaryInfo != null && latestFw != null;
+    final fwAccent =
+        (latestFw?.isPreRelease ?? false) ? GhostColors.warning : GhostColors.ready;
+
+    final String fwSubtitle;
+    Color fwSubColor = GhostColors.textSecondary;
+    if (hasFwUpdate) {
+      fwSubtitle =
+          'Update available: v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} → v${latestFw.version} (${primaryInfo.boardName})';
+      fwSubColor = fwAccent;
+    } else if (primaryInfo != null &&
+        latestFw != null &&
+        !latestFw.isNewerThan(primaryInfo.fwMajor, primaryInfo.fwMinor)) {
+      fwSubtitle =
+          'Up to date · v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} (${primaryInfo.boardName})';
+    } else if (primaryInfo != null) {
+      fwSubtitle =
+          'Firmware v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} · ${primaryInfo.boardName}';
+    } else {
+      fwSubtitle = 'Update GHOST Dongle firmware wirelessly over BLE';
+    }
+
+    final appRel = ctrl.latestAppRelease;
+    final hasAppUpd = ctrl.hasAppUpdate && appRel != null;
+    final appIsBeta = appRel?.isPreRelease ?? false;
+    final appAccent = appIsBeta ? GhostColors.warning : GhostColors.ready;
+
+    final String appSub;
+    Color appSubColor = GhostColors.textSecondary;
+    if (_appUpdating) {
+      final pct = _appUpdateTotal > 0
+          ? ((_appUpdateReceived * 100) ~/ _appUpdateTotal).clamp(0, 100)
+          : 0;
+      appSub = 'Downloading APK ($pct%)...';
+    } else if (_appUpdateHint != null) {
+      appSub = _appUpdateHint!;
+    } else if (hasAppUpd) {
+      appSub = 'Update available: v${ctrl.appVersion} → v${appRel.version}';
+      appSubColor = appAccent;
+    } else if (appRel != null) {
+      appSub = 'Up to date · v${ctrl.appVersion}';
+    } else if (ctrl.appReleaseError != null) {
+      appSub = ctrl.appReleaseError!;
+      appSubColor = GhostColors.danger;
+    } else {
+      appSub =
+          'GHOST App v${ctrl.appVersion} · GitHub (${ctrl.settings.githubRepo})';
+    }
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _sectionHeader('Dongle Hardware'),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.usb_rounded),
+            title: const Text('GHOST Dongles'),
+            subtitle: Text(
+              pairedCount == 0
+                  ? 'No dongles paired'
+                  : '$pairedCount paired · $onlineCount connected',
+              style: const TextStyle(
+                fontSize: 12,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => DevicesScreen(controller: ctrl),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.lightbulb_outline_rounded),
+            title: const Text('Dongle LED'),
+            subtitle: Text(
+              '${ctrl.lastLedConfig.mode.label} · ${ctrl.lastLedConfig.brightness}% brightness',
+              style: const TextStyle(
+                fontSize: 12,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => LedSettingsScreen(controller: ctrl),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.fingerprint_rounded),
+            title: const Text('Security Key (FIDO2 / Passkeys)'),
+            subtitle: Text(
+              ctrl.fidoInfo == null
+                  ? 'Manage up to 50 resident passkeys & encrypted backups'
+                  : '${ctrl.fidoInfo!.residentCount}/${ctrl.fidoInfo!.maxResident} resident passkeys · ${ctrl.fidoInfo!.signCounter} signatures',
+              style: const TextStyle(
+                fontSize: 12,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => PasskeysScreen(controller: ctrl),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 20),
+        _sectionHeader('Updates'),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.system_update_alt_rounded),
+            title: Row(
+              children: [
+                const Flexible(child: Text('Firmware Update (OTA)')),
+                if (latestFw != null && latestFw.isPreRelease) ...[
+                  const SizedBox(width: 8),
+                  _statusPill('PRE-RELEASE', GhostColors.warning),
+                ],
+              ],
+            ),
+            subtitle: Text(
+              fwSubtitle,
+              style: TextStyle(fontSize: 12, color: fwSubColor),
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (hasFwUpdate) ...[
+                  _statusPill('v${latestFw.version}', fwAccent),
+                  const SizedBox(width: 4),
+                ],
+                const Icon(Icons.chevron_right_rounded),
+              ],
+            ),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => OtaScreen(controller: ctrl),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              const Text(
-                'Hardware',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: GhostColors.textSecondary,
+              ListTile(
+                leading: const Icon(Icons.install_mobile_rounded),
+                title: Row(
+                  children: [
+                    const Text('App Update'),
+                    if (appRel != null && appIsBeta) ...[
+                      const SizedBox(width: 8),
+                      _statusPill('PRE-RELEASE', GhostColors.warning),
+                    ],
+                  ],
+                ),
+                subtitle: Text(
+                  appSub,
+                  style: TextStyle(fontSize: 12, color: appSubColor),
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (hasAppUpd && !_appUpdating)
+                      FilledButton.tonal(
+                        style: appIsBeta
+                            ? FilledButton.styleFrom(
+                                backgroundColor:
+                                    GhostColors.warning.withValues(alpha: 0.2),
+                                foregroundColor: GhostColors.warning,
+                              )
+                            : null,
+                        onPressed: () => _startAppSelfUpdate(ctrl),
+                        child: Text('Install v${appRel.version}'),
+                      )
+                    else if (_appUpdating)
+                      IconButton(
+                        tooltip: 'Cancel download',
+                        onPressed: () {
+                          setState(() => _appUpdateCancelled = true);
+                        },
+                        icon: const Icon(Icons.close_rounded),
+                      )
+                    else if (ctrl.checkingAppRelease)
+                      const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    else
+                      IconButton(
+                        tooltip: 'Check for app update',
+                        onPressed: () =>
+                            ctrl.checkLatestAppRelease(force: true),
+                        icon: const Icon(Icons.refresh_rounded),
+                      ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 8),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.usb_rounded),
-                  title: const Text('GHOST Dongles'),
-                  subtitle: Text(
-                    pairedCount == 0
-                        ? 'No dongles paired'
-                        : '$pairedCount paired · $onlineCount connected',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: GhostColors.textSecondary,
-                    ),
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => DevicesScreen(controller: ctrl),
-                    ),
+              if (_appUpdating)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: LinearProgressIndicator(
+                    value: _appUpdateTotal > 0
+                        ? (_appUpdateReceived / _appUpdateTotal).clamp(0.0, 1.0)
+                        : null,
                   ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.hub_outlined),
-                  title: const Text('GHOST Link (Remote Access)'),
-                  subtitle: Text(
-                    ctrl.link.isSignedIn
-                        ? 'Signed in as ${ctrl.link.currentUser!.name} · ${ctrl.link.friends.length} friend(s)'
-                        : 'E2EE one-time links, friends & private relay server',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: GhostColors.textSecondary,
-                    ),
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => LinkScreen(controller: ctrl),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.lightbulb_outline_rounded),
-                  title: const Text('Dongle LED'),
-                  subtitle: Text(
-                    '${ctrl.lastLedConfig.mode.label} · ${ctrl.lastLedConfig.brightness}% brightness',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: GhostColors.textSecondary,
-                    ),
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => LedSettingsScreen(controller: ctrl),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.fingerprint_rounded),
-                  title: const Text('Security Key (FIDO2 / Passkeys)'),
-                  subtitle: Text(
-                    ctrl.fidoInfo == null
-                        ? 'Manage up to 50 resident passkeys & encrypted backups'
-                        : '${ctrl.fidoInfo!.residentCount}/${ctrl.fidoInfo!.maxResident} resident passkeys · ${ctrl.fidoInfo!.signCounter} signatures',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: GhostColors.textSecondary,
-                    ),
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => PasskeysScreen(controller: ctrl),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Builder(
-                builder: (_) {
-                  final primaryInfo = ctrl.primaryOtaInfo;
-                  final latest = ctrl.latestRelease;
-                  final hasUpdate = ctrl.hasAnyFirmwareUpdate &&
-                      primaryInfo != null &&
-                      latest != null;
-                  final String subtitle;
-                  Color subtitleColor = GhostColors.textSecondary;
-                  if (hasUpdate) {
-                    subtitle =
-                        'Update available: v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} → v${latest.version} (${primaryInfo.boardName})';
-                    subtitleColor = GhostColors.ready;
-                  } else if (primaryInfo != null &&
-                      latest != null &&
-                      !latest.isNewerThan(
-                        primaryInfo.fwMajor,
-                        primaryInfo.fwMinor,
-                      )) {
-                    subtitle =
-                        'Up to date · v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} (${primaryInfo.boardName})';
-                  } else if (primaryInfo != null) {
-                    subtitle =
-                        'Firmware v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} · ${primaryInfo.boardName}';
-                  } else {
-                    subtitle =
-                        'Update GHOST Dongle firmware wirelessly over BLE';
-                  }
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 
-                  return Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.system_update_alt_rounded),
-                      title: const Text('Firmware Update (OTA)'),
-                      subtitle: Text(
-                        subtitle,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: subtitleColor,
-                        ),
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (hasUpdate) ...[
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: GhostColors.ready.withValues(alpha: 0.16),
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: GhostColors.ready.withValues(alpha: 0.5),
-                                ),
-                              ),
-                              child: Text(
-                                'v${latest.version}',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: GhostColors.ready,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                          ],
-                          const Icon(Icons.chevron_right_rounded),
-                        ],
-                      ),
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => OtaScreen(controller: ctrl),
-                        ),
+  Widget _buildInputTab(
+    BuildContext context,
+    AppController ctrl,
+    AppSettings s,
+  ) {
+    final enabledLayouts = ctrl.enabledLayouts;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _sectionHeader('Keyboard'),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.language_rounded),
+            title: const Text('Manage Keyboard Layouts'),
+            subtitle: Text(
+              '${enabledLayouts.length} active · Download XKB or add custom JSON',
+              style: const TextStyle(
+                fontSize: 12,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => LayoutsScreen(controller: ctrl),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.widgets_outlined),
+            title: const Text('Quick Presets & Home Widget'),
+            subtitle: Text(
+              '${ctrl.presets.length} preset(s) · Encrypted sequences & Android widgets',
+              style: const TextStyle(
+                fontSize: 12,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => PresetsScreen(controller: ctrl),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        const Text(
+          'Default Layout',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: GhostColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 8),
+        LayoutSelector(
+          layouts: enabledLayouts,
+          selectedId: s.defaultLayoutId,
+          onChanged: (id) =>
+              ctrl.updateSettings(s.copyWith(defaultLayoutId: id)),
+        ),
+        const SizedBox(height: 10),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text(
+            'Press Enter after typing',
+            style: TextStyle(fontSize: 14),
+          ),
+          value: s.pressEnterAfterTyping,
+          onChanged: (val) => ctrl.updateSettings(
+            s.copyWith(pressEnterAfterTyping: val),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Keystroke delay',
+              style: TextStyle(fontSize: 14),
+            ),
+            InkWell(
+              onTap: () => _editDelayNumber(s.keystrokeDelayMs),
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: GhostColors.surfaceHigh,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: GhostColors.border),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '${s.keystrokeDelayMs} ms',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                  );
-                },
+                    const SizedBox(width: 4),
+                    const Icon(
+                      Icons.edit_outlined,
+                      size: 13,
+                      color: GhostColors.textSecondary,
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(height: 8),
-              Builder(
-                builder: (_) {
-                  final appRel = ctrl.latestAppRelease;
-                  final hasAppUpd = ctrl.hasAppUpdate && appRel != null;
-                  final String appSub;
-                  Color appSubColor = GhostColors.textSecondary;
-                  if (_appUpdating) {
-                    final pct = _appUpdateTotal > 0
-                        ? ((_appUpdateReceived * 100) ~/ _appUpdateTotal)
-                            .clamp(0, 100)
-                        : 0;
-                    appSub = 'Downloading APK ($pct%)...';
-                  } else if (_appUpdateHint != null) {
-                    appSub = _appUpdateHint!;
-                  } else if (hasAppUpd) {
-                    appSub =
-                        'Update available: v${ctrl.appVersion} → v${appRel.version}';
-                    appSubColor = GhostColors.ready;
-                  } else if (appRel != null) {
-                    appSub = 'Up to date · v${ctrl.appVersion}';
-                  } else if (ctrl.appReleaseError != null) {
-                    appSub = ctrl.appReleaseError!;
-                    appSubColor = GhostColors.danger;
-                  } else {
-                    appSub =
-                        'GHOST App v${ctrl.appVersion} · GitHub (${ctrl.settings.githubRepo})';
-                  }
+            ),
+          ],
+        ),
+        Slider(
+          value: s.keystrokeDelayMs.clamp(2, 50).toDouble(),
+          min: 2,
+          max: 50,
+          divisions: 48,
+          label: '${s.keystrokeDelayMs} ms',
+          onChanged: (v) => ctrl.updateSettings(
+            s.copyWith(keystrokeDelayMs: v.round()),
+          ),
+        ),
+        const Divider(height: 32),
+        _sectionHeader('Touchpad & Mouse'),
+        const SizedBox(height: 10),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Cursor sensitivity',
+              style: TextStyle(fontSize: 14),
+            ),
+            Text(
+              '${s.touchpadSensitivity.toStringAsFixed(1)}×',
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+        Slider(
+          value: s.touchpadSensitivity.clamp(0.5, 4.0),
+          min: 0.5,
+          max: 4.0,
+          divisions: 35,
+          label: '${s.touchpadSensitivity.toStringAsFixed(1)}×',
+          onChanged: (v) => ctrl.updateSettings(
+            s.copyWith(touchpadSensitivity: v),
+          ),
+        ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Scroll speed',
+              style: TextStyle(fontSize: 14),
+            ),
+            Text(
+              '${s.scrollSensitivity.toStringAsFixed(1)}×',
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+        Slider(
+          value: s.scrollSensitivity.clamp(0.3, 3.0),
+          min: 0.3,
+          max: 3.0,
+          divisions: 27,
+          label: '${s.scrollSensitivity.toStringAsFixed(1)}×',
+          onChanged: (v) => ctrl.updateSettings(
+            s.copyWith(scrollSensitivity: v),
+          ),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text(
+            'Natural scrolling',
+            style: TextStyle(fontSize: 14),
+          ),
+          subtitle: const Text(
+            'Matches phone & laptop trackpad scroll direction.',
+            style: TextStyle(
+              fontSize: 12,
+              color: GhostColors.textSecondary,
+            ),
+          ),
+          value: s.naturalScroll,
+          onChanged: (val) => ctrl.updateSettings(
+            s.copyWith(naturalScroll: val),
+          ),
+        ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Mouse jiggler interval',
+              style: TextStyle(fontSize: 14),
+            ),
+            Text(
+              '${s.jigglerIntervalSecs} s',
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+        Slider(
+          value: s.jigglerIntervalSecs.clamp(5, 120).toDouble(),
+          min: 5,
+          max: 120,
+          divisions: 23,
+          label: '${s.jigglerIntervalSecs} s',
+          onChanged: (v) => ctrl.updateSettings(
+            s.copyWith(jigglerIntervalSecs: v.round()),
+          ),
+        ),
+      ],
+    );
+  }
 
-                  return Card(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ListTile(
-                          leading: const Icon(Icons.install_mobile_rounded),
-                          title: const Text('App Update'),
-                          subtitle: Text(
-                            appSub,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: appSubColor,
-                            ),
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (hasAppUpd && !_appUpdating)
-                                FilledButton.tonal(
-                                  onPressed: () => _startAppSelfUpdate(ctrl),
-                                  child: Text('Install v${appRel.version}'),
-                                )
-                              else if (_appUpdating)
-                                IconButton(
-                                  tooltip: 'Cancel download',
-                                  onPressed: () {
-                                    setState(() => _appUpdateCancelled = true);
-                                  },
-                                  icon: const Icon(Icons.close_rounded),
-                                )
-                              else if (ctrl.checkingAppRelease)
-                                const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              else
-                                IconButton(
-                                  tooltip: 'Check for app update',
-                                  onPressed: () =>
-                                      ctrl.checkLatestAppRelease(force: true),
-                                  icon: const Icon(Icons.refresh_rounded),
-                                ),
-                            ],
-                          ),
+  Widget _buildAccountTab(
+    BuildContext context,
+    AppController ctrl,
+    AppSettings s,
+  ) {
+    final link = ctrl.link;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _sectionHeader('GHOST Link Account & Relay'),
+        const SizedBox(height: 8),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.hub_outlined, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        link.isSignedIn
+                            ? link.currentUser!.name
+                            : 'Not Signed In',
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
                         ),
-                        if (_appUpdating)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                            child: LinearProgressIndicator(
-                              value: _appUpdateTotal > 0
-                                  ? (_appUpdateReceived / _appUpdateTotal)
-                                      .clamp(0.0, 1.0)
-                                  : null,
-                            ),
-                          ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-              const SizedBox(height: 24),
-              const Text(
-                'Keyboard',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: GhostColors.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.language_rounded),
-                  title: const Text('Manage Keyboard Layouts'),
-                  subtitle: Text(
-                    '${enabledLayouts.length} active · Download XKB or add custom JSON',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: GhostColors.textSecondary,
-                    ),
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => LayoutsScreen(controller: ctrl),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.widgets_outlined),
-                  title: const Text('Quick Presets & Home Widget'),
-                  subtitle: Text(
-                    '${ctrl.presets.length} preset(s) · Encrypted sequences & 4×4 Android widget',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: GhostColors.textSecondary,
-                    ),
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => PresetsScreen(controller: ctrl),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Default Layout',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  color: GhostColors.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 8),
-              LayoutSelector(
-                layouts: enabledLayouts,
-                selectedId: s.defaultLayoutId,
-                onChanged: (id) =>
-                    ctrl.updateSettings(s.copyWith(defaultLayoutId: id)),
-              ),
-              const SizedBox(height: 10),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text(
-                  'Press Enter after typing',
-                  style: TextStyle(fontSize: 14),
-                ),
-                value: s.pressEnterAfterTyping,
-                onChanged: (val) => ctrl.updateSettings(
-                  s.copyWith(pressEnterAfterTyping: val),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'Keystroke delay',
-                    style: TextStyle(fontSize: 14),
-                  ),
-                  InkWell(
-                    onTap: () => _editDelayNumber(s.keystrokeDelayMs),
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: GhostColors.surfaceHigh,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: GhostColors.border),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            '${s.keystrokeDelayMs} ms',
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          const Icon(
-                            Icons.edit_outlined,
-                            size: 13,
-                            color: GhostColors.textSecondary,
-                          ),
-                        ],
                       ),
                     ),
-                  ),
-                ],
-              ),
-              Slider(
-                value: s.keystrokeDelayMs.clamp(2, 50).toDouble(),
-                min: 2,
-                max: 50,
-                divisions: 48,
-                label: '${s.keystrokeDelayMs} ms',
-                onChanged: (v) => ctrl.updateSettings(
-                  s.copyWith(keystrokeDelayMs: v.round()),
+                    if (link.hasAccessKey)
+                      _statusPill(
+                        link.isUsingBuiltInDefaultKey
+                            ? 'DEFAULT KEY'
+                            : 'CUSTOM KEY',
+                        GhostColors.ready,
+                      ),
+                  ],
                 ),
-              ),
-              const Divider(height: 32),
-              const Text(
-                'Touchpad & Mouse',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: GhostColors.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'Cursor sensitivity',
-                    style: TextStyle(fontSize: 14),
-                  ),
-                  Text(
-                    '${s.touchpadSensitivity.toStringAsFixed(1)}×',
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-              Slider(
-                value: s.touchpadSensitivity.clamp(0.5, 4.0),
-                min: 0.5,
-                max: 4.0,
-                divisions: 35,
-                label: '${s.touchpadSensitivity.toStringAsFixed(1)}×',
-                onChanged: (v) => ctrl.updateSettings(
-                  s.copyWith(touchpadSensitivity: v),
-                ),
-              ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'Scroll speed',
-                    style: TextStyle(fontSize: 14),
-                  ),
-                  Text(
-                    '${s.scrollSensitivity.toStringAsFixed(1)}×',
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-              Slider(
-                value: s.scrollSensitivity.clamp(0.3, 3.0),
-                min: 0.3,
-                max: 3.0,
-                divisions: 27,
-                label: '${s.scrollSensitivity.toStringAsFixed(1)}×',
-                onChanged: (v) => ctrl.updateSettings(
-                  s.copyWith(scrollSensitivity: v),
-                ),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text(
-                  'Natural scrolling',
-                  style: TextStyle(fontSize: 14),
-                ),
-                subtitle: const Text(
-                  'Matches phone & laptop trackpad scroll direction.',
-                  style: TextStyle(
+                const SizedBox(height: 6),
+                Text(
+                  link.isSignedIn
+                      ? '${link.currentUser!.email} · ${link.friends.length} friend(s)'
+                      : 'Sign in for friends & Always Allow, or use Quick Link without an account.',
+                  style: const TextStyle(
                     fontSize: 12,
                     color: GhostColors.textSecondary,
                   ),
                 ),
-                value: s.naturalScroll,
-                onChanged: (val) => ctrl.updateSettings(
-                  s.copyWith(naturalScroll: val),
-                ),
-              ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'Mouse jiggler interval',
-                    style: TextStyle(fontSize: 14),
-                  ),
-                  Text(
-                    '${s.jigglerIntervalSecs} s',
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-              Slider(
-                value: s.jigglerIntervalSecs.clamp(5, 120).toDouble(),
-                min: 5,
-                max: 120,
-                divisions: 23,
-                label: '${s.jigglerIntervalSecs} s',
-                onChanged: (v) => ctrl.updateSettings(
-                  s.copyWith(jigglerIntervalSecs: v.round()),
-                ),
-              ),
-              const Divider(height: 32),
-              const Text(
-                'Vault Integration (Optional)',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: GhostColors.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 4),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Enable Bitwarden / Vaultwarden tab'),
-                subtitle: const Text(
-                  'When off, GHOST stays minimal and works with manual entry or OS Google/Apple/Bitwarden Autofill.',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: GhostColors.textSecondary,
-                  ),
-                ),
-                value: s.bitwardenEnabled,
-                onChanged: (val) => ctrl.updateSettings(
-                  s.copyWith(bitwardenEnabled: val),
-                ),
-              ),
-              if (s.bitwardenEnabled) ...[
                 const SizedBox(height: 8),
-                TextField(
-                  controller: _urlCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Server URL (Bitwarden or RPi Vaultwarden)',
-                    hintText: 'https://vault.example.local',
-                  ),
-                  onSubmitted: (v) => ctrl.updateSettings(
-                    s.copyWith(bitwardenServerUrl: v.trim()),
+                Text(
+                  'Server: ${link.serverUrl}',
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 11,
+                    color: GhostColors.textSecondary,
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    ActionChip(
-                      label: const Text('Bitwarden.com'),
-                      onPressed: () {
-                        const url = 'https://vault.bitwarden.com';
-                        _urlCtrl.text = url;
-                        ctrl.updateSettings(s.copyWith(bitwardenServerUrl: url));
-                      },
+                    FilledButton.tonalIcon(
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              LinkScreen(controller: ctrl, initialTabIndex: 1),
+                        ),
+                      ),
+                      icon: Icon(
+                        link.isSignedIn
+                            ? Icons.group_outlined
+                            : Icons.login_rounded,
+                        size: 16,
+                      ),
+                      label: Text(
+                        link.isSignedIn ? 'Account & Friends' : 'Sign In / Register',
+                      ),
                     ),
-                    ActionChip(
-                      label: const Text('Bitwarden.eu'),
-                      onPressed: () {
-                        const url = 'https://vault.bitwarden.eu';
-                        _urlCtrl.text = url;
-                        ctrl.updateSettings(s.copyWith(bitwardenServerUrl: url));
-                      },
+                    OutlinedButton.icon(
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              LinkScreen(controller: ctrl, initialTabIndex: 2),
+                        ),
+                      ),
+                      icon: const Icon(Icons.dns_outlined, size: 16),
+                      label: const Text('Server & Access Key'),
                     ),
-                    FilledButton.tonal(
-                      onPressed: () {
-                        ctrl.updateSettings(
-                          s.copyWith(bitwardenServerUrl: _urlCtrl.text.trim()),
-                        );
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Server URL saved')),
-                        );
-                      },
-                      child: const Text('Save URL'),
-                    ),
+                    if (link.isSignedIn)
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: GhostColors.danger,
+                        ),
+                        onPressed: link.logout,
+                        icon: const Icon(Icons.logout_rounded, size: 16),
+                        label: const Text('Sign Out'),
+                      ),
                   ],
                 ),
-                const SizedBox(height: 6),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Allow self-signed HTTPS certificate'),
-                  subtitle: const Text(
-                    'Only for trusted local Raspberry Pi LAN setups.',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: GhostColors.textSecondary,
-                    ),
-                  ),
-                  value: s.allowSelfSignedCerts,
-                  onChanged: (val) => ctrl.updateSettings(
-                    s.copyWith(allowSelfSignedCerts: val),
-                  ),
-                ),
               ],
-              const Divider(height: 36),
-              const Text(
-                'Security',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: GhostColors.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 4),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('App Lock (Fingerprint / Face ID)'),
-                subtitle: const Text(
-                  'Require biometric or device unlock when opening or resuming GHOST.',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: GhostColors.textSecondary,
-                  ),
-                ),
-                value: s.appLockEnabled,
-                onChanged: (val) async {
-                  if (val) {
-                    final supported = await BiometricService.instance.isSupported();
-                    if (!supported) {
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Biometric or device lock is not configured on this device.'),
-                        ),
-                      );
-                      return;
-                    }
-                    final ok = await BiometricService.instance.authenticate(
-                      reason: 'Enable biometric lock for GHOST',
-                    );
-                    if (!ok) {
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Authentication cancelled.'),
-                        ),
-                      );
-                      return;
-                    }
-                  }
-                  await ctrl.updateSettings(s.copyWith(appLockEnabled: val));
+            ),
+          ),
+        ),
+        const Divider(height: 36),
+        _sectionHeader('Vault Integration (Optional)'),
+        const SizedBox(height: 4),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Enable Bitwarden / Vaultwarden tab'),
+          subtitle: const Text(
+            'When off, GHOST stays minimal and works with manual entry or OS Google/Apple/Bitwarden Autofill.',
+            style: TextStyle(
+              fontSize: 12,
+              color: GhostColors.textSecondary,
+            ),
+          ),
+          value: s.bitwardenEnabled,
+          onChanged: (val) => ctrl.updateSettings(
+            s.copyWith(bitwardenEnabled: val),
+          ),
+        ),
+        if (s.bitwardenEnabled) ...[
+          const SizedBox(height: 8),
+          TextField(
+            controller: _urlCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Server URL (Bitwarden or RPi Vaultwarden)',
+              hintText: 'https://vault.example.local',
+            ),
+            onSubmitted: (v) => ctrl.updateSettings(
+              s.copyWith(bitwardenServerUrl: v.trim()),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ActionChip(
+                label: const Text('Bitwarden.com'),
+                onPressed: () {
+                  const url = 'https://vault.bitwarden.com';
+                  _urlCtrl.text = url;
+                  ctrl.updateSettings(s.copyWith(bitwardenServerUrl: url));
                 },
               ),
-              const Divider(height: 36),
-              const Text(
-                'Danger Zone',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: GhostColors.danger,
-                ),
+              ActionChip(
+                label: const Text('Bitwarden.eu'),
+                onPressed: () {
+                  const url = 'https://vault.bitwarden.eu';
+                  _urlCtrl.text = url;
+                  ctrl.updateSettings(s.copyWith(bitwardenServerUrl: url));
+                },
               ),
-              const SizedBox(height: 8),
-              Card(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  side: BorderSide(
-                    color: GhostColors.danger.withValues(alpha: 0.45),
-                  ),
-                ),
-                child: ListTile(
-                  leading: const Icon(
-                    Icons.delete_forever_rounded,
-                    color: GhostColors.danger,
-                  ),
-                  title: const Text(
-                    'Reset GHOST Dongle',
-                    style: TextStyle(color: GhostColors.danger),
-                  ),
-                  subtitle: const Text(
-                    'Selectively wipe pairing, LED config, FIDO2 keys, or internal drive.',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: GhostColors.textSecondary,
-                    ),
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: _openResetDongleDialog,
-                ),
+              FilledButton.tonal(
+                onPressed: () {
+                  ctrl.updateSettings(
+                    s.copyWith(bitwardenServerUrl: _urlCtrl.text.trim()),
+                  );
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Server URL saved')),
+                  );
+                },
+                child: const Text('Save URL'),
               ),
             ],
-          );
-        },
-      ),
+          ),
+          const SizedBox(height: 6),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Allow self-signed HTTPS certificate'),
+            subtitle: const Text(
+              'Only for trusted local Raspberry Pi LAN setups.',
+              style: TextStyle(
+                fontSize: 12,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            value: s.allowSelfSignedCerts,
+            onChanged: (val) => ctrl.updateSettings(
+              s.copyWith(allowSelfSignedCerts: val),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildSecurityTab(
+    BuildContext context,
+    AppController ctrl,
+    AppSettings s,
+  ) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _sectionHeader('Device Lock'),
+        const SizedBox(height: 4),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('App Lock (Fingerprint / Face ID)'),
+          subtitle: const Text(
+            'Require biometric or device unlock when opening or resuming GHOST.',
+            style: TextStyle(
+              fontSize: 12,
+              color: GhostColors.textSecondary,
+            ),
+          ),
+          value: s.appLockEnabled,
+          onChanged: (val) async {
+            if (val) {
+              final supported = await BiometricService.instance.isSupported();
+              if (!supported) {
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'Biometric or device lock is not configured on this device.',
+                    ),
+                  ),
+                );
+                return;
+              }
+              final ok = await BiometricService.instance.authenticate(
+                reason: 'Enable biometric lock for GHOST',
+              );
+              if (!ok) {
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Authentication cancelled.'),
+                  ),
+                );
+                return;
+              }
+            }
+            await ctrl.updateSettings(s.copyWith(appLockEnabled: val));
+          },
+        ),
+        const Divider(height: 32),
+        _sectionHeader('Updates & Beta Channel'),
+        const SizedBox(height: 4),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Row(
+            children: [
+              const Flexible(child: Text('Include Pre-releases (Beta)')),
+              const SizedBox(width: 8),
+              _statusPill('BETA', GhostColors.warning),
+            ],
+          ),
+          subtitle: const Text(
+            'Show beta/pre-release app & firmware updates highlighted in orange.',
+            style: TextStyle(
+              fontSize: 12,
+              color: GhostColors.textSecondary,
+            ),
+          ),
+          value: s.includePreReleases,
+          onChanged: (val) => ctrl.updateSettings(
+            s.copyWith(includePreReleases: val),
+          ),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Auto-check GitHub releases'),
+          subtitle: const Text(
+            'Checks for new App & Firmware versions in the background.',
+            style: TextStyle(
+              fontSize: 12,
+              color: GhostColors.textSecondary,
+            ),
+          ),
+          value: s.autoCheckUpdates,
+          onChanged: (val) => ctrl.updateSettings(
+            s.copyWith(autoCheckUpdates: val),
+          ),
+        ),
+        const Divider(height: 32),
+        _sectionHeader('Danger Zone', color: GhostColors.danger),
+        const SizedBox(height: 8),
+        Card(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(
+              color: GhostColors.danger.withValues(alpha: 0.45),
+            ),
+          ),
+          child: ListTile(
+            leading: const Icon(
+              Icons.delete_forever_rounded,
+              color: GhostColors.danger,
+            ),
+            title: const Text(
+              'Reset GHOST Dongle',
+              style: TextStyle(color: GhostColors.danger),
+            ),
+            subtitle: const Text(
+              'Selectively wipe pairing, LED config, FIDO2 keys, or internal drive.',
+              style: TextStyle(
+                fontSize: 12,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: _openResetDongleDialog,
+          ),
+        ),
+      ],
     );
   }
 }

@@ -8,6 +8,8 @@ services:
     environment:
       GHOST_RELAY_BIND: "0.0.0.0:8080"
       GHOST_RELAY_DB: "/data/ghost-relay.db"
+      GHOST_ALLOW_REGISTRATION: "true"
+      # GHOST_ACCESS_KEY: "replace-with-strong-secret-key"
       RUST_LOG: "info"
     volumes:
       - ghost_relay_data:/data

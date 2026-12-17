@@ -43,9 +43,20 @@ class LinkController extends ChangeNotifier {
   })  : _api = api ?? LinkApiClient(),
         _secureStorage = secureStorage ?? const FlutterSecureStorage();
 
+  static const defaultServerUrl = 'https://ghost.martinskarda.cz';
+  static const _defaultPublicHosts = {
+    'ghost.martinskarda.cz',
+    'ghost.martinskarda.com',
+  };
+  static const _builtInPublicKeyObf = <int>[
+    61, 50, 53, 41, 46, 5, 60, 20, 31, 24, 9, 27, 43, 107, 19, 23, 2, 61, 43,
+    61, 51, 0, 32, 9, 29, 110, 2, 43, 23, 106,
+  ];
+
   static const _prefServerUrl = 'ghost_link_server_url';
   static const _prefGuestName = 'ghost_link_guest_name';
   static const _secureAuthTokenKey = 'ghost_link_auth_token_v1';
+  static const _secureAccessKeyKey = 'ghost_link_access_key_v1';
 
   final LinkApiClient _api;
   final FlutterSecureStorage _secureStorage;
@@ -56,11 +67,35 @@ class LinkController extends ChangeNotifier {
   LinkIdentity? _identity;
   LinkIdentity? get identity => _identity;
 
-  String _serverUrl = '';
+  String _serverUrl = defaultServerUrl;
   String get serverUrl => _serverUrl;
 
   String _guestDisplayName = 'GHOST Guest';
   String get guestDisplayName => _guestDisplayName;
+
+  String _accessKey = '';
+  String get accessKey => _accessKey;
+  bool get hasAccessKey => _effectiveAccessKey.isNotEmpty;
+
+  bool get isUsingDefaultPublicServer {
+    final host = Uri.tryParse(_serverUrl)?.host.toLowerCase() ?? '';
+    return _defaultPublicHosts.contains(host);
+  }
+
+  bool get isUsingBuiltInDefaultKey =>
+      _accessKey.isEmpty && isUsingDefaultPublicServer;
+
+  static String _decodeBuiltInPublicKey() {
+    return String.fromCharCodes(
+      _builtInPublicKeyObf.map((b) => b ^ 0x5A),
+    );
+  }
+
+  String get _effectiveAccessKey {
+    if (_accessKey.isNotEmpty) return _accessKey;
+    if (isUsingDefaultPublicServer) return _decodeBuiltInPublicKey();
+    return '';
+  }
 
   String? _authToken;
   LinkUser? _currentUser;
@@ -160,11 +195,17 @@ class LinkController extends ChangeNotifier {
     _identity = await LinkIdentity.loadOrCreate(secureStorage: _secureStorage);
     try {
       final prefs = await SharedPreferences.getInstance();
-      _serverUrl = prefs.getString(_prefServerUrl) ?? '';
+      final savedUrl = prefs.getString(_prefServerUrl)?.trim();
+      _serverUrl =
+          (savedUrl != null && savedUrl.isNotEmpty) ? savedUrl : defaultServerUrl;
       _guestDisplayName = prefs.getString(_prefGuestName) ?? 'GHOST Guest';
-    } catch (_) {}
+    } catch (_) {
+      _serverUrl = defaultServerUrl;
+    }
 
     try {
+      final savedKey = await _secureStorage.read(key: _secureAccessKeyKey);
+      _accessKey = savedKey?.trim() ?? '';
       final tok = await _secureStorage.read(key: _secureAuthTokenKey);
       if (tok != null && tok.trim().isNotEmpty && _serverUrl.isNotEmpty) {
         _authToken = tok.trim();
@@ -194,7 +235,8 @@ class LinkController extends ChangeNotifier {
   }
 
   Future<void> setServerUrl(String url) async {
-    final norm = LinkApiClient.normalizeBaseUrl(url);
+    final normRaw = LinkApiClient.normalizeBaseUrl(url);
+    final norm = normRaw.isEmpty ? defaultServerUrl : normRaw;
     if (norm == _serverUrl) return;
     _serverUrl = norm;
     _healthInfo = null;
@@ -213,6 +255,20 @@ class LinkController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefGuestName, trimmed);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> setAccessKey(String key) async {
+    final trimmed = key.trim();
+    if (trimmed == _accessKey) return;
+    _accessKey = trimmed;
+    try {
+      if (trimmed.isEmpty) {
+        await _secureStorage.delete(key: _secureAccessKeyKey);
+      } else {
+        await _secureStorage.write(key: _secureAccessKeyKey, value: trimmed);
+      }
     } catch (_) {}
     notifyListeners();
   }
@@ -246,6 +302,7 @@ class LinkController extends ChangeNotifier {
         email: email.trim(),
         password: password,
         publicKey: id.publicKeyBase64,
+        accessKey: _effectiveAccessKey,
       );
       _authToken = res.token;
       _currentUser = res.user;
@@ -606,6 +663,7 @@ class LinkController extends ChangeNotifier {
         hostName: hostName,
         hostPublicKey: id.publicKeyBase64,
         ttlSeconds: ttlSeconds,
+        accessKey: _effectiveAccessKey,
       );
       _activeRoom = room;
       _activeRole = LinkRole.host;

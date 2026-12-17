@@ -17,6 +17,7 @@ class AppSettings {
     this.directWifiCapacityMb = 64,
     this.appLockEnabled = false,
     this.autoCheckUpdates = true,
+    this.includePreReleases = false,
     this.githubRepo = 'Skardis/GHOST',
     this.githubRepoPrivate = false,
   });
@@ -36,6 +37,7 @@ class AppSettings {
   final int directWifiCapacityMb;
   final bool appLockEnabled;
   final bool autoCheckUpdates;
+  final bool includePreReleases;
   final String githubRepo;
   final bool githubRepoPrivate;
 
@@ -60,6 +62,7 @@ class AppSettings {
     int? directWifiCapacityMb,
     bool? appLockEnabled,
     bool? autoCheckUpdates,
+    bool? includePreReleases,
     String? githubRepo,
     bool? githubRepoPrivate,
   }) {
@@ -92,6 +95,7 @@ class AppSettings {
       ),
       appLockEnabled: appLockEnabled ?? this.appLockEnabled,
       autoCheckUpdates: autoCheckUpdates ?? this.autoCheckUpdates,
+      includePreReleases: includePreReleases ?? this.includePreReleases,
       githubRepo: normalizedRepo,
       githubRepoPrivate: githubRepoPrivate ?? this.githubRepoPrivate,
     );
