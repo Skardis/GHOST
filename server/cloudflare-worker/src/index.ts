@@ -240,7 +240,7 @@ export default {
         return jsonResp({
           ok: true,
           server: 'ghost-relay-cloudflare',
-          version: '1.0.0',
+          version: '2.0.0',
           p2pSignaling: true,
           accessKeyRequired: Boolean(env.GHOST_ACCESS_KEY?.trim()),
           registrationOpen: env.ALLOW_REGISTRATION !== 'false',
