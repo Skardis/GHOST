@@ -1,0 +1,294 @@
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use futures_util::{SinkExt, StreamExt};
+use ghost_relay::{build_router, init_state};
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+async fn spawn_server() -> String {
+    let state = init_state(":memory:").expect("in-memory sqlite");
+    let app = build_router(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://127.0.0.1:{}", addr.port())
+}
+
+fn fake_pub_key(seed_byte: u8) -> String {
+    URL_SAFE_NO_PAD.encode([seed_byte; 32])
+}
+
+#[tokio::test]
+async fn full_relay_lifecycle() {
+    let base = spawn_server().await;
+    let client = reqwest::Client::new();
+
+    // 1. Health check
+    let health: Value = client
+        .get(format!("{base}/api/v1/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["ok"], true);
+    assert_eq!(health["p2pSignaling"], true);
+
+    // 2. Register Alice & Bob, verify duplicate email fails
+    let alice_pk = fake_pub_key(0x11);
+    let bob_pk = fake_pub_key(0x22);
+
+    let r_alice = client
+        .post(format!("{base}/api/v1/auth/register"))
+        .json(&json!({
+            "name": "Alice",
+            "email": "alice@example.com",
+            "password": "correcthorsebattery",
+            "publicKey": alice_pk
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_alice.status(), 201);
+    let alice_auth: Value = r_alice.json().await.unwrap();
+    let alice_token = alice_auth["token"].as_str().unwrap().to_string();
+    let alice_id = alice_auth["user"]["id"].as_str().unwrap().to_string();
+
+    let dup = client
+        .post(format!("{base}/api/v1/auth/register"))
+        .json(&json!({
+            "name": "Alice2",
+            "email": "ALICE@example.com",
+            "password": "correcthorsebattery",
+            "publicKey": alice_pk
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dup.status(), 409);
+
+    let r_bob = client
+        .post(format!("{base}/api/v1/auth/register"))
+        .json(&json!({
+            "name": "Bob",
+            "email": "bob@example.com",
+            "password": "anotherstrongpassword",
+            "publicKey": bob_pk
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_bob.status(), 201);
+    let bob_auth: Value = r_bob.json().await.unwrap();
+    let bob_token = bob_auth["token"].as_str().unwrap().to_string();
+    let bob_id = bob_auth["user"]["id"].as_str().unwrap().to_string();
+
+    // 3. Friend request + accept + asymmetric permissions
+    let freq: Value = client
+        .post(format!("{base}/api/v1/friends/request"))
+        .bearer_auth(&alice_token)
+        .json(&json!({ "email": "bob@example.com" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let fid = freq["friendshipId"].as_str().unwrap().to_string();
+    assert_eq!(freq["status"], "pending");
+
+    let accept_res = client
+        .post(format!("{base}/api/v1/friends/{fid}/accept"))
+        .bearer_auth(&bob_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accept_res.status(), 200);
+
+    // Pending session when Bob has NOT enabled alwaysAllow yet
+    let s_pending: Value = client
+        .post(format!("{base}/api/v1/sessions/friend"))
+        .bearer_auth(&alice_token)
+        .json(&json!({ "hostUserId": bob_id, "scopes": ["type"] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(s_pending["status"], "pending");
+    assert_eq!(s_pending["autoApproved"], false);
+
+    // Bob enables alwaysAllow for Alice
+    let perm_res = client
+        .patch(format!("{base}/api/v1/friends/{fid}/permissions"))
+        .bearer_auth(&bob_token)
+        .json(&json!({ "alwaysAllow": true, "scopes": ["type"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(perm_res.status(), 200);
+
+    // Auto-approved session when Alice requests Bob's dongle
+    let s_auto: Value = client
+        .post(format!("{base}/api/v1/sessions/friend"))
+        .bearer_auth(&alice_token)
+        .json(&json!({ "hostUserId": bob_id, "scopes": ["type"] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(s_auto["status"], "approved");
+    assert_eq!(s_auto["autoApproved"], true);
+
+    // 4. Bob's inbox presence appears in Alice's friends list
+    let ws_base = base.replacen("http://", "ws://", 1);
+    let (mut bob_inbox, _) = connect_async(format!("{ws_base}/ws/inbox?token={bob_token}"))
+        .await
+        .unwrap();
+    bob_inbox
+        .send(Message::Text(
+            json!({ "t": "presence", "hosting": true, "dongleName": "GHOST-Zero" })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let friends_resp: Value = client
+        .get(format!("{base}/api/v1/friends"))
+        .bearer_auth(&alice_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(friends_resp["friends"][0]["userId"], bob_id);
+    assert_eq!(friends_resp["friends"][0]["online"], true);
+    assert_eq!(friends_resp["friends"][0]["hosting"], true);
+    assert_eq!(
+        friends_resp["friends"][0]["hostingDongleName"],
+        "GHOST-Zero"
+    );
+    assert_eq!(friends_resp["friends"][0]["theyAllowMe"], true);
+    assert_eq!(friends_resp["friends"][0]["iAllowThem"], false);
+    assert!(!alice_id.is_empty());
+
+    // 5. One-time guest room without account + single-claim 409 check
+    let room: Value = client
+        .post(format!("{base}/api/v1/rooms"))
+        .json(&json!({
+            "hostName": "HostPhone",
+            "hostPublicKey": bob_pk,
+            "scopes": ["type"],
+            "ttlSeconds": 600
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let code = room["roomCode"].as_str().unwrap().to_string();
+    let guest_sess_id = room["sessionId"].as_str().unwrap().to_string();
+    let host_token = room["hostToken"].as_str().unwrap().to_string();
+
+    // Host connects first and sends e2ee_hello BEFORE guest connects (tests buffering!)
+    let (mut host_ws, _) = connect_async(format!(
+        "{ws_base}/ws/session/{guest_sess_id}?token={host_token}&role=host"
+    ))
+    .await
+    .unwrap();
+    host_ws
+        .send(Message::Text(
+            json!({ "t": "e2ee_hello", "role": "host", "ephPub": "AAA" })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+
+    // Guest joins (normalizing without hyphen/lowercase)
+    let compact_code = code.replace('-', "").to_ascii_lowercase();
+    let join_resp = client
+        .post(format!("{base}/api/v1/rooms/{compact_code}/join"))
+        .json(&json!({
+            "guestName": "Technician",
+            "guestPublicKey": alice_pk
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(join_resp.status(), 200);
+    let join_json: Value = join_resp.json().await.unwrap();
+    let guest_token = join_json["guestToken"].as_str().unwrap().to_string();
+
+    // Second join MUST return 409 Conflict
+    let join_again = client
+        .post(format!("{base}/api/v1/rooms/{code}/join"))
+        .json(&json!({
+            "guestName": "Attacker",
+            "guestPublicKey": alice_pk
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(join_again.status(), 409);
+
+    // Guest connects to session WS and receives buffered host e2ee_hello
+    let (mut guest_ws, _) = connect_async(format!(
+        "{ws_base}/ws/session/{guest_sess_id}?token={guest_token}&role=client"
+    ))
+    .await
+    .unwrap();
+
+    let mut saw_host_hello = false;
+    for _ in 0..4 {
+        if let Some(Ok(Message::Text(txt))) = guest_ws.next().await {
+            let v: Value = serde_json::from_str(&txt).unwrap();
+            if v["t"] == "e2ee_hello" && v["role"] == "host" {
+                saw_host_hello = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_host_hello, "guest did not receive buffered e2ee_hello");
+
+    // Relay opaque e2ee_frame and rtc_signal
+    guest_ws
+        .send(Message::Text(
+            json!({ "t": "e2ee_frame", "dir": 1, "counter": 1, "msgType": 1, "ct": "CIPHER" })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+
+    let mut saw_cipher = false;
+    for _ in 0..5 {
+        if let Some(Ok(Message::Text(txt))) = host_ws.next().await {
+            let v: Value = serde_json::from_str(&txt).unwrap();
+            if v["t"] == "e2ee_frame" && v["ct"] == "CIPHER" {
+                saw_cipher = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_cipher, "host did not receive relayed e2ee_frame");
+
+    // Revoke session via X-Session-Token
+    let rev = client
+        .post(format!("{base}/api/v1/sessions/{guest_sess_id}/revoke"))
+        .header("X-Session-Token", &host_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rev.status(), 200);
+}

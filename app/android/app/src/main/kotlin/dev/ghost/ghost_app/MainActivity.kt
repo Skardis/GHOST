@@ -41,6 +41,7 @@ class MainActivity : FlutterFragmentActivity() {
     private var shareMethodChannel: MethodChannel? = null
     private var pendingPresetId: String? = null
     private var pendingSharedText: String? = null
+    private var pendingDeepLink: String? = null
 
     private var activeWifiCallback: ConnectivityManager.NetworkCallback? = null
     private var activeWifiNetwork: Network? = null
@@ -54,6 +55,7 @@ class MainActivity : FlutterFragmentActivity() {
         super.onCreate(savedInstanceState)
         capturePresetIntent(intent)
         captureShareIntent(intent)
+        captureDeepLinkIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -75,6 +77,15 @@ class MainActivity : FlutterFragmentActivity() {
                 ch.invokeMethod("sharedText", shared)
             } else {
                 pendingSharedText = shared
+            }
+        }
+        val deepLink = extractDeepLink(intent)
+        if (deepLink != null) {
+            val ch = shareMethodChannel
+            if (ch != null) {
+                ch.invokeMethod("deepLink", deepLink)
+            } else {
+                pendingDeepLink = deepLink
             }
         }
     }
@@ -264,13 +275,18 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
 
-        // 4. Android Share Target ("Type via GHOST") channel
+        // 4. Android Share Target ("Type via GHOST") & ghost://link deep link channel
         val sChannel = MethodChannel(messenger, SHARE_CHANNEL)
         sChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getPendingSharedText" -> {
                     val pending = pendingSharedText
                     pendingSharedText = null
+                    result.success(pending)
+                }
+                "getPendingDeepLink" -> {
+                    val pending = pendingDeepLink
+                    pendingDeepLink = null
                     result.success(pending)
                 }
                 else -> result.notImplemented()
@@ -448,5 +464,21 @@ class MainActivity : FlutterFragmentActivity() {
         if (intent.type?.startsWith("text/") != true) return null
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)
         return if (text.isNullOrEmpty()) null else text
+    }
+
+    private fun captureDeepLinkIntent(intent: Intent?) {
+        val uri = extractDeepLink(intent)
+        if (uri != null) {
+            pendingDeepLink = uri
+        }
+    }
+
+    private fun extractDeepLink(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        val data = intent.data ?: return null
+        if (data.scheme == "ghost" && data.host == "link") {
+            return data.toString()
+        }
+        return null
     }
 }

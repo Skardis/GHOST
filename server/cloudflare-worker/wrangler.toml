@@ -1,0 +1,20 @@
+name = "ghost-relay"
+main = "src/index.ts"
+compatibility_date = "2025-01-15"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ghost-relay-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+[[durable_objects.bindings]]
+name = "INBOX_HUB"
+class_name = "InboxHub"
+
+[[durable_objects.bindings]]
+name = "SESSION_RELAY"
+class_name = "SessionRelay"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["InboxHub", "SessionRelay"]

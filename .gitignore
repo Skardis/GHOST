@@ -35,3 +35,12 @@ firmware/ota_images/
 .DS_Store
 *.swp
 *~
+
+# Signing secrets & local relay/worker artifacts
+**/android/key.properties
+**/*.jks
+**/node_modules/
+**/.wrangler/
+**/*.db
+**/*.db-shm
+**/*.db-wal

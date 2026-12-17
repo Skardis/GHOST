@@ -11,6 +11,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../bitwarden/bw_client.dart';
 import '../ble/ghost_ble_service.dart';
 import '../hid/keymap.dart';
+import '../link/link_controller.dart';
+import '../link/link_crypto.dart';
 import '../models/app_settings.dart';
 import '../models/fido_drive.dart';
 import '../models/ghost_device.dart';
@@ -52,13 +54,21 @@ class AppController extends ChangeNotifier {
       if (!ble.isAnyAuthenticated) {
         _usbMouseEnabled = false;
       }
+      link.notifyLocalDongleChanged();
       notifyListeners();
     });
     ble.onAutoConnected = _onDeviceAuthenticated;
     wifiBridge.addListener(_onWifiBridgeChanged);
+    link = LinkController(
+      onRemoteTypeKeystrokes: _executeRemoteKeystrokes,
+      onRemoteAbort: abortTyping,
+      readDongleStatus: _readLocalDongleStatus,
+    );
+    link.addListener(_onLinkChanged);
   }
 
   void _onWifiBridgeChanged() => notifyListeners();
+  void _onLinkChanged() => notifyListeners();
 
   static const _prefBwEnabled = 'bw_enabled';
   static const _prefBwUrl = 'bw_server_url';
@@ -85,6 +95,7 @@ class AppController extends ChangeNotifier {
   final BitwardenClient vault;
   final FirmwareUpdateService firmwareUpdates;
   final WifiBridgeClient wifiBridge = WifiBridgeClient();
+  late final LinkController link;
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage();
 
   late final StreamSubscription<void> _bleSub;
@@ -316,6 +327,7 @@ class AppController extends ChangeNotifier {
     );
     await loadPresets();
     await refreshPairedDevices();
+    await link.init();
     try {
       final token = await _secureStorage.read(key: _secureGithubTokenKey);
       _githubToken = (token != null && token.trim().isNotEmpty)
@@ -1487,6 +1499,67 @@ class AppController extends ChangeNotifier {
     return items;
   }
 
+  ({
+    bool hasDongle,
+    String dongleName,
+    bool usbReady,
+    String defaultLayout,
+  }) _readLocalDongleStatus() {
+    final targets = activeTargets;
+    if (targets.isEmpty) {
+      return (
+        hasDongle: false,
+        dongleName: 'None',
+        usbReady: false,
+        defaultLayout: defaultLayout.id,
+      );
+    }
+    final primary = targets.first;
+    final st = ble.stateFor(primary.id);
+    return (
+      hasDongle: true,
+      dongleName: targets.length == 1
+          ? primary.displayName
+          : '${primary.displayName} (+${targets.length - 1})',
+      usbReady: st.usbReady,
+      defaultLayout: defaultLayout.id,
+    );
+  }
+
+  Future<({int status, String detail})> _executeRemoteKeystrokes(
+    List<HidKeystroke> keystrokes,
+    int delayMs,
+  ) async {
+    final targets = activeTargets;
+    if (targets.isEmpty) {
+      return (
+        status: LinkAckStatus.noDongle,
+        detail: 'No GHOST Dongle connected',
+      );
+    }
+    final results = await ble.sendKeystrokesToTargets(
+      targets: targets,
+      keystrokes: keystrokes,
+      delayMs: delayMs.clamp(2, 50),
+    );
+    if (results.any((r) => r.ok)) {
+      return (status: LinkAckStatus.ok, detail: 'Typed on PC');
+    }
+    final first = results.first;
+    if (first.ack != null) {
+      final mapped = switch (first.ack!.status) {
+        GhostAckStatus.usbNotReady => LinkAckStatus.usbNotReady,
+        GhostAckStatus.busy => LinkAckStatus.busy,
+        _ => LinkAckStatus.error,
+      };
+      return (status: mapped, detail: first.ack!.status.name);
+    }
+    return (
+      status: LinkAckStatus.error,
+      detail: first.error ?? 'BLE send failed',
+    );
+  }
+
   void lockVault() {
     vault.lock();
     notifyListeners();
@@ -1501,6 +1574,8 @@ class AppController extends ChangeNotifier {
     _bleSub.cancel();
     incomingSharedText.dispose();
     wifiBridge.removeListener(_onWifiBridgeChanged);
+    link.removeListener(_onLinkChanged);
+    link.dispose();
     unawaited(wifiBridge.stop());
     unawaited(NativeBridge.disconnectWifiAp());
     ble.dispose();

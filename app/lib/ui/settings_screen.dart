@@ -8,6 +8,7 @@ import '../state/app_controller.dart';
 import 'devices_screen.dart';
 import 'layouts_screen.dart';
 import 'led_settings_screen.dart';
+import 'link_screen.dart';
 import 'ota_screen.dart';
 import 'passkeys_screen.dart';
 import 'presets_screen.dart';
@@ -362,6 +363,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
                       builder: (_) => DevicesScreen(controller: ctrl),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.hub_outlined),
+                  title: const Text('GHOST Link (Remote Access)'),
+                  subtitle: Text(
+                    ctrl.link.isSignedIn
+                        ? 'Signed in as ${ctrl.link.currentUser!.name} · ${ctrl.link.friends.length} friend(s)'
+                        : 'E2EE one-time links, friends & private relay server',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: GhostColors.textSecondary,
+                    ),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => LinkScreen(controller: ctrl),
                     ),
                   ),
                 ),

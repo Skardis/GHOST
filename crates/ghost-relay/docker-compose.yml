@@ -1,0 +1,16 @@
+services:
+  ghost-relay:
+    build: .
+    container_name: ghost-relay
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      GHOST_RELAY_BIND: "0.0.0.0:8080"
+      GHOST_RELAY_DB: "/data/ghost-relay.db"
+      RUST_LOG: "info"
+    volumes:
+      - ghost_relay_data:/data
+
+volumes:
+  ghost_relay_data:

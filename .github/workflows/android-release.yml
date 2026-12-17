@@ -106,4 +106,6 @@ jobs:
           files: |
             dist/ghost-android.apk
             dist/SHA256SUMS-app.txt
+          prerelease: ${{ contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') || contains(github.ref_name, '-pre') }}
+          make_latest: ${{ (contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') || contains(github.ref_name, '-pre')) && 'false' || 'true' }}
           generate_release_notes: ${{ steps.check_rel.outputs.exists != 'true' }}

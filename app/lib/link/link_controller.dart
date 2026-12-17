@@ -1,0 +1,1161 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../hid/keymap.dart';
+import 'link_api.dart';
+import 'link_crypto.dart';
+import 'link_models.dart';
+
+enum LinkConnectionPhase {
+  idle,
+  waitingPeer,
+  awaitingApproval,
+  handshaking,
+  connected,
+}
+
+typedef RemoteTypeCallback = Future<({int status, String detail})> Function(
+  List<HidKeystroke> keystrokes,
+  int delayMs,
+);
+
+typedef RemoteAbortCallback = Future<void> Function();
+
+typedef DongleStatusCallback = ({
+  bool hasDongle,
+  String dongleName,
+  bool usbReady,
+  String defaultLayout,
+}) Function();
+
+class LinkController extends ChangeNotifier {
+  LinkController({
+    LinkApiClient? api,
+    FlutterSecureStorage? secureStorage,
+    required this.onRemoteTypeKeystrokes,
+    required this.onRemoteAbort,
+    required this.readDongleStatus,
+  })  : _api = api ?? LinkApiClient(),
+        _secureStorage = secureStorage ?? const FlutterSecureStorage();
+
+  static const _prefServerUrl = 'ghost_link_server_url';
+  static const _prefGuestName = 'ghost_link_guest_name';
+  static const _secureAuthTokenKey = 'ghost_link_auth_token_v1';
+
+  final LinkApiClient _api;
+  final FlutterSecureStorage _secureStorage;
+  final RemoteTypeCallback onRemoteTypeKeystrokes;
+  final RemoteAbortCallback onRemoteAbort;
+  final DongleStatusCallback readDongleStatus;
+
+  LinkIdentity? _identity;
+  LinkIdentity? get identity => _identity;
+
+  String _serverUrl = '';
+  String get serverUrl => _serverUrl;
+
+  String _guestDisplayName = 'GHOST Guest';
+  String get guestDisplayName => _guestDisplayName;
+
+  String? _authToken;
+  LinkUser? _currentUser;
+  LinkUser? get currentUser => _currentUser;
+  bool get isSignedIn => _authToken != null && _currentUser != null;
+
+  LinkHealthInfo? _healthInfo;
+  LinkHealthInfo? get healthInfo => _healthInfo;
+
+  List<LinkFriend> _friends = const [];
+  List<LinkFriend> get friends => _friends;
+
+  List<LinkFriendRequest> _incomingRequests = const [];
+  List<LinkFriendRequest> get incomingRequests => _incomingRequests;
+
+  List<LinkFriendRequest> _outgoingRequests = const [];
+  List<LinkFriendRequest> get outgoingRequests => _outgoingRequests;
+
+  bool _friendHostingEnabled = false;
+  bool get friendHostingEnabled => _friendHostingEnabled;
+
+  WebSocket? _inboxWs;
+  StreamSubscription<dynamic>? _inboxSub;
+  Timer? _inboxReconnectTimer;
+  bool _inboxConnecting = false;
+  bool _disposed = false;
+
+  // Active E2EE session state (either Host or Client)
+  LinkConnectionPhase _phase = LinkConnectionPhase.idle;
+  LinkConnectionPhase get phase => _phase;
+
+  LinkRole? _activeRole;
+  LinkRole? get activeRole => _activeRole;
+
+  String? _activeSessionId;
+  String? get activeSessionId => _activeSessionId;
+  String? _activeSessionToken;
+  String? _activePeerName;
+  String? get activePeerName => _activePeerName;
+  String? _activeExpectedPeerPubKey;
+  bool _activeSessionApproved = false;
+  bool get activeSessionApproved => _activeSessionApproved;
+  bool _activeIsGuest = false;
+  bool get activeIsGuest => _activeIsGuest;
+
+  LinkRoomCreated? _activeRoom;
+  LinkRoomCreated? get activeRoom => _activeRoom;
+
+  LinkE2eeSession? _e2ee;
+  String? get sessionSas => _e2ee?.sessionSas;
+  bool get isSessionE2eeReady => _e2ee?.isReady ?? false;
+
+  LinkCapabilities? _remoteCapabilities;
+  LinkCapabilities? get remoteCapabilities => _remoteCapabilities;
+
+  int _blindPacketsTyped = 0;
+  int get blindPacketsTyped => _blindPacketsTyped;
+
+  String? _lastError;
+  String? get lastError => _lastError;
+
+  bool _busy = false;
+  bool get busy => _busy;
+
+  WebSocket? _sessionWs;
+  StreamSubscription<dynamic>? _sessionSub;
+  Timer? _hostAutoExpireTimer;
+
+  Completer<({String status, LinkSessionInfo? updated})>? _pendingFriendApproval;
+  final Map<int, Completer<({int status, String detail})>> _pendingAcks = {};
+
+  final StreamController<LinkIncomingSessionRequest> _incomingSessionRequests =
+      StreamController<LinkIncomingSessionRequest>.broadcast();
+  Stream<LinkIncomingSessionRequest> get onIncomingRequest =>
+      _incomingSessionRequests.stream;
+
+  final StreamController<String> _statusEvents =
+      StreamController<String>.broadcast();
+  Stream<String> get onStatusEvent => _statusEvents.stream;
+
+  bool get isHostingLive =>
+      (_activeRole == LinkRole.host && _phase != LinkConnectionPhase.idle) ||
+      _friendHostingEnabled;
+
+  String? get activeDeepLinkString {
+    final room = _activeRoom;
+    final id = _identity;
+    if (room == null || id == null) return null;
+    return LinkDeepLink(
+      code: room.roomCode,
+      serverUrl: _serverUrl,
+      hostPublicKey: id.publicKeyBase64,
+    ).toUri().toString();
+  }
+
+  Future<void> init() async {
+    _identity = await LinkIdentity.loadOrCreate(secureStorage: _secureStorage);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _serverUrl = prefs.getString(_prefServerUrl) ?? '';
+      _guestDisplayName = prefs.getString(_prefGuestName) ?? 'GHOST Guest';
+    } catch (_) {}
+
+    try {
+      final tok = await _secureStorage.read(key: _secureAuthTokenKey);
+      if (tok != null && tok.trim().isNotEmpty && _serverUrl.isNotEmpty) {
+        _authToken = tok.trim();
+        await _restoreAccountSilently();
+      }
+    } catch (_) {}
+
+    notifyListeners();
+  }
+
+  Future<void> _restoreAccountSilently() async {
+    final tok = _authToken;
+    if (tok == null || _serverUrl.isEmpty) return;
+    try {
+      _currentUser = await _api.me(_serverUrl, tok);
+      await refreshFriends();
+      unawaited(_connectInboxWs());
+    } on LinkApiException catch (e) {
+      if (e.statusCode == 401) {
+        _authToken = null;
+        _currentUser = null;
+        try {
+          await _secureStorage.delete(key: _secureAuthTokenKey);
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setServerUrl(String url) async {
+    final norm = LinkApiClient.normalizeBaseUrl(url);
+    if (norm == _serverUrl) return;
+    _serverUrl = norm;
+    _healthInfo = null;
+    _lastError = null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefServerUrl, norm);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> setGuestDisplayName(String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return;
+    _guestDisplayName = trimmed;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefGuestName, trimmed);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<LinkHealthInfo> testConnection([String? overrideUrl]) async {
+    final target = LinkApiClient.normalizeBaseUrl(overrideUrl ?? _serverUrl);
+    _lastError = null;
+    final info = await _api.health(target);
+    _healthInfo = info;
+    if (overrideUrl != null && target != _serverUrl) {
+      await setServerUrl(target);
+    } else {
+      notifyListeners();
+    }
+    return info;
+  }
+
+  Future<void> register({
+    required String name,
+    required String email,
+    required String password,
+  }) async {
+    final id = _identity ??= await LinkIdentity.loadOrCreate(
+      secureStorage: _secureStorage,
+    );
+    _setBusy(true);
+    try {
+      final res = await _api.register(
+        _serverUrl,
+        name: name.trim(),
+        email: email.trim(),
+        password: password,
+        publicKey: id.publicKeyBase64,
+      );
+      _authToken = res.token;
+      _currentUser = res.user;
+      await _secureStorage.write(key: _secureAuthTokenKey, value: res.token);
+      await refreshFriends();
+      unawaited(_connectInboxWs());
+    } finally {
+      _setBusy(false);
+    }
+  }
+
+  Future<void> login({
+    required String email,
+    required String password,
+  }) async {
+    final id = _identity ??= await LinkIdentity.loadOrCreate(
+      secureStorage: _secureStorage,
+    );
+    _setBusy(true);
+    try {
+      final res = await _api.login(
+        _serverUrl,
+        email: email.trim(),
+        password: password,
+        publicKey: id.publicKeyBase64,
+      );
+      _authToken = res.token;
+      _currentUser = res.user;
+      await _secureStorage.write(key: _secureAuthTokenKey, value: res.token);
+      await refreshFriends();
+      unawaited(_connectInboxWs());
+    } finally {
+      _setBusy(false);
+    }
+  }
+
+  Future<void> logout() async {
+    final tok = _authToken;
+    _friendHostingEnabled = false;
+    await _closeInboxWs();
+    await disconnectActiveSession();
+    _authToken = null;
+    _currentUser = null;
+    _friends = const [];
+    _incomingRequests = const [];
+    _outgoingRequests = const [];
+    try {
+      await _secureStorage.delete(key: _secureAuthTokenKey);
+    } catch (_) {}
+    if (tok != null && _serverUrl.isNotEmpty) {
+      unawaited(_api.logout(_serverUrl, tok).catchError((_) {}));
+    }
+    notifyListeners();
+  }
+
+  Future<void> refreshFriends() async {
+    final tok = _authToken;
+    if (tok == null || _serverUrl.isEmpty) return;
+    final res = await _api.listFriends(_serverUrl, tok);
+    _friends = res.friends;
+    _incomingRequests = res.incoming;
+    _outgoingRequests = res.outgoing;
+    notifyListeners();
+  }
+
+  Future<String> sendFriendRequest(String email) async {
+    final tok = _authToken;
+    if (tok == null) throw StateError('Sign in first');
+    final res = await _api.sendFriendRequest(_serverUrl, tok, email.trim());
+    await refreshFriends();
+    return res.status;
+  }
+
+  Future<void> acceptFriendRequest(String friendshipId) async {
+    final tok = _authToken;
+    if (tok == null) throw StateError('Sign in first');
+    await _api.acceptFriendRequest(_serverUrl, tok, friendshipId);
+    await refreshFriends();
+  }
+
+  Future<void> removeFriend(String friendshipId) async {
+    final tok = _authToken;
+    if (tok == null) throw StateError('Sign in first');
+    await _api.deleteFriend(_serverUrl, tok, friendshipId);
+    await refreshFriends();
+  }
+
+  Future<void> setFriendAlwaysAllow(String friendshipId, bool alwaysAllow) async {
+    final tok = _authToken;
+    if (tok == null) throw StateError('Sign in first');
+    await _api.updateFriendPermissions(
+      _serverUrl,
+      tok,
+      friendshipId,
+      alwaysAllow: alwaysAllow,
+      scopes: const ['type'],
+    );
+    await refreshFriends();
+  }
+
+  Future<void> setFriendHostingEnabled(bool enabled) async {
+    if (enabled && !isSignedIn) {
+      throw StateError('Sign in to host for friends');
+    }
+    if (enabled) {
+      final st = readDongleStatus();
+      if (!st.hasDongle) {
+        throw StateError('Connect a GHOST Dongle first');
+      }
+    }
+    _friendHostingEnabled = enabled;
+    if (enabled) {
+      await _connectInboxWs();
+    }
+    sendPresenceUpdate();
+    notifyListeners();
+  }
+
+  void sendPresenceUpdate() {
+    final ws = _inboxWs;
+    if (ws == null) return;
+    final st = readDongleStatus();
+    final effectiveHosting = _friendHostingEnabled && st.hasDongle;
+    try {
+      ws.add(jsonEncode({
+        't': 'presence',
+        'hosting': effectiveHosting,
+        if (effectiveHosting) 'dongleName': st.dongleName,
+      }));
+    } catch (_) {}
+  }
+
+  /// Notifies remote client (if currently hosting) when dongle BLE/USB status changes.
+  void notifyLocalDongleChanged() {
+    sendPresenceUpdate();
+    if (_activeRole == LinkRole.host &&
+        _phase == LinkConnectionPhase.connected &&
+        (_e2ee?.isReady ?? false)) {
+      unawaited(_sendCapabilitiesFrame());
+    }
+  }
+
+  Future<void> _connectInboxWs() async {
+    final tok = _authToken;
+    if (_disposed || tok == null || _serverUrl.isEmpty || _inboxConnecting) {
+      return;
+    }
+    if (_inboxWs != null) return;
+    _inboxConnecting = true;
+    try {
+      final ws = await _api.connectInboxWs(_serverUrl, tok);
+      if (_disposed || _authToken != tok) {
+        unawaited(ws.close());
+        return;
+      }
+      _inboxWs = ws;
+      _inboxSub = ws.listen(
+        _onInboxMessage,
+        onDone: _handleInboxClosed,
+        onError: (_) => _handleInboxClosed(),
+      );
+      sendPresenceUpdate();
+    } catch (_) {
+      _scheduleInboxReconnect();
+    } finally {
+      _inboxConnecting = false;
+    }
+  }
+
+  void _handleInboxClosed() {
+    _inboxSub?.cancel();
+    _inboxSub = null;
+    _inboxWs = null;
+    if (!_disposed && _authToken != null) {
+      _scheduleInboxReconnect();
+    }
+  }
+
+  void _scheduleInboxReconnect() {
+    _inboxReconnectTimer?.cancel();
+    if (_disposed || _authToken == null) return;
+    _inboxReconnectTimer = Timer(const Duration(seconds: 6), () {
+      unawaited(_connectInboxWs());
+    });
+  }
+
+  Future<void> _closeInboxWs() async {
+    _inboxReconnectTimer?.cancel();
+    _inboxReconnectTimer = null;
+    await _inboxSub?.cancel();
+    _inboxSub = null;
+    try {
+      await _inboxWs?.close();
+    } catch (_) {}
+    _inboxWs = null;
+  }
+
+  void _onInboxMessage(dynamic raw) {
+    if (raw is! String) return;
+    Map<String, dynamic> msg;
+    try {
+      msg = jsonDecode(raw) as Map<String, dynamic>;
+    } catch (_) {
+      return;
+    }
+    final t = msg['t'] as String?;
+    switch (t) {
+      case 'friend_update':
+        unawaited(refreshFriends().catchError((_) {}));
+        break;
+      case 'session_request':
+        final sid = (msg['sessionId'] as String?) ?? '';
+        final peerName = (msg['clientName'] as String?) ?? 'Friend';
+        final peerEmail = msg['clientEmail'] as String?;
+        final peerPk = (msg['clientPublicKey'] as String?) ?? '';
+        final scopes = (msg['scopes'] as List<dynamic>? ?? const ['type'])
+            .map((e) => e.toString())
+            .toList();
+        if (sid.isNotEmpty) {
+          _incomingSessionRequests.add(
+            LinkIncomingSessionRequest(
+              sessionId: sid,
+              peerName: peerName,
+              peerEmail: peerEmail,
+              peerPublicKey: peerPk,
+              scopes: scopes,
+              isGuest: false,
+            ),
+          );
+        }
+        break;
+      case 'session_auto_approved':
+        final sid = (msg['sessionId'] as String?) ?? '';
+        final peerName = (msg['clientName'] as String?) ?? 'Trusted Friend';
+        final peerPk = (msg['clientPublicKey'] as String?) ?? '';
+        if (sid.isNotEmpty && _friendHostingEnabled && readDongleStatus().hasDongle) {
+          unawaited(_acceptAndHostFriendSession(
+            sessionId: sid,
+            peerName: peerName,
+            expectedPeerPubKey: peerPk,
+            autoApproved: true,
+          ));
+        }
+        break;
+      case 'session_approved':
+        final sid = (msg['sessionId'] as String?) ?? '';
+        if (_activeSessionId == sid &&
+            _pendingFriendApproval != null &&
+            !_pendingFriendApproval!.isCompleted) {
+          _pendingFriendApproval!.complete((status: 'approved', updated: null));
+        }
+        break;
+      case 'session_denied':
+        final sid = (msg['sessionId'] as String?) ?? '';
+        if (_activeSessionId == sid &&
+            _pendingFriendApproval != null &&
+            !_pendingFriendApproval!.isCompleted) {
+          _pendingFriendApproval!.complete((status: 'denied', updated: null));
+        }
+        break;
+      case 'session_revoked':
+        final sid = (msg['sessionId'] as String?) ?? '';
+        if (_activeSessionId == sid) {
+          _statusEvents.add('Remote session revoked by peer');
+          unawaited(_teardownActiveSession(notifyServer: false));
+        }
+        break;
+    }
+  }
+
+  /// Host responds to a pending Friend or Guest approval request.
+  Future<void> respondToIncomingRequest(
+    LinkIncomingSessionRequest req, {
+    required bool approve,
+  }) async {
+    if (req.isGuest) {
+      if (_activeSessionId != req.sessionId || _activeRole != LinkRole.host) {
+        return;
+      }
+      if (!approve) {
+        await disconnectActiveSession();
+        return;
+      }
+      _activeSessionApproved = true;
+      _phase = LinkConnectionPhase.connected;
+      notifyListeners();
+      await _sendCapabilitiesFrame();
+      return;
+    }
+
+    final tok = _authToken;
+    if (tok == null) return;
+    await _api.respondSession(_serverUrl, tok, req.sessionId, approve: approve);
+    if (approve) {
+      await _acceptAndHostFriendSession(
+        sessionId: req.sessionId,
+        peerName: req.peerName,
+        expectedPeerPubKey: req.peerPublicKey,
+        autoApproved: false,
+      );
+    }
+  }
+
+  Future<void> _acceptAndHostFriendSession({
+    required String sessionId,
+    required String peerName,
+    required String expectedPeerPubKey,
+    required bool autoApproved,
+  }) async {
+    final tok = _authToken;
+    if (tok == null) return;
+    await _teardownActiveSession(notifyServer: true);
+    final id = _identity ??= await LinkIdentity.loadOrCreate(
+      secureStorage: _secureStorage,
+    );
+    _activeRole = LinkRole.host;
+    _activeSessionId = sessionId;
+    _activeSessionToken = tok;
+    _activePeerName = peerName;
+    _activeExpectedPeerPubKey = expectedPeerPubKey;
+    _activeSessionApproved = true;
+    _activeIsGuest = false;
+    _blindPacketsTyped = 0;
+    _phase = LinkConnectionPhase.handshaking;
+    _e2ee = await LinkE2eeSession.create(
+      sessionId: sessionId,
+      role: LinkRole.host,
+      identity: id,
+    );
+    notifyListeners();
+
+    await _connectSessionWs(sessionId: sessionId, token: tok, role: 'host');
+    _statusEvents.add(
+      autoApproved
+          ? 'Trusted friend $peerName connected automatically'
+          : 'Connected with $peerName',
+    );
+  }
+
+  /// Creates a one-time Guest Room (no account required!) and waits on Host WS.
+  Future<LinkRoomCreated> createGuestRoom({int ttlSeconds = 900}) async {
+    final st = readDongleStatus();
+    if (!st.hasDongle) {
+      throw StateError('Connect a GHOST Dongle first');
+    }
+    if (_serverUrl.isEmpty) {
+      throw StateError('Set a GHOST Relay Server URL first');
+    }
+    final id = _identity ??= await LinkIdentity.loadOrCreate(
+      secureStorage: _secureStorage,
+    );
+    _setBusy(true);
+    try {
+      await _teardownActiveSession(notifyServer: true);
+      final hostName = _currentUser?.name ?? _guestDisplayName;
+      final room = await _api.createGuestRoom(
+        _serverUrl,
+        hostName: hostName,
+        hostPublicKey: id.publicKeyBase64,
+        ttlSeconds: ttlSeconds,
+      );
+      _activeRoom = room;
+      _activeRole = LinkRole.host;
+      _activeSessionId = room.sessionId;
+      _activeSessionToken = room.hostToken;
+      _activePeerName = null;
+      _activeExpectedPeerPubKey = null;
+      _activeSessionApproved = false;
+      _activeIsGuest = true;
+      _blindPacketsTyped = 0;
+      _phase = LinkConnectionPhase.waitingPeer;
+      _e2ee = await LinkE2eeSession.create(
+        sessionId: room.sessionId,
+        role: LinkRole.host,
+        identity: id,
+      );
+
+      _hostAutoExpireTimer?.cancel();
+      _hostAutoExpireTimer = Timer(Duration(seconds: ttlSeconds), () {
+        if (_activeSessionId == room.sessionId) {
+          _statusEvents.add('One-time link room expired');
+          unawaited(_teardownActiveSession(notifyServer: false));
+        }
+      });
+
+      await _connectSessionWs(
+        sessionId: room.sessionId,
+        token: room.hostToken,
+        role: 'host',
+      );
+      notifyListeners();
+      return room;
+    } finally {
+      _setBusy(false);
+    }
+  }
+
+  /// Client joins a one-time Guest Room (no account required!).
+  Future<void> joinGuestRoom({
+    required String codeOrUri,
+    String? guestName,
+  }) async {
+    final parsed = LinkDeepLink.tryParse(codeOrUri);
+    if (parsed == null) {
+      throw const FormatException('Invalid room code or ghost://link URI');
+    }
+    if (parsed.serverUrl != null && parsed.serverUrl!.isNotEmpty) {
+      await setServerUrl(parsed.serverUrl!);
+    }
+    if (_serverUrl.isEmpty) {
+      throw StateError('Set a GHOST Relay Server URL first');
+    }
+    if (guestName != null && guestName.trim().isNotEmpty) {
+      await setGuestDisplayName(guestName);
+    }
+    final id = _identity ??= await LinkIdentity.loadOrCreate(
+      secureStorage: _secureStorage,
+    );
+
+    _setBusy(true);
+    try {
+      await _teardownActiveSession(notifyServer: true);
+      final sess = await _api.joinGuestRoom(
+        _serverUrl,
+        roomCode: parsed.code,
+        guestName: _guestDisplayName,
+        guestPublicKey: id.publicKeyBase64,
+      );
+      _activeRole = LinkRole.client;
+      _activeSessionId = sess.sessionId;
+      _activeSessionToken = sess.token;
+      _activePeerName = sess.peerName;
+      _activeExpectedPeerPubKey = parsed.hostPublicKey ?? sess.peerPublicKey;
+      _activeSessionApproved = true;
+      _activeIsGuest = true;
+      _remoteCapabilities = null;
+      _phase = LinkConnectionPhase.handshaking;
+      _e2ee = await LinkE2eeSession.create(
+        sessionId: sess.sessionId,
+        role: LinkRole.client,
+        identity: id,
+      );
+      notifyListeners();
+
+      await _connectSessionWs(
+        sessionId: sess.sessionId,
+        token: sess.token,
+        role: 'client',
+      );
+    } finally {
+      _setBusy(false);
+    }
+  }
+
+  /// Client connects to a friend's GHOST Dongle.
+  Future<void> connectToFriend(LinkFriend friend) async {
+    final tok = _authToken;
+    if (tok == null) throw StateError('Sign in first');
+    final id = _identity ??= await LinkIdentity.loadOrCreate(
+      secureStorage: _secureStorage,
+    );
+
+    _setBusy(true);
+    try {
+      await _teardownActiveSession(notifyServer: true);
+      await _connectInboxWs();
+
+      final sess = await _api.createFriendSession(
+        _serverUrl,
+        tok,
+        hostUserId: friend.userId,
+        scopes: const ['type'],
+      );
+
+      _activeRole = LinkRole.client;
+      _activeSessionId = sess.sessionId;
+      _activeSessionToken = sess.clientToken;
+      _activePeerName = friend.name;
+      _activeExpectedPeerPubKey = friend.publicKey;
+      _activeSessionApproved = sess.autoApproved;
+      _activeIsGuest = false;
+      _remoteCapabilities = null;
+      _e2ee = await LinkE2eeSession.create(
+        sessionId: sess.sessionId,
+        role: LinkRole.client,
+        identity: id,
+      );
+
+      if (!sess.autoApproved) {
+        _phase = LinkConnectionPhase.awaitingApproval;
+        notifyListeners();
+        final waiter = Completer<({String status, LinkSessionInfo? updated})>();
+        _pendingFriendApproval = waiter;
+        final result = await waiter.future.timeout(
+          const Duration(seconds: 60),
+          onTimeout: () => (status: 'timeout', updated: null),
+        );
+        _pendingFriendApproval = null;
+        if (_activeSessionId != sess.sessionId) {
+          throw StateError('Connection cancelled');
+        }
+        if (result.status != 'approved') {
+          await disconnectActiveSession();
+          throw StateError(
+            result.status == 'denied'
+                ? '${friend.name} denied the request'
+                : 'Request timed out waiting for ${friend.name}',
+          );
+        }
+      }
+
+      _activeSessionApproved = true;
+      _phase = LinkConnectionPhase.handshaking;
+      notifyListeners();
+
+      await _connectSessionWs(
+        sessionId: sess.sessionId,
+        token: sess.clientToken,
+        role: 'client',
+      );
+    } finally {
+      _setBusy(false);
+    }
+  }
+
+  Future<void> _connectSessionWs({
+    required String sessionId,
+    required String token,
+    required String role,
+  }) async {
+    final ws = await _api.connectSessionWs(
+      _serverUrl,
+      sessionId: sessionId,
+      token: token,
+      role: role,
+    );
+    if (_activeSessionId != sessionId) {
+      unawaited(ws.close());
+      return;
+    }
+    _sessionWs = ws;
+    _sessionSub = ws.listen(
+      (raw) => unawaited(_onSessionWsMessage(raw)),
+      onDone: () {
+        if (_activeSessionId == sessionId) {
+          _statusEvents.add('Remote tunnel closed');
+          unawaited(_teardownActiveSession(notifyServer: false));
+        }
+      },
+      onError: (_) {
+        if (_activeSessionId == sessionId) {
+          _statusEvents.add('Remote tunnel disconnected');
+          unawaited(_teardownActiveSession(notifyServer: false));
+        }
+      },
+    );
+
+    final hello = await _e2ee!.buildHelloEnvelope();
+    ws.add(jsonEncode(hello));
+  }
+
+  Future<void> _onSessionWsMessage(dynamic raw) async {
+    if (raw is! String) return;
+    Map<String, dynamic> msg;
+    try {
+      msg = jsonDecode(raw) as Map<String, dynamic>;
+    } catch (_) {
+      return;
+    }
+
+    final t = msg['t'] as String?;
+    switch (t) {
+      case 'guest_claimed':
+        final guestName = (msg['guestName'] as String?) ?? 'Guest';
+        final guestPk = (msg['guestPublicKey'] as String?) ?? '';
+        _activePeerName = guestName;
+        if (guestPk.isNotEmpty) {
+          _activeExpectedPeerPubKey = guestPk;
+        }
+        if (_phase == LinkConnectionPhase.waitingPeer) {
+          _phase = LinkConnectionPhase.handshaking;
+        }
+        notifyListeners();
+        break;
+      case 'peer_left':
+        _statusEvents.add('Peer disconnected from tunnel');
+        if (_activeRole == LinkRole.client) {
+          await _teardownActiveSession(notifyServer: false);
+        }
+        break;
+      case 'session_revoked':
+        _statusEvents.add('Session revoked');
+        await _teardownActiveSession(notifyServer: false);
+        break;
+      case 'e2ee_hello':
+        await _handlePeerHello(msg);
+        break;
+      case 'e2ee_frame':
+        await _handleEncryptedFrame(msg);
+        break;
+    }
+  }
+
+  Future<void> _handlePeerHello(Map<String, dynamic> envelope) async {
+    final e2ee = _e2ee;
+    if (e2ee == null) return;
+    try {
+      final sas = await e2ee.processPeerHello(
+        envelope,
+        expectedPeerPublicKey: _activeExpectedPeerPubKey,
+      );
+      if (_activeRole == LinkRole.host && _activeIsGuest && !_activeSessionApproved) {
+        _phase = LinkConnectionPhase.awaitingApproval;
+        notifyListeners();
+        _incomingSessionRequests.add(
+          LinkIncomingSessionRequest(
+            sessionId: _activeSessionId ?? '',
+            peerName: _activePeerName ?? 'One-Time Guest',
+            peerPublicKey: e2ee.peerIdentityPublicKey ?? '',
+            scopes: const ['type'],
+            isGuest: true,
+            sasCode: sas,
+          ),
+        );
+      } else {
+        _activeSessionApproved = true;
+        _phase = LinkConnectionPhase.connected;
+        notifyListeners();
+        if (_activeRole == LinkRole.host) {
+          await _sendCapabilitiesFrame();
+        }
+      }
+    } catch (e) {
+      _lastError = 'E2EE verification failed: $e';
+      _statusEvents.add(_lastError!);
+      await disconnectActiveSession();
+    }
+  }
+
+  Future<void> _sendCapabilitiesFrame() async {
+    final e2ee = _e2ee;
+    final ws = _sessionWs;
+    if (e2ee == null || !e2ee.isReady || ws == null) return;
+    final st = readDongleStatus();
+    final caps = LinkCapabilities(
+      version: 1,
+      scopes: st.hasDongle ? const ['type'] : const [],
+      dongleName: st.dongleName,
+      usbReady: st.usbReady,
+      defaultLayout: st.defaultLayout,
+    );
+    final payload = LinkE2eeSession.encodeCapabilities(caps);
+    try {
+      final env = await e2ee.encryptEnvelope(LinkMsgType.capabilities, payload);
+      ws.add(jsonEncode(env));
+    } finally {
+      zeroizeBytes(payload);
+    }
+  }
+
+  Future<void> _handleEncryptedFrame(Map<String, dynamic> envelope) async {
+    final e2ee = _e2ee;
+    if (e2ee == null || !e2ee.isReady) return;
+
+    Uint8List? decryptedPayload;
+    try {
+      final res = await e2ee.decryptEnvelope(envelope);
+      decryptedPayload = res.payload;
+
+      if (_activeRole == LinkRole.host) {
+        await _dispatchHostCommand(
+          msgType: res.msgType,
+          counter: res.counter,
+          payload: decryptedPayload,
+        );
+      } else {
+        _dispatchClientMessage(
+          msgType: res.msgType,
+          payload: decryptedPayload,
+        );
+      }
+    } catch (e) {
+      _lastError = 'Decryption error: $e';
+    } finally {
+      if (decryptedPayload != null) {
+        zeroizeBytes(decryptedPayload);
+      }
+    }
+  }
+
+  Future<void> _dispatchHostCommand({
+    required int msgType,
+    required int counter,
+    required Uint8List payload,
+  }) async {
+    switch (msgType) {
+      case LinkMsgType.typeKeystrokes:
+        if (!_activeSessionApproved) {
+          await _sendAck(counter, LinkAckStatus.denied, 'Awaiting host approval');
+          return;
+        }
+        try {
+          final parsed = LinkE2eeSession.decodeTypeKeystrokes(payload);
+          final res = await onRemoteTypeKeystrokes(
+            parsed.keystrokes,
+            parsed.delayMs,
+          );
+          if (res.status == LinkAckStatus.ok) {
+            _blindPacketsTyped += 1;
+            notifyListeners();
+          }
+          await _sendAck(counter, res.status, res.detail);
+        } catch (e) {
+          await _sendAck(counter, LinkAckStatus.error, e.toString());
+        }
+        break;
+      case LinkMsgType.abortTyping:
+        if (_activeSessionApproved) {
+          await onRemoteAbort();
+        }
+        await _sendAck(counter, LinkAckStatus.ok, 'Aborted');
+        break;
+      case LinkMsgType.ping:
+        await _sendAck(counter, LinkAckStatus.ok, 'pong');
+        break;
+      case LinkMsgType.close:
+        _statusEvents.add('Remote peer disconnected');
+        await _teardownActiveSession(notifyServer: false);
+        break;
+    }
+  }
+
+  void _dispatchClientMessage({
+    required int msgType,
+    required Uint8List payload,
+  }) {
+    switch (msgType) {
+      case LinkMsgType.capabilities:
+        try {
+          _remoteCapabilities = LinkE2eeSession.decodeCapabilities(payload);
+          notifyListeners();
+        } catch (_) {}
+        break;
+      case LinkMsgType.ack:
+        try {
+          final ack = LinkE2eeSession.decodeAck(payload);
+          final c = _pendingAcks.remove(ack.reqCounter);
+          if (c != null && !c.isCompleted) {
+            c.complete((status: ack.status, detail: ack.detail));
+          }
+        } catch (_) {}
+        break;
+      case LinkMsgType.close:
+        _statusEvents.add('Host ended the session');
+        unawaited(_teardownActiveSession(notifyServer: false));
+        break;
+    }
+  }
+
+  Future<void> _sendAck(int reqCounter, int status, String detail) async {
+    final e2ee = _e2ee;
+    final ws = _sessionWs;
+    if (e2ee == null || !e2ee.isReady || ws == null) return;
+    final payload = LinkE2eeSession.encodeAck(reqCounter, status, detail);
+    try {
+      final env = await e2ee.encryptEnvelope(LinkMsgType.ack, payload);
+      ws.add(jsonEncode(env));
+    } finally {
+      zeroizeBytes(payload);
+    }
+  }
+
+  Future<({int status, String detail})> sendRemoteKeystrokes(
+    List<HidKeystroke> keystrokes, {
+    required int delayMs,
+  }) async {
+    final e2ee = _e2ee;
+    final ws = _sessionWs;
+    if (_activeRole != LinkRole.client ||
+        _phase != LinkConnectionPhase.connected ||
+        e2ee == null ||
+        !e2ee.isReady ||
+        ws == null) {
+      throw StateError('Remote E2EE tunnel is not connected');
+    }
+
+    final payload =
+        LinkE2eeSession.encodeTypeKeystrokes(keystrokes, delayMs: delayMs);
+    late Map<String, dynamic> env;
+    try {
+      env = await e2ee.encryptEnvelope(LinkMsgType.typeKeystrokes, payload);
+    } finally {
+      zeroizeBytes(payload);
+    }
+
+    final counter = env['counter'] as int;
+    final completer = Completer<({int status, String detail})>();
+    _pendingAcks[counter] = completer;
+    ws.add(jsonEncode(env));
+
+    return completer.future.timeout(
+      const Duration(seconds: 15),
+      onTimeout: () {
+        _pendingAcks.remove(counter);
+        throw TimeoutException('Timed out waiting for remote dongle confirmation');
+      },
+    );
+  }
+
+  Future<void> sendRemoteAbort() async {
+    final e2ee = _e2ee;
+    final ws = _sessionWs;
+    if (_activeRole != LinkRole.client ||
+        e2ee == null ||
+        !e2ee.isReady ||
+        ws == null) {
+      return;
+    }
+    final env = await e2ee.encryptEnvelope(LinkMsgType.abortTyping, Uint8List(0));
+    ws.add(jsonEncode(env));
+  }
+
+  Future<void> disconnectActiveSession() async {
+    await _teardownActiveSession(notifyServer: true);
+  }
+
+  Future<void> _teardownActiveSession({required bool notifyServer}) async {
+    _hostAutoExpireTimer?.cancel();
+    _hostAutoExpireTimer = null;
+
+    if (_pendingFriendApproval != null && !_pendingFriendApproval!.isCompleted) {
+      _pendingFriendApproval!.complete((status: 'cancelled', updated: null));
+      _pendingFriendApproval = null;
+    }
+
+    for (final c in _pendingAcks.values) {
+      if (!c.isCompleted) {
+        c.completeError(StateError('Session closed'));
+      }
+    }
+    _pendingAcks.clear();
+
+    final sid = _activeSessionId;
+    final sTok = _activeSessionToken;
+    final e2ee = _e2ee;
+    final ws = _sessionWs;
+
+    if (notifyServer && ws != null && e2ee != null && e2ee.isReady) {
+      try {
+        final closeEnv =
+            await e2ee.encryptEnvelope(LinkMsgType.close, Uint8List(0));
+        ws.add(jsonEncode(closeEnv));
+      } catch (_) {}
+    }
+
+    await _sessionSub?.cancel();
+    _sessionSub = null;
+    try {
+      await ws?.close();
+    } catch (_) {}
+    _sessionWs = null;
+
+    e2ee?.dispose();
+    _e2ee = null;
+
+    if (notifyServer && sid != null && _serverUrl.isNotEmpty) {
+      unawaited(
+        _api
+            .revokeSession(
+              _serverUrl,
+              sid,
+              bearerToken: _authToken,
+              sessionToken: sTok,
+            )
+            .catchError((_) {}),
+      );
+    }
+
+    _activeRole = null;
+    _activeSessionId = null;
+    _activeSessionToken = null;
+    _activePeerName = null;
+    _activeExpectedPeerPubKey = null;
+    _activeSessionApproved = false;
+    _activeIsGuest = false;
+    _activeRoom = null;
+    _remoteCapabilities = null;
+    _blindPacketsTyped = 0;
+    _phase = LinkConnectionPhase.idle;
+    notifyListeners();
+  }
+
+  void _setBusy(bool value) {
+    _busy = value;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _inboxReconnectTimer?.cancel();
+    _hostAutoExpireTimer?.cancel();
+    unawaited(_teardownActiveSession(notifyServer: false));
+    unawaited(_closeInboxWs());
+    _incomingSessionRequests.close();
+    _statusEvents.close();
+    super.dispose();
+  }
+}
+
+extension on LinkSessionInfo {
+  String get clientToken => token;
+}

@@ -1,0 +1,319 @@
+class LinkUser {
+  const LinkUser({
+    required this.id,
+    required this.name,
+    required this.email,
+    required this.publicKey,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String name;
+  final String email;
+  final String publicKey;
+  final int createdAt;
+
+  factory LinkUser.fromJson(Map<String, dynamic> json) {
+    return LinkUser(
+      id: (json['id'] as String?) ?? '',
+      name: (json['name'] as String?) ?? '',
+      email: (json['email'] as String?) ?? '',
+      publicKey: (json['publicKey'] as String?) ?? '',
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class LinkFriend {
+  const LinkFriend({
+    required this.friendshipId,
+    required this.userId,
+    required this.name,
+    required this.email,
+    required this.publicKey,
+    required this.iAllowThem,
+    required this.myScopesForThem,
+    required this.theyAllowMe,
+    required this.theirScopesForMe,
+    required this.online,
+    required this.hosting,
+    this.hostingDongleName,
+  });
+
+  final String friendshipId;
+  final String userId;
+  final String name;
+  final String email;
+  final String publicKey;
+  final bool iAllowThem;
+  final List<String> myScopesForThem;
+  final bool theyAllowMe;
+  final List<String> theirScopesForMe;
+  final bool online;
+  final bool hosting;
+  final String? hostingDongleName;
+
+  factory LinkFriend.fromJson(Map<String, dynamic> json) {
+    return LinkFriend(
+      friendshipId: (json['friendshipId'] as String?) ?? '',
+      userId: (json['userId'] as String?) ?? '',
+      name: (json['name'] as String?) ?? '',
+      email: (json['email'] as String?) ?? '',
+      publicKey: (json['publicKey'] as String?) ?? '',
+      iAllowThem: (json['iAllowThem'] as bool?) ?? false,
+      myScopesForThem: (json['myScopesForThem'] as List<dynamic>? ?? const ['type'])
+          .map((e) => e.toString())
+          .toList(),
+      theyAllowMe: (json['theyAllowMe'] as bool?) ?? false,
+      theirScopesForMe: (json['theirScopesForMe'] as List<dynamic>? ?? const ['type'])
+          .map((e) => e.toString())
+          .toList(),
+      online: (json['online'] as bool?) ?? false,
+      hosting: (json['hosting'] as bool?) ?? false,
+      hostingDongleName: json['hostingDongleName'] as String?,
+    );
+  }
+}
+
+class LinkFriendRequest {
+  const LinkFriendRequest({
+    required this.friendshipId,
+    required this.userId,
+    required this.name,
+    required this.email,
+    required this.publicKey,
+    required this.createdAt,
+  });
+
+  final String friendshipId;
+  final String userId;
+  final String name;
+  final String email;
+  final String publicKey;
+  final int createdAt;
+
+  factory LinkFriendRequest.fromJson(Map<String, dynamic> json) {
+    return LinkFriendRequest(
+      friendshipId: (json['friendshipId'] as String?) ?? '',
+      userId: (json['userId'] as String?) ?? '',
+      name: (json['name'] as String?) ?? '',
+      email: (json['email'] as String?) ?? '',
+      publicKey: (json['publicKey'] as String?) ?? '',
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class LinkRoomCreated {
+  const LinkRoomCreated({
+    required this.roomCode,
+    required this.sessionId,
+    required this.hostToken,
+    required this.expiresAt,
+    required this.scopes,
+  });
+
+  final String roomCode;
+  final String sessionId;
+  final String hostToken;
+  final int expiresAt;
+  final List<String> scopes;
+
+  factory LinkRoomCreated.fromJson(Map<String, dynamic> json) {
+    return LinkRoomCreated(
+      roomCode: (json['roomCode'] as String?) ?? '',
+      sessionId: (json['sessionId'] as String?) ?? '',
+      hostToken: (json['hostToken'] as String?) ?? '',
+      expiresAt: (json['expiresAt'] as num?)?.toInt() ?? 0,
+      scopes: (json['scopes'] as List<dynamic>? ?? const ['type'])
+          .map((e) => e.toString())
+          .toList(),
+    );
+  }
+}
+
+class LinkSessionInfo {
+  const LinkSessionInfo({
+    required this.sessionId,
+    required this.status,
+    required this.autoApproved,
+    required this.token,
+    required this.peerName,
+    required this.peerPublicKey,
+    required this.scopes,
+    required this.expiresAt,
+    this.isGuestRoom = false,
+  });
+
+  final String sessionId;
+  final String status;
+  final bool autoApproved;
+  final String token;
+  final String peerName;
+  final String peerPublicKey;
+  final List<String> scopes;
+  final int expiresAt;
+  final bool isGuestRoom;
+
+  factory LinkSessionInfo.fromFriendResp(Map<String, dynamic> json) {
+    return LinkSessionInfo(
+      sessionId: (json['sessionId'] as String?) ?? '',
+      status: (json['status'] as String?) ?? 'pending',
+      autoApproved: (json['autoApproved'] as bool?) ?? false,
+      token: (json['clientToken'] as String?) ?? '',
+      peerName: (json['hostName'] as String?) ?? '',
+      peerPublicKey: (json['hostPublicKey'] as String?) ?? '',
+      scopes: (json['scopes'] as List<dynamic>? ?? const ['type'])
+          .map((e) => e.toString())
+          .toList(),
+      expiresAt: (json['expiresAt'] as num?)?.toInt() ?? 0,
+      isGuestRoom: false,
+    );
+  }
+
+  factory LinkSessionInfo.fromJoinResp(Map<String, dynamic> json) {
+    return LinkSessionInfo(
+      sessionId: (json['sessionId'] as String?) ?? '',
+      status: 'approved',
+      autoApproved: false,
+      token: (json['guestToken'] as String?) ?? '',
+      peerName: (json['hostName'] as String?) ?? '',
+      peerPublicKey: (json['hostPublicKey'] as String?) ?? '',
+      scopes: (json['scopes'] as List<dynamic>? ?? const ['type'])
+          .map((e) => e.toString())
+          .toList(),
+      expiresAt: (json['expiresAt'] as num?)?.toInt() ?? 0,
+      isGuestRoom: true,
+    );
+  }
+}
+
+class LinkIncomingSessionRequest {
+  const LinkIncomingSessionRequest({
+    required this.sessionId,
+    required this.peerName,
+    required this.peerPublicKey,
+    required this.scopes,
+    required this.isGuest,
+    this.peerEmail,
+    this.sasCode,
+  });
+
+  final String sessionId;
+  final String peerName;
+  final String peerPublicKey;
+  final List<String> scopes;
+  final bool isGuest;
+  final String? peerEmail;
+  final String? sasCode;
+}
+
+class LinkCapabilities {
+  const LinkCapabilities({
+    required this.version,
+    required this.scopes,
+    required this.dongleName,
+    required this.usbReady,
+    required this.defaultLayout,
+  });
+
+  final int version;
+  final List<String> scopes;
+  final String dongleName;
+  final bool usbReady;
+  final String defaultLayout;
+
+  Map<String, dynamic> toJson() => {
+        'v': version,
+        'scopes': scopes,
+        'dongleName': dongleName,
+        'usbReady': usbReady,
+        'defaultLayout': defaultLayout,
+      };
+
+  factory LinkCapabilities.fromJson(Map<String, dynamic> json) {
+    return LinkCapabilities(
+      version: (json['v'] as num?)?.toInt() ?? 1,
+      scopes: (json['scopes'] as List<dynamic>? ?? const ['type'])
+          .map((e) => e.toString())
+          .toList(),
+      dongleName: (json['dongleName'] as String?) ?? 'GHOST Dongle',
+      usbReady: (json['usbReady'] as bool?) ?? false,
+      defaultLayout: (json['defaultLayout'] as String?) ?? 'us',
+    );
+  }
+}
+
+class LinkHealthInfo {
+  const LinkHealthInfo({
+    required this.ok,
+    required this.server,
+    required this.version,
+    required this.p2pSignaling,
+  });
+
+  final bool ok;
+  final String server;
+  final String version;
+  final bool p2pSignaling;
+
+  factory LinkHealthInfo.fromJson(Map<String, dynamic> json) {
+    return LinkHealthInfo(
+      ok: (json['ok'] as bool?) ?? false,
+      server: (json['server'] as String?) ?? 'unknown',
+      version: (json['version'] as String?) ?? '0.0.0',
+      p2pSignaling: (json['p2pSignaling'] as bool?) ?? false,
+    );
+  }
+}
+
+class LinkDeepLink {
+  const LinkDeepLink({
+    required this.code,
+    this.serverUrl,
+    this.hostPublicKey,
+  });
+
+  final String code;
+  final String? serverUrl;
+  final String? hostPublicKey;
+
+  Uri toUri() {
+    final params = <String, String>{
+      'c': code,
+      if (serverUrl != null && serverUrl!.trim().isNotEmpty)
+        's': serverUrl!.trim(),
+      if (hostPublicKey != null && hostPublicKey!.trim().isNotEmpty)
+        'k': hostPublicKey!.trim(),
+    };
+    return Uri(scheme: 'ghost', host: 'link', queryParameters: params);
+  }
+
+  static String? normalizeRoomCode(String raw) {
+    final clean =
+        raw.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    if (clean.length != 8) return null;
+    return '${clean.substring(0, 4)}-${clean.substring(4, 8)}';
+  }
+
+  static LinkDeepLink? tryParse(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.startsWith('ghost://')) {
+      final uri = Uri.tryParse(trimmed);
+      if (uri == null || uri.host != 'link') return null;
+      final code = normalizeRoomCode(uri.queryParameters['c'] ?? '');
+      if (code == null) return null;
+      final server = uri.queryParameters['s']?.trim();
+      final pub = uri.queryParameters['k']?.trim();
+      return LinkDeepLink(
+        code: code,
+        serverUrl: (server != null && server.isNotEmpty) ? server : null,
+        hostPublicKey: (pub != null && pub.isNotEmpty) ? pub : null,
+      );
+    }
+    final code = normalizeRoomCode(trimmed);
+    if (code == null) return null;
+    return LinkDeepLink(code: code);
+  }
+}

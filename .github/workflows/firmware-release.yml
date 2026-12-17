@@ -66,4 +66,6 @@ jobs:
             firmware/ota_images/ghost-devkit.bin
             firmware/ota_images/ghost-s3-zero.bin
             firmware/ota_images/SHA256SUMS.txt
+          prerelease: ${{ contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') || contains(github.ref_name, '-pre') }}
+          make_latest: ${{ (contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') || contains(github.ref_name, '-pre')) && 'false' || 'true' }}
           generate_release_notes: ${{ steps.check_rel.outputs.exists != 'true' }}

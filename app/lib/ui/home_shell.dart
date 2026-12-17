@@ -2,6 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../link/link_controller.dart';
+import '../link/link_crypto.dart';
+import '../link/link_models.dart';
 import '../main.dart';
 import '../models/fido_drive.dart';
 import '../services/biometric_service.dart';
@@ -9,6 +12,7 @@ import '../services/share_bridge.dart';
 import '../services/widget_bridge.dart';
 import '../state/app_controller.dart';
 import 'files_screen.dart';
+import 'link_screen.dart';
 import 'remote_screen.dart';
 import 'send_screen.dart';
 import 'settings_screen.dart';
@@ -29,7 +33,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _selectedIndex = 0;
   StreamSubscription<String>? _widgetSub;
   StreamSubscription<String>? _shareSub;
+  StreamSubscription<String>? _deepLinkSub;
   StreamSubscription<FidoPromptEvent>? _fidoSub;
+  StreamSubscription<LinkIncomingSessionRequest>? _linkReqSub;
   BuildContext? _fidoDialogContext;
   bool _locked = false;
   bool _wasBackgrounded = false;
@@ -44,7 +50,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         (id) => widget.controller.runPresetById(id);
     _widgetSub = WidgetBridge.instance.onPresetTriggered.listen(_handleWidgetPreset);
     _shareSub = ShareBridge.instance.onSharedText.listen(_handleSharedText);
+    _deepLinkSub = ShareBridge.instance.onDeepLink.listen(_handleDeepLink);
     _fidoSub = widget.controller.onFidoPrompt.listen(_handleFidoPrompt);
+    _linkReqSub = widget.controller.link.onIncomingRequest.listen(_handleLinkRequest);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       widget.controller.startAutoConnectMonitor();
       if (_locked) {
@@ -57,6 +65,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       final shared = await ShareBridge.instance.consumePendingSharedText();
       if (shared != null && mounted) {
         _handleSharedText(shared);
+      }
+      final deepLink = await ShareBridge.instance.consumePendingDeepLink();
+      if (deepLink != null && mounted) {
+        _handleDeepLink(deepLink);
       }
     });
   }
@@ -116,8 +128,121 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     WidgetBridge.instance.silentHandler = null;
     _widgetSub?.cancel();
     _shareSub?.cancel();
+    _deepLinkSub?.cancel();
     _fidoSub?.cancel();
+    _linkReqSub?.cancel();
     super.dispose();
+  }
+
+  void _handleDeepLink(String uri) {
+    if (!mounted) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => LinkScreen(
+          controller: widget.controller,
+          initialJoinInput: uri,
+          initialTabIndex: 0,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleLinkRequest(LinkIncomingSessionRequest req) async {
+    if (!mounted) return;
+    final approve = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.hub_outlined, size: 22),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                req.isGuest
+                    ? 'Approve One-Time Guest?'
+                    : 'Remote Typing Request',
+                style: const TextStyle(fontSize: 16),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              req.peerName,
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            ),
+            if (req.peerEmail != null && req.peerEmail!.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                req.peerEmail!,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: GhostColors.textSecondary,
+                ),
+              ),
+            ],
+            if (req.sasCode != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: GhostColors.surfaceHigh,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: GhostColors.border),
+                ),
+                child: Column(
+                  children: [
+                    const Text(
+                      'Session SAS Code',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: GhostColors.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${req.sasCode!.substring(0, 3)} ${req.sasCode!.substring(3)}',
+                      style: const TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 3,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            const Text(
+              'Permission: Blind-Type text only (no FIDO2 passkeys, files, OTA, or reset). Keystrokes are never displayed on this phone.',
+              style: TextStyle(fontSize: 12, color: GhostColors.textSecondary),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Deny'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Approve'),
+          ),
+        ],
+      ),
+    );
+    if (approve != null) {
+      await widget.controller.link.respondToIncomingRequest(
+        req,
+        approve: approve,
+      );
+    }
   }
 
   void _selectTab(int idx) {
@@ -292,6 +417,14 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     );
   }
 
+  void _openLinkHub() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => LinkScreen(controller: widget.controller),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -364,6 +497,18 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                   ),
                   actions: [
                     IconButton(
+                      tooltip: 'GHOST Link (Remote)',
+                      icon: Badge(
+                        isLabelVisible: widget.controller.link.isHostingLive ||
+                            widget.controller.link.phase !=
+                                LinkConnectionPhase.idle,
+                        backgroundColor: GhostColors.ready,
+                        smallSize: 8,
+                        child: const Icon(Icons.hub_outlined),
+                      ),
+                      onPressed: _openLinkHub,
+                    ),
+                    IconButton(
                       tooltip: 'Settings',
                       icon: Badge(
                         isLabelVisible: widget.controller.hasAnyFirmwareUpdate,
@@ -376,9 +521,75 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                     const SizedBox(width: 4),
                   ],
                 ),
-                body: IndexedStack(
-                  index: safeIndex,
-                  children: pages,
+                body: Column(
+                  children: [
+                    if (widget.controller.link.activeRole == LinkRole.host &&
+                        widget.controller.link.phase !=
+                            LinkConnectionPhase.idle)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        decoration: const BoxDecoration(
+                          color: GhostColors.surfaceHigh,
+                          border: Border(
+                            bottom: BorderSide(color: GhostColors.border),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.shield_rounded,
+                              size: 16,
+                              color: GhostColors.ready,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                widget.controller.link.phase ==
+                                        LinkConnectionPhase.connected
+                                    ? 'Remote Host: ${widget.controller.link.activePeerName ?? "Peer"} · ${widget.controller.link.blindPacketsTyped} typed'
+                                    : 'GHOST Link Host active (${widget.controller.link.activeRoom?.roomCode ?? "waiting"})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                foregroundColor: GhostColors.danger,
+                                minimumSize: Size.zero,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 4,
+                                ),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () => widget.controller.link
+                                  .disconnectActiveSession(),
+                              child: const Text(
+                                'STOP',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    Expanded(
+                      child: IndexedStack(
+                        index: safeIndex,
+                        children: pages,
+                      ),
+                    ),
+                  ],
                 ),
                 bottomNavigationBar: Column(
                   mainAxisSize: MainAxisSize.min,
