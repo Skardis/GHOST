@@ -579,11 +579,11 @@ fn cbor_and_fido_drive_roundtrip() {
 
     let mut srv = ServerSession::new();
     assert!(!srv.is_client_app_compatible());
-    srv.set_client_app_version(1, 9);
-    assert!(!srv.is_client_app_compatible());
     srv.set_client_app_version(2, 0);
-    assert!(srv.is_client_app_compatible());
+    assert!(!srv.is_client_app_compatible());
     srv.set_client_app_version(2, 1);
+    assert!(srv.is_client_app_compatible());
+    srv.set_client_app_version(2, 2);
     assert!(srv.is_client_app_compatible());
 
     let sec = [0x42u8; SECTOR_SIZE];
