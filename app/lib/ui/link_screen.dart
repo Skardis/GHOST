@@ -76,7 +76,9 @@ class _LinkScreenState extends State<LinkScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
     });
-    unawaited(widget.controller.link.syncNow());
+    unawaited(
+      widget.controller.link.syncNow(minInterval: const Duration(seconds: 10)),
+    );
   }
 
   @override

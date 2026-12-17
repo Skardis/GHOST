@@ -129,9 +129,13 @@ class LinkController extends ChangeNotifier {
   bool get isInboxConnected => _inboxWs != null;
   StreamSubscription<dynamic>? _inboxSub;
   Timer? _inboxReconnectTimer;
+  Completer<bool>? _inboxPongWaiter;
   bool _inboxConnecting = false;
   bool _appInForeground = true;
   bool _syncInFlight = false;
+  DateTime? _pausedAt;
+  DateTime? _lastSyncAt;
+  DateTime? _lastNetworkEventAt;
   bool _disposed = false;
 
   // Active E2EE session state (either Host or Client)
@@ -415,6 +419,9 @@ class LinkController extends ChangeNotifier {
   Future<void> logout() async {
     final tok = _authToken;
     _pendingVerificationEmail = null;
+    _pausedAt = null;
+    _lastSyncAt = null;
+    _lastNetworkEventAt = null;
     _pendingInvitesByHostId.clear();
     _notifiedInviteIds.clear();
     _notifiedRequestIds.clear();
@@ -438,6 +445,7 @@ class LinkController extends ChangeNotifier {
     final tok = _authToken;
     if (tok == null || _serverUrl.isEmpty) return;
     final res = await _api.listFriends(_serverUrl, tok);
+    _lastSyncAt = DateTime.now();
     _friends = res.friends;
     _incomingRequests = res.incoming;
     _outgoingRequests = res.outgoing;
@@ -560,7 +568,16 @@ class LinkController extends ChangeNotifier {
     }
   }
 
+  void _completeInboxPong(bool alive) {
+    final waiter = _inboxPongWaiter;
+    if (waiter != null && !waiter.isCompleted) {
+      waiter.complete(alive);
+    }
+    _inboxPongWaiter = null;
+  }
+
   void _handleInboxClosed() {
+    _completeInboxPong(false);
     _inboxSub?.cancel();
     _inboxSub = null;
     _inboxWs = null;
@@ -584,7 +601,29 @@ class LinkController extends ChangeNotifier {
     });
   }
 
-  Future<void> syncNow({bool forceReconnectInbox = false}) async {
+  Future<bool> _pingInboxWs({
+    Duration timeout = const Duration(milliseconds: 1500),
+  }) async {
+    final ws = _inboxWs;
+    if (ws == null) return false;
+    final waiter = Completer<bool>();
+    _inboxPongWaiter = waiter;
+    try {
+      ws.add(jsonEncode({'t': 'ping'}));
+      return await waiter.future.timeout(timeout, onTimeout: () => false);
+    } catch (_) {
+      return false;
+    } finally {
+      if (identical(_inboxPongWaiter, waiter)) {
+        _inboxPongWaiter = null;
+      }
+    }
+  }
+
+  Future<void> syncNow({
+    bool checkInboxHealth = false,
+    Duration minInterval = Duration.zero,
+  }) async {
     if (_disposed ||
         _syncInFlight ||
         _authToken == null ||
@@ -597,12 +636,25 @@ class LinkController extends ChangeNotifier {
         await _restoreAccountSilently();
         return;
       }
-      await refreshFriends().catchError((_) {});
-      if (forceReconnectInbox) {
-        await _closeInboxWs();
+
+      var wsReconnected = false;
+      if (_inboxWs == null) {
         await _connectInboxWs();
-      } else if (_inboxWs == null) {
-        unawaited(_connectInboxWs());
+        wsReconnected = _inboxWs != null;
+      } else if (checkInboxHealth) {
+        final alive = await _pingInboxWs();
+        if (!alive) {
+          await _closeInboxWs();
+          await _connectInboxWs();
+          wsReconnected = _inboxWs != null;
+        }
+      }
+
+      final shouldRefresh = wsReconnected ||
+          _lastSyncAt == null ||
+          DateTime.now().difference(_lastSyncAt!) >= minInterval;
+      if (shouldRefresh) {
+        await refreshFriends().catchError((_) {});
       }
     } finally {
       _syncInFlight = false;
@@ -611,21 +663,46 @@ class LinkController extends ChangeNotifier {
 
   void onAppPaused() {
     _appInForeground = false;
+    _pausedAt = DateTime.now();
     _inboxReconnectTimer?.cancel();
     _inboxReconnectTimer = null;
   }
 
   Future<void> onAppResumed() async {
     _appInForeground = true;
-    await syncNow(forceReconnectInbox: true);
+    final awayFor =
+        _pausedAt == null ? Duration.zero : DateTime.now().difference(_pausedAt!);
+    _pausedAt = null;
+    if (_inboxWs != null && awayFor < const Duration(seconds: 4)) {
+      return;
+    }
+    await syncNow(
+      checkInboxHealth: true,
+      minInterval: const Duration(seconds: 10),
+    );
   }
 
   Future<void> onNetworkAvailable() async {
-    if (!_appInForeground) return;
-    await syncNow(forceReconnectInbox: true);
+    if (!_appInForeground || _authToken == null) return;
+    final now = DateTime.now();
+    if (_lastNetworkEventAt != null &&
+        now.difference(_lastNetworkEventAt!) < const Duration(seconds: 3)) {
+      return;
+    }
+    _lastNetworkEventAt = now;
+    if (_inboxWs != null &&
+        _lastSyncAt != null &&
+        now.difference(_lastSyncAt!) < const Duration(seconds: 5)) {
+      return;
+    }
+    await syncNow(
+      checkInboxHealth: true,
+      minInterval: const Duration(seconds: 5),
+    );
   }
 
   Future<void> _closeInboxWs() async {
+    _completeInboxPong(false);
     _inboxReconnectTimer?.cancel();
     _inboxReconnectTimer = null;
     await _inboxSub?.cancel();
@@ -646,6 +723,9 @@ class LinkController extends ChangeNotifier {
     }
     final t = msg['t'] as String?;
     switch (t) {
+      case 'pong':
+        _completeInboxPong(true);
+        break;
       case 'friend_update':
         unawaited(refreshFriends().catchError((_) {}));
         break;
