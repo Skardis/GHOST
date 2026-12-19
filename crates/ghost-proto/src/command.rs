@@ -37,6 +37,7 @@ pub const CMD_OTA_CHUNK: u8 = 0x1D;
 pub const CMD_OTA_FINISH: u8 = 0x1E;
 pub const CMD_OTA_ABORT: u8 = 0x1F;
 pub const CMD_SET_CLIENT_VERSION: u8 = 0x20;
+pub const CMD_SET_MOUSE_CONFIG: u8 = 0x21;
 
 pub const RESET_FLAG_PAIRING: u8 = 0x01;
 pub const RESET_FLAG_LED: u8 = 0x02;
@@ -418,6 +419,10 @@ pub enum Command<'a> {
         app_major: u8,
         app_minor: u8,
     },
+    SetMouseConfig {
+        smoothing: bool,
+        low_latency: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -747,12 +752,25 @@ pub fn decode_command(data: &[u8]) -> Result<Command<'_>, CodecError> {
                 app_minor: data[2],
             })
         }
+        CMD_SET_MOUSE_CONFIG => {
+            if data.len() != 3 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::SetMouseConfig {
+                smoothing: data[1] != 0,
+                low_latency: data[2] != 0,
+            })
+        }
         _ => Err(CodecError::UnknownTag),
     }
 }
 
 pub fn encode_set_client_version(app_major: u8, app_minor: u8) -> [u8; 3] {
     [CMD_SET_CLIENT_VERSION, app_major, app_minor]
+}
+
+pub fn encode_set_mouse_config(smoothing: bool, low_latency: bool) -> [u8; 3] {
+    [CMD_SET_MOUSE_CONFIG, smoothing as u8, low_latency as u8]
 }
 
 pub fn encode_set_mouse_enabled(enabled: bool) -> [u8; 2] {

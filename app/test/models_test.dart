@@ -57,20 +57,32 @@ void main() {
       const base = AppSettings();
       expect(base.pointerMode, 'touchpad');
       expect(base.touchpadSensitivity, 1.6);
+      expect(base.mouseSmoothing, true);
+      expect(base.highRateBleMouse, true);
+      expect(base.touchpadReportIntervalMs, 8);
       expect(base.jigglerIntervalSecs, 30);
 
       final updated = base.copyWith(
         touchpadSensitivity: 9.0,
         scrollSensitivity: 0.1,
         naturalScroll: false,
+        mouseSmoothing: false,
+        highRateBleMouse: false,
+        touchpadReportIntervalMs: 12,
         jigglerIntervalSecs: 2,
         pointerMode: 'mouse',
       );
       expect(updated.touchpadSensitivity, 4.0);
       expect(updated.scrollSensitivity, 0.3);
       expect(updated.naturalScroll, false);
+      expect(updated.mouseSmoothing, false);
+      expect(updated.highRateBleMouse, false);
+      expect(updated.touchpadReportIntervalMs, 12);
       expect(updated.jigglerIntervalSecs, 5);
       expect(updated.pointerMode, 'mouse');
+
+      expect(base.copyWith(touchpadReportIntervalMs: 25).touchpadReportIntervalMs, 20);
+      expect(base.copyWith(touchpadReportIntervalMs: 3).touchpadReportIntervalMs, 8);
     });
   });
 

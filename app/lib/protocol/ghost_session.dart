@@ -423,6 +423,15 @@ class GhostSessionClient {
     return _sendEncryptedCommand(Uint8List.fromList([0x11, enabled ? 1 : 0]));
   }
 
+  Future<GhostAck> setMouseConfig({
+    required bool smoothing,
+    required bool lowLatency,
+  }) {
+    return _sendEncryptedCommand(
+      Uint8List.fromList([0x21, smoothing ? 1 : 0, lowLatency ? 1 : 0]),
+    );
+  }
+
   Future<FidoInfo> getFidoInfo() async {
     final rsp = await _sendEncryptedRaw(Uint8List.fromList([0x10]));
     if (rsp.isEmpty || rsp[0] != 0x87 || (rsp.length != 7 && rsp.length != 10)) {

@@ -39,6 +39,8 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
   double _accumWheel = 0;
   double _accumPan = 0;
   Timer? _flushTimer;
+  bool _flushInFlight = false;
+  DateTime? _lastFlushAt;
 
   bool _jigglerBusy = false;
   bool _connecting = false;
@@ -62,12 +64,24 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
   }
 
   void _scheduleFlush() {
-    if (_flushTimer?.isActive ?? false) return;
-    _flushTimer = Timer(const Duration(milliseconds: 20), _flushDeltas);
+    if (_flushInFlight || (_flushTimer?.isActive ?? false)) return;
+    final intervalMs = widget.controller.settings.touchpadReportIntervalMs;
+    final elapsed = _lastFlushAt == null
+        ? intervalMs
+        : DateTime.now().difference(_lastFlushAt!).inMilliseconds;
+    if (elapsed >= intervalMs) {
+      unawaited(_flushDeltas());
+    } else {
+      _flushTimer = Timer(
+        Duration(milliseconds: intervalMs - elapsed),
+        _flushDeltas,
+      );
+    }
   }
 
   Future<void> _flushDeltas() async {
     _flushTimer?.cancel();
+    if (_flushInFlight) return;
     if (!mounted || !_hasConnectedTarget) {
       _accumDx = 0;
       _accumDy = 0;
@@ -88,31 +102,56 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
 
     if (dx == 0 && dy == 0 && wheel == 0 && pan == 0) return;
 
-    await widget.controller.sendMouseReport(
-      buttons: _currentButtons,
-      dx: dx,
-      dy: dy,
-      wheel: wheel,
-      pan: pan,
-    );
+    _flushInFlight = true;
+    _lastFlushAt = DateTime.now();
+    try {
+      await widget.controller.sendMouseReport(
+        buttons: _currentButtons,
+        dx: dx,
+        dy: dy,
+        wheel: wheel,
+        pan: pan,
+      );
+    } finally {
+      _flushInFlight = false;
+    }
 
-    if (_accumDx.abs() >= 1 ||
-        _accumDy.abs() >= 1 ||
-        _accumWheel.abs() >= 1 ||
-        _accumPan.abs() >= 1) {
+    if (mounted &&
+        (_accumDx.abs() >= 1 ||
+            _accumDy.abs() >= 1 ||
+            _accumWheel.abs() >= 1 ||
+            _accumPan.abs() >= 1)) {
       _scheduleFlush();
     }
   }
 
+  ({int dx, int dy}) _takePendingMoveDeltas() {
+    final dx = _accumDx.truncate().clamp(-127, 127);
+    final dy = _accumDy.truncate().clamp(-127, 127);
+    _accumDx -= dx;
+    _accumDy -= dy;
+    return (dx: dx, dy: dy);
+  }
+
   Future<void> _sendButtonState() async {
     if (!_hasConnectedTarget) return;
-    await widget.controller.sendMouseReport(buttons: _currentButtons);
+    final pending = _takePendingMoveDeltas();
+    await widget.controller.sendMouseReport(
+      buttons: _currentButtons,
+      dx: pending.dx,
+      dy: pending.dy,
+    );
   }
 
   Future<void> _sendClick(int buttonBit) async {
     if (!_hasConnectedTarget) return;
     HapticFeedback.selectionClick();
-    await widget.controller.sendMouseReport(buttons: _currentButtons | buttonBit);
+    final pending = _takePendingMoveDeltas();
+    await widget.controller.sendMouseReport(
+      buttons: _currentButtons | buttonBit,
+      dx: pending.dx,
+      dy: pending.dy,
+    );
     await Future<void>.delayed(const Duration(milliseconds: 25));
     await widget.controller.sendMouseReport(buttons: _currentButtons);
   }

@@ -87,6 +87,9 @@ class AppController extends ChangeNotifier {
   static const _prefTouchSens = 'touchpad_sensitivity';
   static const _prefScrollSens = 'scroll_sensitivity';
   static const _prefNaturalScroll = 'natural_scroll';
+  static const _prefMouseSmoothing = 'mouse_smoothing';
+  static const _prefHighRateBleMouse = 'high_rate_ble_mouse';
+  static const _prefTouchpadReportIntervalMs = 'touchpad_report_interval_ms';
   static const _prefJigglerInterval = 'jiggler_interval_secs';
   static const _prefPointerMode = 'pointer_mode';
   static const _prefDirectDriveMb = 'ghost_direct_drive_mb';
@@ -151,7 +154,7 @@ class AppController extends ChangeNotifier {
   String? _githubToken;
   bool get hasGithubToken => _githubToken != null && _githubToken!.isNotEmpty;
 
-  AppVersion _appVersion = const AppVersion(2, 1, 0);
+  AppVersion _appVersion = const AppVersion(2, 2, 0);
   AppVersion get appVersion => _appVersion;
   GitHubAppRelease? _latestAppRelease;
   GitHubAppRelease? get latestAppRelease => _latestAppRelease;
@@ -358,6 +361,7 @@ class AppController extends ChangeNotifier {
 
   bool _usbMouseEnabled = false;
   bool get usbMouseEnabled => _usbMouseEnabled;
+  bool _touchpadTabActive = false;
   Timer? _mouseSyncTimer;
 
   List<MacroPreset> _presets = const [];
@@ -404,6 +408,11 @@ class AppController extends ChangeNotifier {
       touchpadSensitivity: (prefs.getDouble(_prefTouchSens) ?? 1.6).clamp(0.5, 4.0),
       scrollSensitivity: (prefs.getDouble(_prefScrollSens) ?? 1.0).clamp(0.3, 3.0),
       naturalScroll: prefs.getBool(_prefNaturalScroll) ?? true,
+      mouseSmoothing: prefs.getBool(_prefMouseSmoothing) ?? true,
+      highRateBleMouse: prefs.getBool(_prefHighRateBleMouse) ?? true,
+      touchpadReportIntervalMs: AppSettings.normalizeTouchpadReportIntervalMs(
+        prefs.getInt(_prefTouchpadReportIntervalMs) ?? 8,
+      ),
       jigglerIntervalSecs: (prefs.getInt(_prefJigglerInterval) ?? 30).clamp(5, 120),
       pointerMode: prefs.getString(_prefPointerMode) == 'mouse'
           ? 'mouse'
@@ -460,6 +469,9 @@ class AppController extends ChangeNotifier {
     final disabledVault = _settings.bitwardenEnabled && !next.bitwardenEnabled;
     final preReleaseChanged =
         _settings.includePreReleases != next.includePreReleases;
+    final mousePerfChanged =
+        _settings.mouseSmoothing != next.mouseSmoothing ||
+            _settings.highRateBleMouse != next.highRateBleMouse;
     var enabled = next.enabledLayoutIds;
     if (enabled.isEmpty) {
       enabled = ['us'];
@@ -490,6 +502,12 @@ class AppController extends ChangeNotifier {
     await prefs.setDouble(_prefTouchSens, _settings.touchpadSensitivity);
     await prefs.setDouble(_prefScrollSens, _settings.scrollSensitivity);
     await prefs.setBool(_prefNaturalScroll, _settings.naturalScroll);
+    await prefs.setBool(_prefMouseSmoothing, _settings.mouseSmoothing);
+    await prefs.setBool(_prefHighRateBleMouse, _settings.highRateBleMouse);
+    await prefs.setInt(
+      _prefTouchpadReportIntervalMs,
+      _settings.touchpadReportIntervalMs,
+    );
     await prefs.setInt(_prefJigglerInterval, _settings.jigglerIntervalSecs);
     await prefs.setString(_prefPointerMode, _settings.pointerMode);
     await prefs.setInt(_prefDirectDriveMb, _settings.directWifiCapacityMb);
@@ -498,6 +516,10 @@ class AppController extends ChangeNotifier {
     await prefs.setBool(_prefIncludePreReleases, _settings.includePreReleases);
     await prefs.setString(_prefGithubRepo, _settings.githubRepo);
     await prefs.setBool(_prefGithubRepoPrivate, _settings.githubRepoPrivate);
+
+    if (mousePerfChanged) {
+      unawaited(_syncMousePerformance());
+    }
 
     if (preReleaseChanged) {
       _lastReleaseCheckAt = null;
@@ -932,7 +954,45 @@ class AppController extends ChangeNotifier {
     await ble.setMouseEnabledToTargets(targets: targets, enabled: enabled);
   }
 
+  Future<void> _syncMousePerformance({bool? forceLowLatency}) async {
+    if (!ble.isAnyAuthenticated) return;
+    final wantHigh =
+        (forceLowLatency ?? _touchpadTabActive) && _settings.highRateBleMouse;
+    final targets = selectedTargets.isNotEmpty ? selectedTargets : _pairedDevices;
+    if (targets.isEmpty) return;
+
+    await ble.setConnectionPriorityForTargets(
+      targetIds: targets.map((t) => t.id),
+      high: wantHigh,
+    );
+
+    final configTargets = targets.where((t) {
+      final fw = _fwVersionByDevice[t.id];
+      if (fw == null) return true;
+      return fw.major > 2 || (fw.major == 2 && fw.minor >= 2);
+    }).toList();
+    if (configTargets.isNotEmpty) {
+      await ble.setMouseConfigToTargets(
+        targets: configTargets,
+        smoothing: _settings.mouseSmoothing,
+        lowLatency: wantHigh,
+      );
+    }
+  }
+
+  void onTouchpadForegroundChanged(bool foregroundActive) {
+    if (!_touchpadTabActive) return;
+    unawaited(_syncMousePerformance(forceLowLatency: foregroundActive));
+  }
+
   void syncTouchpadTabActive(bool active) {
+    _touchpadTabActive = active;
+    if (!active) {
+      unawaited(_syncMousePerformance(forceLowLatency: false));
+    } else if (ble.isAnyAuthenticated) {
+      unawaited(_syncMousePerformance(forceLowLatency: true));
+    }
+
     _mouseSyncTimer?.cancel();
     _mouseSyncTimer = Timer(const Duration(milliseconds: 250), () {
       _mouseSyncTimer = null;
@@ -1251,6 +1311,10 @@ class AppController extends ChangeNotifier {
           _appVersion.minor,
         );
       } catch (_) {}
+    }
+    unawaited(_syncMousePerformance());
+    if (_touchpadTabActive && !_usbMouseEnabled) {
+      unawaited(setUsbMouseEnabled(true));
     }
     if (_settings.autoCheckUpdates) {
       unawaited(checkLatestFirmwareRelease(silent: true));

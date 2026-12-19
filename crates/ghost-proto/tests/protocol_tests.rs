@@ -586,6 +586,24 @@ fn cbor_and_fido_drive_roundtrip() {
     srv.set_client_app_version(2, 2);
     assert!(srv.is_client_app_compatible());
 
+    // Mouse config command roundtrip
+    let mc1 = ghost_proto::command::encode_set_mouse_config(true, false);
+    assert_eq!(
+        decode_command(&mc1).unwrap(),
+        Command::SetMouseConfig {
+            smoothing: true,
+            low_latency: false,
+        }
+    );
+    let mc2 = ghost_proto::command::encode_set_mouse_config(false, true);
+    assert_eq!(
+        decode_command(&mc2).unwrap(),
+        Command::SetMouseConfig {
+            smoothing: false,
+            low_latency: true,
+        }
+    );
+
     let sec = [0x42u8; SECTOR_SIZE];
     let mut sec_buf: Vec<u8, 600> = Vec::new();
     encode_sector_data_response(19, &sec, &mut sec_buf).unwrap();

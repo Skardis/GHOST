@@ -1056,6 +1056,71 @@ class _SettingsScreenState extends State<SettingsScreen> {
             s.copyWith(naturalScroll: val),
           ),
         ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text(
+            'Smooth cursor interpolation',
+            style: TextStyle(fontSize: 14),
+          ),
+          subtitle: const Text(
+            'Splits BLE moves into 500 Hz USB sub-steps on the dongle for silky motion.',
+            style: TextStyle(
+              fontSize: 12,
+              color: GhostColors.textSecondary,
+            ),
+          ),
+          value: s.mouseSmoothing,
+          onChanged: (val) => ctrl.updateSettings(
+            s.copyWith(mouseSmoothing: val),
+          ),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text(
+            'High-rate BLE touchpad',
+            style: TextStyle(fontSize: 14),
+          ),
+          subtitle: const Text(
+            'Uses low-latency BLE (~7.5–15 ms) while Touchpad is open. Uses slightly more phone battery.',
+            style: TextStyle(
+              fontSize: 12,
+              color: GhostColors.textSecondary,
+            ),
+          ),
+          value: s.highRateBleMouse,
+          onChanged: (val) => ctrl.updateSettings(
+            s.copyWith(highRateBleMouse: val),
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Touchpad report rate',
+          style: TextStyle(fontSize: 14),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<int>(
+            segments: const [
+              ButtonSegment<int>(value: 20, label: Text('50 Hz')),
+              ButtonSegment<int>(value: 12, label: Text('80 Hz')),
+              ButtonSegment<int>(value: 8, label: Text('125 Hz')),
+            ],
+            selected: {s.touchpadReportIntervalMs},
+            onSelectionChanged: (sel) => ctrl.updateSettings(
+              s.copyWith(touchpadReportIntervalMs: sel.first),
+            ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Higher report rates feel smoother; 50 Hz saves more phone battery.',
+          style: TextStyle(
+            fontSize: 12,
+            color: GhostColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 12),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [

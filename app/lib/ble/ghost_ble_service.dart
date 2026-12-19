@@ -710,6 +710,50 @@ class GhostBleService {
     );
   }
 
+  /// Requests high/balanced BLE connection priority on Android for connected targets.
+  Future<void> setConnectionPriorityForTargets({
+    required Iterable<String> targetIds,
+    required bool high,
+  }) async {
+    if (!Platform.isAndroid) return;
+    final priority =
+        high ? ConnectionPriority.high : ConnectionPriority.balanced;
+    for (final id in targetIds) {
+      final conn = _connections[id];
+      if (conn == null) continue;
+      try {
+        await conn.device.requestConnectionPriority(
+          connectionPriorityRequest: priority,
+        );
+      } catch (_) {}
+    }
+  }
+
+  /// Sends CMD_SET_MOUSE_CONFIG only to already-authenticated targets.
+  /// Errors (e.g. older firmware < v2.2) are ignored gracefully.
+  Future<void> setMouseConfigToTargets({
+    required List<PairedGhostDevice> targets,
+    required bool smoothing,
+    required bool lowLatency,
+  }) async {
+    final active = targets.where((t) {
+      final c = _connections[t.id];
+      return c != null && c.authenticated;
+    }).toList();
+    if (active.isEmpty) return;
+    await Future.wait(
+      active.map((target) async {
+        final conn = _connections[target.id]!;
+        try {
+          await conn.session.setMouseConfig(
+            smoothing: smoothing,
+            lowLatency: lowLatency,
+          );
+        } catch (_) {}
+      }),
+    );
+  }
+
   /// Sends CMD_SET_MOUSE_ENABLED only to already-authenticated targets
   /// (never triggers a surprise BLE reconnect when leaving the Touchpad tab).
   Future<List<DongleSendResult>> setMouseEnabledToTargets({

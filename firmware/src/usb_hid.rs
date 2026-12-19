@@ -143,6 +143,7 @@ const AUX_HID_MEDIA_ONLY_DESC: &[u8] = &[
 
 pub static USB_READY: AtomicBool = AtomicBool::new(false);
 pub static USB_MOUSE_ENABLED: AtomicBool = AtomicBool::new(false);
+pub static MOUSE_SMOOTHING_ENABLED: AtomicBool = AtomicBool::new(true);
 pub static USB_REENUM_SIG: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 pub static TYPING_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static ABORT_TYPING: AtomicBool = AtomicBool::new(false);
@@ -171,7 +172,7 @@ pub enum AuxHidCommand {
     ConsumerKey(u16),
 }
 
-pub static AUX_HID_QUEUE: Channel<CriticalSectionRawMutex, AuxHidCommand, 16> = Channel::new();
+pub static AUX_HID_QUEUE: Channel<CriticalSectionRawMutex, AuxHidCommand, 32> = Channel::new();
 
 pub struct KeystrokeJob {
     pub delay_ms: u8,
@@ -341,7 +342,7 @@ pub async fn usb_supervisor_task(
                     AUX_HID_MEDIA_ONLY_DESC
                 },
                 request_handler: None,
-                poll_ms: 8,
+                poll_ms: 2,
                 max_packet_size: 8,
                 hid_subclass: HidSubclass::No,
                 hid_boot_protocol: HidBootProtocol::None,
@@ -467,34 +468,173 @@ async fn run_hid_player<'d>(mut writer: HidWriter<'d, UsbDriver<'d>, 8>) -> ! {
 }
 
 async fn run_aux_hid<'d>(mut writer: HidWriter<'d, UsbDriver<'d>, 8>) -> ! {
+    let mut rem_dx: i16 = 0;
+    let mut rem_dy: i16 = 0;
+    let mut rem_steps: u8 = 0;
+    let mut active_buttons: u8 = 0;
+
     loop {
-        let jiggler_wait = async {
-            if JIGGLER_ENABLED.load(Ordering::Acquire) {
-                let secs = (JIGGLER_INTERVAL_SECS.load(Ordering::Acquire) as u64).clamp(5, 255);
-                Timer::after(Duration::from_secs(secs)).await;
-            } else {
-                JIGGLER_WAKE.wait().await;
+        let cmd_opt = if rem_steps > 0 {
+            match select(
+                AUX_HID_QUEUE.receive(),
+                Timer::after(Duration::from_millis(2)),
+            )
+            .await
+            {
+                embassy_futures::select::Either::First(cmd) => Some(cmd),
+                embassy_futures::select::Either::Second(()) => {
+                    if !USB_MOUSE_ENABLED.load(Ordering::Acquire)
+                        || !USB_READY.load(Ordering::Acquire)
+                    {
+                        rem_dx = 0;
+                        rem_dy = 0;
+                        rem_steps = 0;
+                    } else {
+                        let sdx = (rem_dx / rem_steps as i16).clamp(-127, 127);
+                        let sdy = (rem_dy / rem_steps as i16).clamp(-127, 127);
+                        rem_dx -= sdx;
+                        rem_dy -= sdy;
+                        rem_steps -= 1;
+                        if sdx != 0 || sdy != 0 {
+                            let report = [
+                                0x01,
+                                active_buttons,
+                                (sdx as i8) as u8,
+                                (sdy as i8) as u8,
+                                0,
+                                0,
+                            ];
+                            let _ = with_timeout(
+                                Duration::from_millis(100),
+                                writer.write(&report),
+                            )
+                            .await;
+                        }
+                    }
+                    None
+                }
+            }
+        } else {
+            let jiggler_wait = async {
+                if JIGGLER_ENABLED.load(Ordering::Acquire) {
+                    let secs = (JIGGLER_INTERVAL_SECS.load(Ordering::Acquire) as u64).clamp(5, 255);
+                    Timer::after(Duration::from_secs(secs)).await;
+                } else {
+                    JIGGLER_WAKE.wait().await;
+                }
+            };
+
+            match select(AUX_HID_QUEUE.receive(), jiggler_wait).await {
+                embassy_futures::select::Either::First(cmd) => Some(cmd),
+                embassy_futures::select::Either::Second(()) => {
+                    if JIGGLER_ENABLED.load(Ordering::Acquire)
+                        && USB_MOUSE_ENABLED.load(Ordering::Acquire)
+                        && USB_READY.load(Ordering::Acquire)
+                    {
+                        let right = [0x01, 0x00, 1u8, 0, 0, 0];
+                        if matches!(
+                            with_timeout(Duration::from_millis(100), writer.write(&right)).await,
+                            Ok(Ok(()))
+                        ) {
+                            Timer::after(Duration::from_millis(40)).await;
+                            let left = [0x01, 0x00, (-1i8) as u8, 0, 0, 0];
+                            let _ =
+                                with_timeout(Duration::from_millis(100), writer.write(&left))
+                                    .await;
+                        }
+                    }
+                    None
+                }
             }
         };
 
-        match select(AUX_HID_QUEUE.receive(), jiggler_wait).await {
-            embassy_futures::select::Either::First(cmd) => match cmd {
+        if let Some(cmd) = cmd_opt {
+            match cmd {
                 AuxHidCommand::Mouse(r) => {
-                    if USB_MOUSE_ENABLED.load(Ordering::Acquire) && USB_READY.load(Ordering::Acquire)
+                    if !USB_MOUSE_ENABLED.load(Ordering::Acquire)
+                        || !USB_READY.load(Ordering::Acquire)
                     {
-                        let report = [
-                            0x01,
-                            r.buttons & 0x07,
-                            r.dx.clamp(-127, 127) as u8,
-                            r.dy.clamp(-127, 127) as u8,
-                            r.wheel.clamp(-127, 127) as u8,
-                            r.pan.clamp(-127, 127) as u8,
-                        ];
-                        let _ =
-                            with_timeout(Duration::from_millis(100), writer.write(&report)).await;
+                        rem_dx = 0;
+                        rem_dy = 0;
+                        rem_steps = 0;
+                    } else {
+                        let total_dx = (rem_dx + r.dx as i16).clamp(-254, 254);
+                        let total_dy = (rem_dy + r.dy as i16).clamp(-254, 254);
+                        active_buttons = r.buttons & 0x07;
+                        let wheel = r.wheel.clamp(-127, 127) as u8;
+                        let pan = r.pan.clamp(-127, 127) as u8;
+
+                        if !MOUSE_SMOOTHING_ENABLED.load(Ordering::Acquire)
+                            || (total_dx == 0 && total_dy == 0)
+                        {
+                            let sdx = total_dx.clamp(-127, 127);
+                            let sdy = total_dy.clamp(-127, 127);
+                            let report = [
+                                0x01,
+                                active_buttons,
+                                (sdx as i8) as u8,
+                                (sdy as i8) as u8,
+                                wheel,
+                                pan,
+                            ];
+                            let _ = with_timeout(
+                                Duration::from_millis(100),
+                                writer.write(&report),
+                            )
+                            .await;
+                            rem_dx = total_dx - sdx;
+                            rem_dy = total_dy - sdy;
+                            rem_steps = if rem_dx != 0 || rem_dy != 0 { 1 } else { 0 };
+                        } else {
+                            let steps = (total_dx.abs().max(total_dy.abs()).min(4) as u8).max(1);
+                            let sdx = (total_dx / steps as i16).clamp(-127, 127);
+                            let sdy = (total_dy / steps as i16).clamp(-127, 127);
+                            let report = [
+                                0x01,
+                                active_buttons,
+                                (sdx as i8) as u8,
+                                (sdy as i8) as u8,
+                                wheel,
+                                pan,
+                            ];
+                            let _ = with_timeout(
+                                Duration::from_millis(100),
+                                writer.write(&report),
+                            )
+                            .await;
+                            rem_dx = total_dx - sdx;
+                            rem_dy = total_dy - sdy;
+                            rem_steps = steps - 1;
+                        }
                     }
                 }
                 AuxHidCommand::ConsumerKey(usage) => {
+                    if rem_steps > 0 {
+                        if USB_MOUSE_ENABLED.load(Ordering::Acquire)
+                            && USB_READY.load(Ordering::Acquire)
+                        {
+                            let sdx = rem_dx.clamp(-127, 127);
+                            let sdy = rem_dy.clamp(-127, 127);
+                            if sdx != 0 || sdy != 0 {
+                                let report = [
+                                    0x01,
+                                    active_buttons,
+                                    (sdx as i8) as u8,
+                                    (sdy as i8) as u8,
+                                    0,
+                                    0,
+                                ];
+                                let _ = with_timeout(
+                                    Duration::from_millis(100),
+                                    writer.write(&report),
+                                )
+                                .await;
+                            }
+                        }
+                        rem_dx = 0;
+                        rem_dy = 0;
+                        rem_steps = 0;
+                    }
                     if USB_READY.load(Ordering::Acquire) {
                         let le = usage.to_le_bytes();
                         let press = [0x02, le[0], le[1]];
@@ -508,23 +648,6 @@ async fn run_aux_hid<'d>(mut writer: HidWriter<'d, UsbDriver<'d>, 8>) -> ! {
                                 with_timeout(Duration::from_millis(100), writer.write(&release))
                                     .await;
                         }
-                    }
-                }
-            },
-            embassy_futures::select::Either::Second(()) => {
-                if JIGGLER_ENABLED.load(Ordering::Acquire)
-                    && USB_MOUSE_ENABLED.load(Ordering::Acquire)
-                    && USB_READY.load(Ordering::Acquire)
-                {
-                    let right = [0x01, 0x00, 1u8, 0, 0, 0];
-                    if matches!(
-                        with_timeout(Duration::from_millis(100), writer.write(&right)).await,
-                        Ok(Ok(()))
-                    ) {
-                        Timer::after(Duration::from_millis(40)).await;
-                        let left = [0x01, 0x00, (-1i8) as u8, 0, 0, 0];
-                        let _ =
-                            with_timeout(Duration::from_millis(100), writer.write(&left)).await;
                     }
                 }
             }

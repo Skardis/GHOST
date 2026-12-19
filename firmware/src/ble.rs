@@ -1,7 +1,11 @@
+use bt_hci::{
+    cmd::le::{LeConnUpdate, LeReadLocalSupportedFeatures},
+    controller::{ControllerCmdAsync, ControllerCmdSync},
+};
 use core::sync::atomic::Ordering;
 use embassy_futures::select::{select, select4, Either, Either4};
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{with_timeout, Duration, Instant, Timer};
 use esp_hal::{peripherals::BT, rng::Rng};
 use esp_radio::ble::controller::BleConnector;
 use ghost_proto::{
@@ -13,9 +17,10 @@ use ghost_proto::{
         DriveMode, DriveState, FidoInfo, JigglerConfig, LedConfig, CMD_ABORT, CMD_CONSUMER_KEY,
         CMD_FIDO_DELETE_CRED, CMD_FIDO_RESPONSE, CMD_FIDO_SET_PIN, CMD_FIDO_SET_UV_CONFIG,
         CMD_OTA_ABORT, CMD_OTA_BEGIN, CMD_OTA_CHUNK, CMD_OTA_FINISH, CMD_PING, CMD_RESET_DONGLE,
-        CMD_SET_CLIENT_VERSION, CMD_SET_JIGGLER, CMD_SET_LED_CONFIG, CMD_SET_MOUSE_ENABLED,
-        CMD_STORAGE_FORMAT, CMD_STORAGE_WRITE_SECTOR, CMD_TYPE_KEYSTROKES, MAX_KEYSTROKES,
-        RESET_FLAG_FIDO, RESET_FLAG_LED, RESET_FLAG_PAIRING, RESET_FLAG_STORAGE, SECTOR_SIZE,
+        CMD_SET_CLIENT_VERSION, CMD_SET_JIGGLER, CMD_SET_LED_CONFIG, CMD_SET_MOUSE_CONFIG,
+        CMD_SET_MOUSE_ENABLED, CMD_STORAGE_FORMAT, CMD_STORAGE_WRITE_SECTOR, CMD_TYPE_KEYSTROKES,
+        MAX_KEYSTROKES, RESET_FLAG_FIDO, RESET_FLAG_LED, RESET_FLAG_PAIRING, RESET_FLAG_STORAGE,
+        SECTOR_SIZE,
     },
     crypto::{MSG_CLIENT_AUTH, MSG_CLIENT_DATA, MSG_CLIENT_HELLO, MSG_PAIR_HELLO},
     framing::{ChunkReassembler, FLAG_END, FLAG_START, MAX_MSG_LEN},
@@ -35,7 +40,7 @@ use crate::{
     usb_hid::{
         set_usb_mouse_enabled, AuxHidCommand, KeystrokeJob, ABORT_TYPING, AUX_HID_QUEUE,
         BLE_CONNECTED, JIGGLER_ENABLED, JIGGLER_INTERVAL_SECS, JIGGLER_WAKE, KEYSTROKE_QUEUE,
-        TYPING_ACTIVE, USB_READY,
+        MOUSE_SMOOTHING_ENABLED, TYPING_ACTIVE, USB_READY,
     },
     wifi_bridge::{
         set_drive_mode_runtime, DIRECT_DISK_SECTORS, DRIVE_CREDS, DRIVE_MEDIA_CHANGED, DRIVE_MODE,
@@ -248,7 +253,8 @@ pub async fn run_ble_loop<'d>(bt: BT<'d>, mac: [u8; 6]) {
             set_led_state(LedState::Connected);
             log::info!("BLE client connected");
 
-            handle_connection(&conn, &server, &rng, &mut stored_psk, &mut pairing_until).await;
+            handle_connection(&stack, &conn, &server, &rng, &mut stored_psk, &mut pairing_until)
+                .await;
 
             BLE_CONNECTED.store(false, Ordering::Release);
             if !JIGGLER_ENABLED.load(Ordering::Acquire) {
@@ -303,13 +309,54 @@ async fn handle_idle_boot_event(
     }
 }
 
-async fn handle_connection<P: PacketPool>(
+async fn apply_ble_conn_latency<C, P: PacketPool>(
+    conn: &GattConnection<'_, '_, P>,
+    stack: &Stack<'_, C, P>,
+    low_latency: bool,
+) where
+    C: ControllerCmdAsync<LeConnUpdate> + ControllerCmdSync<LeReadLocalSupportedFeatures>,
+{
+    let params = if low_latency {
+        RequestedConnParams {
+            min_connection_interval: Duration::from_micros(7_500),
+            max_connection_interval: Duration::from_millis(15),
+            max_latency: 0,
+            min_event_length: Duration::from_millis(0),
+            max_event_length: Duration::from_millis(0),
+            supervision_timeout: Duration::from_secs(4),
+        }
+    } else {
+        RequestedConnParams {
+            min_connection_interval: Duration::from_millis(30),
+            max_connection_interval: Duration::from_millis(50),
+            max_latency: 0,
+            min_event_length: Duration::from_millis(0),
+            max_event_length: Duration::from_millis(0),
+            supervision_timeout: Duration::from_secs(4),
+        }
+    };
+    let res = with_timeout(
+        Duration::from_millis(800),
+        conn.raw().update_connection_params(stack, &params),
+    )
+    .await;
+    match res {
+        Ok(Ok(())) => log::info!("BLE conn params updated (low_latency={})", low_latency),
+        Ok(Err(_)) => log::debug!("BLE conn params update rejected (low_latency={})", low_latency),
+        Err(_) => log::debug!("BLE conn params update timed out (low_latency={})", low_latency),
+    }
+}
+
+async fn handle_connection<C, P: PacketPool>(
+    stack: &Stack<'_, C, P>,
     conn: &GattConnection<'_, '_, P>,
     server: &GhostGattServer<'_>,
     rng: &Rng,
     stored_psk: &mut Option<[u8; 32]>,
     pairing_until: &mut Option<Instant>,
-) {
+) where
+    C: ControllerCmdAsync<LeConnUpdate> + ControllerCmdSync<LeReadLocalSupportedFeatures>,
+{
     let rx_handle = server.ghost.rx.handle;
     let tx_char = &server.ghost.tx;
 
@@ -317,6 +364,7 @@ async fn handle_connection<P: PacketPool>(
     let mut reassembler = alloc::boxed::Box::new(ChunkReassembler::new());
     let mut pair_confirm_deadline: Option<Instant> = None;
     let mut ota_session: Option<OtaSession> = None;
+    let mut ble_low_latency = false;
 
     loop {
         let ticker = Timer::after(Duration::from_millis(500));
@@ -383,6 +431,8 @@ async fn handle_connection<P: PacketPool>(
                             &mut session,
                             &mut pair_confirm_deadline,
                             &mut ota_session,
+                            &mut ble_low_latency,
+                            stack,
                             tx_char,
                             conn,
                         )
@@ -519,7 +569,7 @@ fn is_version_exempt(cmd: &Command<'_>) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn process_protocol_message<P: PacketPool>(
+async fn process_protocol_message<C, P: PacketPool>(
     msg: &[u8],
     pairing_active: bool,
     rng: &Rng,
@@ -528,9 +578,13 @@ async fn process_protocol_message<P: PacketPool>(
     session: &mut ServerSession,
     pair_confirm_deadline: &mut Option<Instant>,
     ota_session: &mut Option<OtaSession>,
+    ble_low_latency: &mut bool,
+    stack: &Stack<'_, C, P>,
     tx_char: &Characteristic<Vec<u8, 244>>,
     conn: &GattConnection<'_, '_, P>,
-) {
+) where
+    C: ControllerCmdAsync<LeConnUpdate> + ControllerCmdSync<LeReadLocalSupportedFeatures>,
+{
     if msg.is_empty() {
         return;
     }
@@ -713,7 +767,22 @@ async fn process_protocol_message<P: PacketPool>(
                 }
                 Ok(Command::SetMouseEnabled(enabled)) => {
                     set_usb_mouse_enabled(enabled);
+                    if !enabled && *ble_low_latency {
+                        *ble_low_latency = false;
+                        apply_ble_conn_latency(conn, stack, false).await;
+                    }
                     push_ack(&mut rsp_bytes, CMD_SET_MOUSE_ENABLED, AckStatus::Ok);
+                }
+                Ok(Command::SetMouseConfig {
+                    smoothing,
+                    low_latency,
+                }) => {
+                    MOUSE_SMOOTHING_ENABLED.store(smoothing, Ordering::Release);
+                    if low_latency != *ble_low_latency {
+                        *ble_low_latency = low_latency;
+                        apply_ble_conn_latency(conn, stack, low_latency).await;
+                    }
+                    push_ack(&mut rsp_bytes, CMD_SET_MOUSE_CONFIG, AckStatus::Ok);
                 }
                 Ok(Command::GetJiggler) => {
                     let cfg = JigglerConfig {

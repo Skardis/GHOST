@@ -89,6 +89,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       widget.controller.stopAutoConnectMonitor();
       widget.controller.stopPeriodicUpdateChecks();
+      if (_selectedIndex == 1) {
+        widget.controller.onTouchpadForegroundChanged(false);
+      }
       widget.controller.link.onAppPaused();
       if (widget.controller.settings.appLockEnabled) {
         _wasBackgrounded = true;
@@ -98,6 +101,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       widget.controller.startAutoConnectMonitor();
       widget.controller.startPeriodicUpdateChecks(checkImmediatelyIfStale: true);
+      if (_selectedIndex == 1) {
+        widget.controller.onTouchpadForegroundChanged(true);
+      }
       unawaited(widget.controller.link.onAppResumed());
       if (widget.controller.settings.appLockEnabled && _wasBackgrounded) {
         _wasBackgrounded = false;
