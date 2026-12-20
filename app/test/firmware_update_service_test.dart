@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
@@ -400,6 +401,141 @@ void main() {
       final withBeta = await svc.fetchLatestAppRelease(includePreReleases: true);
       expect(withBeta!.version, b2);
       expect(withBeta.isPreRelease, isTrue);
+    });
+
+    test('downloadApkToFile reuses SHA-256 verified cached APK and redownloads if corrupted',
+        () async {
+      final tmp = await Directory.systemTemp.createTemp('ghost_apk_cache_');
+      addTearDown(() async {
+        if (await tmp.exists()) await tmp.delete(recursive: true);
+      });
+
+      final apkBytes = Uint8List(2048);
+      apkBytes[0] = 0x50; // P
+      apkBytes[1] = 0x4B; // K
+      for (var i = 2; i < apkBytes.length; i++) {
+        apkBytes[i] = i & 0xFF;
+      }
+      final sha = (await Sha256().hash(apkBytes))
+          .bytes
+          .map((b) => b.toRadixString(16).padLeft(2, '0'))
+          .join();
+
+      var requests = 0;
+      final client = MockClient.streaming((req, _) async {
+        requests += 1;
+        return http.StreamedResponse(
+          Stream<List<int>>.value(apkBytes),
+          200,
+          contentLength: apkBytes.length,
+        );
+      });
+      final svc = FirmwareUpdateService(client: client);
+      final asset = GitHubReleaseAsset(
+        name: 'ghost-android.apk',
+        downloadUrl: 'https://example.com/ghost-android.apk',
+        size: apkBytes.length,
+      );
+      final path = '${tmp.path}/ghost-app-v2.5.apk';
+
+      // First call downloads.
+      await svc.downloadApkToFile(asset, path, expectedSha256: sha);
+      expect(requests, 1);
+
+      // Second call reuses cache with 0 HTTP requests.
+      var progressHit = 0;
+      await svc.downloadApkToFile(
+        asset,
+        path,
+        expectedSha256: sha,
+        onProgress: (r, t) => progressHit = r,
+      );
+      expect(requests, 1);
+      expect(progressHit, apkBytes.length);
+
+      // Corrupt cached file -> must re-download.
+      final bad = Uint8List.fromList(apkBytes);
+      bad[10] ^= 0xFF;
+      await File(path).writeAsBytes(bad);
+      await svc.downloadApkToFile(asset, path, expectedSha256: sha);
+      expect(requests, 2);
+    });
+
+    test('downloadFirmwareCached caches and reuses verified firmware image',
+        () async {
+      final tmp = await Directory.systemTemp.createTemp('ghost_fw_cache_');
+      addTearDown(() async {
+        if (await tmp.exists()) await tmp.delete(recursive: true);
+      });
+
+      final fwBytes = Uint8List(4096);
+      fwBytes[0] = 0xE9;
+      for (var i = 1; i < fwBytes.length; i++) {
+        fwBytes[i] = (i * 3) & 0xFF;
+      }
+      final sha = (await Sha256().hash(fwBytes))
+          .bytes
+          .map((b) => b.toRadixString(16).padLeft(2, '0'))
+          .join();
+
+      var requests = 0;
+      final client = MockClient.streaming((req, _) async {
+        requests += 1;
+        return http.StreamedResponse(
+          Stream<List<int>>.value(fwBytes),
+          200,
+          contentLength: fwBytes.length,
+        );
+      });
+      final svc = FirmwareUpdateService(client: client);
+      final asset = GitHubReleaseAsset(
+        name: 'ghost-s3-zero.bin',
+        downloadUrl: 'https://example.com/ghost-s3-zero.bin',
+        size: fwBytes.length,
+      );
+      final path = '${tmp.path}/ghost-fw-v2.5-ghost-s3-zero.bin';
+
+      final first = await svc.downloadFirmwareCached(
+        asset,
+        path,
+        expectedSha256: sha,
+      );
+      expect(requests, 1);
+      expect(first, fwBytes);
+      expect(await File(path).exists(), isTrue);
+
+      final second = await svc.downloadFirmwareCached(
+        asset,
+        path,
+        expectedSha256: sha,
+      );
+      expect(requests, 1);
+      expect(second, fwBytes);
+    });
+
+    test('cleanupUpdatesCache removes old APKs, legacy file, and .part files while keeping newer APK',
+        () async {
+      final tmp = await Directory.systemTemp.createTemp('ghost_cleanup_');
+      addTearDown(() async {
+        if (await tmp.exists()) await tmp.delete(recursive: true);
+      });
+
+      final oldApk = await File('${tmp.path}/ghost-app-v2.3.apk').writeAsString('old');
+      final sameApk = await File('${tmp.path}/ghost-app-v2.4.apk').writeAsString('same');
+      final newerApk = await File('${tmp.path}/ghost-app-v2.5.apk').writeAsString('new');
+      final legacyApk = await File('${tmp.path}/ghost-update.apk').writeAsString('legacy');
+      final partFile = await File('${tmp.path}/ghost-app-v2.5.apk.part').writeAsString('part');
+
+      await FirmwareUpdateService.cleanupUpdatesCache(
+        tmp,
+        currentAppVersion: const AppVersion(2, 4, 0),
+      );
+
+      expect(await oldApk.exists(), isFalse);
+      expect(await sameApk.exists(), isFalse);
+      expect(await legacyApk.exists(), isFalse);
+      expect(await partFile.exists(), isFalse);
+      expect(await newerApk.exists(), isTrue);
     });
   });
 }

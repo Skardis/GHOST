@@ -609,6 +609,167 @@ class FirmwareUpdateService {
     return bytes;
   }
 
+  static Future<String> sha256FileHex(File file) async {
+    final hashSink = Sha256().newHashSink();
+    await for (final chunk in file.openRead()) {
+      hashSink.add(chunk);
+    }
+    hashSink.close();
+    final digest = await hashSink.hash();
+    return digest.bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  static Future<bool> isCachedApkValid(
+    File file, {
+    int expectedSize = 0,
+    String? expectedSha256,
+  }) async {
+    if (!await file.exists()) return false;
+    final len = await file.length();
+    if (len < 1024) return false;
+    if (expectedSize > 0 && len != expectedSize) return false;
+
+    final raf = await file.open();
+    final List<int> header;
+    try {
+      header = await raf.read(2);
+    } finally {
+      await raf.close();
+    }
+    if (header.length < 2 || header[0] != 0x50 || header[1] != 0x4B) {
+      return false;
+    }
+
+    if (expectedSha256 != null && expectedSha256.trim().isNotEmpty) {
+      final actualHex = await sha256FileHex(file);
+      return actualHex == expectedSha256.trim().toLowerCase();
+    }
+    return expectedSize > 0;
+  }
+
+  static Future<void> cleanupUpdatesCache(
+    Directory updatesDir, {
+    required AppVersion currentAppVersion,
+    String? keepFileName,
+  }) async {
+    if (!await updatesDir.exists()) return;
+    final fwFiles = <File>[];
+
+    try {
+      await for (final entity in updatesDir.list()) {
+        if (entity is! File) continue;
+        final name = entity.uri.pathSegments.isNotEmpty
+            ? entity.uri.pathSegments.last
+            : entity.path.split(Platform.pathSeparator).last;
+
+        if (name == keepFileName) {
+          if (name.startsWith('ghost-fw-') && name.endsWith('.bin')) {
+            fwFiles.add(entity);
+          }
+          continue;
+        }
+
+        if (name.endsWith('.part') || name == 'ghost-update.apk') {
+          try {
+            await entity.delete();
+          } catch (_) {}
+          continue;
+        }
+
+        if (name.startsWith('ghost-app-') && name.endsWith('.apk')) {
+          final tag = name.substring('ghost-app-'.length, name.length - 4);
+          final parsed = AppVersion.tryParse(tag);
+          final replacingApk =
+              keepFileName != null && keepFileName.startsWith('ghost-app-');
+          if (replacingApk ||
+              parsed == null ||
+              !(parsed > currentAppVersion)) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
+          continue;
+        }
+
+        if (name.startsWith('ghost-fw-') && name.endsWith('.bin')) {
+          fwFiles.add(entity);
+        }
+      }
+
+      if (fwFiles.length > 4) {
+        fwFiles.sort((a, b) {
+          try {
+            return b.lastModifiedSync().compareTo(a.lastModifiedSync());
+          } catch (_) {
+            return 0;
+          }
+        });
+        for (final file in fwFiles.skip(4)) {
+          final name = file.uri.pathSegments.isNotEmpty
+              ? file.uri.pathSegments.last
+              : file.path.split(Platform.pathSeparator).last;
+          if (name == keepFileName) continue;
+          try {
+            await file.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<Uint8List> downloadFirmwareCached(
+    GitHubReleaseAsset asset,
+    String cachePath, {
+    void Function(int received, int total)? onProgress,
+    bool Function()? isCancelled,
+    String? expectedSha256,
+    String? authToken,
+  }) async {
+    final cacheFile = File(cachePath);
+    if (await cacheFile.exists()) {
+      try {
+        final len = await cacheFile.length();
+        if (len >= 4096 && (asset.size <= 0 || len == asset.size)) {
+          final bytes = await cacheFile.readAsBytes();
+          if (bytes.length >= 4096 && bytes[0] == 0xE9) {
+            var shaOk = true;
+            if (expectedSha256 != null && expectedSha256.trim().isNotEmpty) {
+              final digest = await Sha256().hash(bytes);
+              final actualHex = digest.bytes
+                  .map((b) => b.toRadixString(16).padLeft(2, '0'))
+                  .join();
+              shaOk = actualHex == expectedSha256.trim().toLowerCase();
+            }
+            if (shaOk) {
+              onProgress?.call(bytes.length, bytes.length);
+              return bytes;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    final bytes = await downloadFirmwareBytes(
+      asset,
+      onProgress: onProgress,
+      isCancelled: isCancelled,
+      expectedSha256: expectedSha256,
+      authToken: authToken,
+    );
+
+    try {
+      await cacheFile.parent.create(recursive: true);
+      final partFile = File('$cachePath.part');
+      await partFile.writeAsBytes(bytes, flush: true);
+      if (await cacheFile.exists()) {
+        await cacheFile.delete();
+      }
+      await partFile.rename(cachePath);
+    } catch (_) {}
+
+    return bytes;
+  }
+
   Future<File> downloadApkToFile(
     GitHubReleaseAsset asset,
     String destinationPath, {
@@ -616,7 +777,20 @@ class FirmwareUpdateService {
     bool Function()? isCancelled,
     String? expectedSha256,
     String? authToken,
+    bool reuseCached = true,
   }) async {
+    final destFile = File(destinationPath);
+    if (reuseCached &&
+        await isCachedApkValid(
+          destFile,
+          expectedSize: asset.size,
+          expectedSha256: expectedSha256,
+        )) {
+      final len = await destFile.length();
+      onProgress?.call(len, len);
+      return destFile;
+    }
+
     final resp = await _sendAssetRequest(asset, authToken: authToken);
 
     if (resp.statusCode == 401 || resp.statusCode == 403) {
@@ -637,7 +811,6 @@ class FirmwareUpdateService {
             ? resp.contentLength!
             : asset.size;
 
-    final destFile = File(destinationPath);
     await destFile.parent.create(recursive: true);
     final partFile = File('$destinationPath.part');
     if (await partFile.exists()) {

@@ -437,6 +437,7 @@ class AppController extends ChangeNotifier {
         _appVersion = parsed;
       }
     }
+    unawaited(_cleanupOldUpdateFiles());
     link.setAppVersion(_appVersion.toString());
     await link.init();
     try {
@@ -1199,6 +1200,28 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  String _safeCacheTag(String raw) =>
+      raw.trim().replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+
+  Future<Directory> _updatesCacheDir() async {
+    final cacheDir = await NativeBridge.getAppCacheDir();
+    final baseDir = (cacheDir != null && cacheDir.isNotEmpty)
+        ? cacheDir
+        : Directory.systemTemp.path;
+    return Directory('$baseDir/updates');
+  }
+
+  Future<void> _cleanupOldUpdateFiles({String? keepFileName}) async {
+    try {
+      final dir = await _updatesCacheDir();
+      await FirmwareUpdateService.cleanupUpdatesCache(
+        dir,
+        currentAppVersion: _appVersion,
+        keepFileName: keepFileName,
+      );
+    } catch (_) {}
+  }
+
   Future<String> downloadAndInstallAppUpdate({
     void Function(int received, int total)? onProgress,
     bool Function()? isCancelled,
@@ -1217,10 +1240,10 @@ class AppController extends ChangeNotifier {
       expectedSha = sums[release.apkAsset.name.toLowerCase()];
     }
 
-    final cacheDir = await NativeBridge.getAppCacheDir();
-    final baseDir =
-        (cacheDir != null && cacheDir.isNotEmpty) ? cacheDir : Directory.systemTemp.path;
-    final apkPath = '$baseDir/updates/ghost-update.apk';
+    final updatesDir = await _updatesCacheDir();
+    final fileName = 'ghost-app-${_safeCacheTag(release.tagName)}.apk';
+    final apkPath = '${updatesDir.path}/$fileName';
+    await _cleanupOldUpdateFiles(keepFileName: fileName);
 
     await firmwareUpdates.downloadApkToFile(
       release.apkAsset,
@@ -1229,6 +1252,7 @@ class AppController extends ChangeNotifier {
       isCancelled: isCancelled,
       expectedSha256: expectedSha,
       authToken: _effectiveGithubToken,
+      reuseCached: true,
     );
 
     return NativeBridge.installApk(apkPath);
@@ -1243,10 +1267,26 @@ class AppController extends ChangeNotifier {
 
   Future<Uint8List> downloadReleaseFirmware(
     GitHubReleaseAsset asset, {
+    String? releaseTag,
     void Function(int received, int total)? onProgress,
     bool Function()? isCancelled,
     String? expectedSha256,
-  }) {
+  }) async {
+    if (releaseTag != null && releaseTag.trim().isNotEmpty) {
+      final updatesDir = await _updatesCacheDir();
+      final fileName =
+          'ghost-fw-${_safeCacheTag(releaseTag)}-${_safeCacheTag(asset.name)}';
+      final bytes = await firmwareUpdates.downloadFirmwareCached(
+        asset,
+        '${updatesDir.path}/$fileName',
+        onProgress: onProgress,
+        isCancelled: isCancelled,
+        expectedSha256: expectedSha256,
+        authToken: _effectiveGithubToken,
+      );
+      unawaited(_cleanupOldUpdateFiles(keepFileName: fileName));
+      return bytes;
+    }
     return firmwareUpdates.downloadFirmwareBytes(
       asset,
       onProgress: onProgress,

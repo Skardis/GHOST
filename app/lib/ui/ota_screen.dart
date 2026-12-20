@@ -207,6 +207,7 @@ class _OtaScreenState extends State<OtaScreen> {
 
       final bytes = await widget.controller.downloadReleaseFirmware(
         asset,
+        releaseTag: release.tagName,
         expectedSha256: expectedSha,
         onProgress: (received, total) {
           if (!mounted) return;
