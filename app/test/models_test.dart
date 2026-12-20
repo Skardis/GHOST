@@ -83,6 +83,9 @@ void main() {
 
       expect(base.copyWith(touchpadReportIntervalMs: 25).touchpadReportIntervalMs, 20);
       expect(base.copyWith(touchpadReportIntervalMs: 3).touchpadReportIntervalMs, 8);
+      expect(base.copyWith(pointerMode: 'hybrid').pointerMode, 'hybrid');
+      expect(AppSettings.normalizePointerMode('hybrid'), 'hybrid');
+      expect(AppSettings.normalizePointerMode('invalid'), 'touchpad');
     });
   });
 

@@ -154,7 +154,7 @@ class AppController extends ChangeNotifier {
   String? _githubToken;
   bool get hasGithubToken => _githubToken != null && _githubToken!.isNotEmpty;
 
-  AppVersion _appVersion = const AppVersion(2, 2, 0);
+  AppVersion _appVersion = const AppVersion(2, 4, 0);
   AppVersion get appVersion => _appVersion;
   GitHubAppRelease? _latestAppRelease;
   GitHubAppRelease? get latestAppRelease => _latestAppRelease;
@@ -414,9 +414,9 @@ class AppController extends ChangeNotifier {
         prefs.getInt(_prefTouchpadReportIntervalMs) ?? 8,
       ),
       jigglerIntervalSecs: (prefs.getInt(_prefJigglerInterval) ?? 30).clamp(5, 120),
-      pointerMode: prefs.getString(_prefPointerMode) == 'mouse'
-          ? 'mouse'
-          : 'touchpad',
+      pointerMode: AppSettings.normalizePointerMode(
+        prefs.getString(_prefPointerMode),
+      ),
       directWifiCapacityMb: AppSettings.normalizeDriveCapacity(
         prefs.getInt(_prefDirectDriveMb) ?? 64,
       ),
@@ -1329,6 +1329,16 @@ class AppController extends ChangeNotifier {
     _fwVersionByDevice[id] = (major: info.fwMajor, minor: info.fwMinor);
     notifyListeners();
     return info;
+  }
+
+  Future<({bool hasCrash, String text})> getDiagLog([String? deviceId]) {
+    final id = deviceId ?? _primaryTargetId();
+    return ble.getDiagLog(id);
+  }
+
+  Future<GhostAck> clearDiagLog([String? deviceId]) {
+    final id = deviceId ?? _primaryTargetId();
+    return ble.clearDiagLog(id);
   }
 
   Future<void> uploadFirmwareOta(

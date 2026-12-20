@@ -16,7 +16,7 @@ esp-alloc = "0.11.0"
 esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32s3"] }
 esp-storage = { version = "0.10.0", features = ["esp32s3"] }
 esp-println = { version = "0.18.0", default-features = false, features = ["esp32s3", "uart", "log-04"] }
-esp-backtrace = { version = "0.20.0", features = ["esp32s3", "println", "panic-handler"] }
+esp-backtrace = { version = "0.20.0", features = ["esp32s3", "println"] }
 esp-hal-smartled = { version = "0.18.0", features = ["esp32s3"] }
 smart-leds = "0.4"
 
@@ -24,6 +24,7 @@ trouble-host = { version = "0.7.0", default-features = false, features = ["perip
 bt-hci = "0.9"
 embassy-usb = { version = "0.6.0", features = ["max-handler-count-8", "max-interface-count-6"] }
 embassy-net = { version = "0.9", features = ["proto-ipv4", "tcp", "udp", "medium-ethernet"] }
+critical-section = "1.2"
 embassy-executor = "0.10"
 embassy-time = "0.5"
 embassy-sync = "0.8"

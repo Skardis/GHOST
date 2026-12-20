@@ -432,6 +432,39 @@ class GhostSessionClient {
     );
   }
 
+  Future<({bool hasCrash, String text})> getDiagLog() async {
+    final buf = <int>[];
+    var hasCrash = false;
+    var offset = 0;
+    var totalLen = 0;
+
+    for (var step = 0; step < 16; step++) {
+      final rsp = await _sendEncryptedRaw(
+        Uint8List.fromList([0x22, offset & 0xFF, (offset >> 8) & 0xFF]),
+      );
+      if (rsp.length < 6 || rsp[0] != 0x8C) {
+        throw const FormatException('Unexpected diagnostic log response');
+      }
+      final bd = ByteData.sublistView(rsp);
+      hasCrash = rsp[1] != 0;
+      totalLen = bd.getUint16(2, Endian.little);
+      final chunk = rsp.sublist(6);
+      if (chunk.isEmpty) break;
+      buf.addAll(chunk);
+      offset = buf.length;
+      if (offset >= totalLen) break;
+    }
+
+    return (
+      hasCrash: hasCrash,
+      text: utf8.decode(buf, allowMalformed: true),
+    );
+  }
+
+  Future<GhostAck> clearDiagLog() {
+    return _sendEncryptedCommand(Uint8List.fromList([0x23]));
+  }
+
   Future<FidoInfo> getFidoInfo() async {
     final rsp = await _sendEncryptedRaw(Uint8List.fromList([0x10]));
     if (rsp.isEmpty || rsp[0] != 0x87 || (rsp.length != 7 && rsp.length != 10)) {

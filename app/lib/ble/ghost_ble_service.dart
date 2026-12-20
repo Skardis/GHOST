@@ -997,6 +997,16 @@ class GhostBleService {
     );
   }
 
+  Future<({bool hasCrash, String text})> getDiagLog(String deviceId) async {
+    final s = await _ensureSession(deviceId);
+    return s.getDiagLog();
+  }
+
+  Future<GhostAck> clearDiagLog(String deviceId) async {
+    final s = await _ensureSession(deviceId);
+    return s.clearDiagLog();
+  }
+
   Future<void> disconnectDevice(String deviceId) async {
     await disablePassiveAutoConnect(deviceId, disconnect: true);
     await _disconnectActiveOnly(deviceId);

@@ -7,6 +7,7 @@ import '../models/fido_drive.dart';
 import '../services/biometric_service.dart';
 import '../state/app_controller.dart';
 import 'devices_screen.dart';
+import 'diagnostics_screen.dart';
 import 'layouts_screen.dart';
 import 'led_settings_screen.dart';
 import 'link_screen.dart';
@@ -1393,6 +1394,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
             }
             await ctrl.updateSettings(s.copyWith(appLockEnabled: val));
           },
+        ),
+        const Divider(height: 32),
+        _sectionHeader('Diagnostics & Crash Report'),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.bug_report_outlined),
+            title: const Text('Diagnostics & Crash Report'),
+            subtitle: const Text(
+              'View privacy-safe firmware crash logs or copy/save a report.',
+              style: TextStyle(
+                fontSize: 12,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => DiagnosticsScreen(controller: ctrl),
+              ),
+            ),
+          ),
         ),
         const Divider(height: 32),
         _sectionHeader('Danger Zone', color: GhostColors.danger),

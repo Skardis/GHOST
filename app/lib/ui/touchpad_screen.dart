@@ -22,7 +22,10 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
 
   DateTime? _gestureStart;
   DateTime? _lastSingleTapAt;
+  DateTime? _threeFingerReleasedAt;
   int _maxFingerCount = 0;
+
+  bool _gesturesEnabled(String mode) => mode != 'mouse';
 
   bool _doubleTapDragPending = false;
   bool _doubleTapDragActive = false;
@@ -164,7 +167,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
       _downPositions.clear();
       _maxTravel.clear();
 
-      if (widget.controller.settings.pointerMode == 'touchpad' &&
+      if (_gesturesEnabled(widget.controller.settings.pointerMode) &&
           _lastSingleTapAt != null &&
           now.difference(_lastSingleTapAt!).inMilliseconds <= 260) {
         _doubleTapDragPending = true;
@@ -183,6 +186,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
       _maxFingerCount = _pointers.length;
     }
     if (_pointers.length == 3) {
+      _threeFingerReleasedAt = null;
       _threeFingerDx = 0;
       _threeFingerDy = 0;
       _threeFingerFired = false;
@@ -205,9 +209,12 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
     if (!_hasConnectedTarget) return;
 
     final s = widget.controller.settings;
+    final gesturesOn = _gesturesEnabled(s.pointerMode);
     final pointerCount = _pointers.length;
+    final inThreeFingerCooldown = _threeFingerReleasedAt != null &&
+        DateTime.now().difference(_threeFingerReleasedAt!).inMilliseconds < 160;
 
-    if (pointerCount == 1 && _maxFingerCount < 3) {
+    if (pointerCount == 1 && !inThreeFingerCooldown) {
       if (_doubleTapDragPending && !_doubleTapDragActive && dist > 6.0) {
         _doubleTapDragActive = true;
         _doubleTapDragPending = false;
@@ -220,16 +227,14 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
       _accumDx += delta.dx * scale;
       _accumDy += delta.dy * scale;
       _scheduleFlush();
-    } else if (pointerCount == 2 &&
-        _maxFingerCount < 3 &&
-        s.pointerMode == 'touchpad') {
+    } else if (pointerCount == 2 && gesturesOn && !inThreeFingerCooldown) {
       final scrollSign = s.naturalScroll ? 1.0 : -1.0;
       final panSign = s.naturalScroll ? -1.0 : 1.0;
       final scrollScale = 0.22 * s.scrollSensitivity;
       _accumWheel += (delta.dy / 2.0) * scrollScale * scrollSign;
       _accumPan += (delta.dx / 2.0) * scrollScale * panSign;
       _scheduleFlush();
-    } else if (pointerCount == 3 && s.pointerMode == 'touchpad') {
+    } else if (pointerCount == 3 && gesturesOn) {
       _threeFingerDx += delta.dx / 3.0;
       _threeFingerDy += delta.dy / 3.0;
       if (!_threeFingerFired &&
@@ -253,10 +258,16 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
   }
 
   void _onPointerUpOrCancel(PointerEvent e) {
+    final prevCount = _pointers.length;
     _pointers.remove(e.pointer);
+
+    if (prevCount >= 3 && _pointers.length < 3) {
+      _threeFingerReleasedAt = DateTime.now();
+    }
 
     if (_pointers.isNotEmpty) return;
 
+    _threeFingerReleasedAt = null;
     _flushDeltas();
 
     final start = _gestureStart;
@@ -279,11 +290,11 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
       return;
     }
 
-    final isTouchpad = widget.controller.settings.pointerMode == 'touchpad';
-    if (isTouchpad && elapsedMs <= 220 && maxDist < 12.0 && _maxFingerCount == 1) {
+    final gesturesOn = _gesturesEnabled(widget.controller.settings.pointerMode);
+    if (gesturesOn && elapsedMs <= 220 && maxDist < 12.0 && _maxFingerCount == 1) {
       _lastSingleTapAt = DateTime.now();
       _sendClick(0x01);
-    } else if (isTouchpad &&
+    } else if (gesturesOn &&
         elapsedMs <= 260 &&
         maxDist < 16.0 &&
         _maxFingerCount == 2) {
@@ -346,6 +357,9 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
         final ctrl = widget.controller;
         final s = ctrl.settings;
         final isMouseMode = s.pointerMode == 'mouse';
+        final isHybridMode = s.pointerMode == 'hybrid';
+        final showMouseControls = s.pointerMode != 'touchpad';
+        final showDeskRow = s.pointerMode == 'touchpad';
         final connected = _hasConnectedTarget;
 
         return Padding(
@@ -369,11 +383,22 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                           _ModeTab(
                             label: 'Touchpad',
                             icon: Icons.touch_app_outlined,
-                            selected: !isMouseMode,
+                            selected: s.pointerMode == 'touchpad',
                             onTap: () {
                               HapticFeedback.selectionClick();
                               ctrl.updateSettings(
                                 s.copyWith(pointerMode: 'touchpad'),
+                              );
+                            },
+                          ),
+                          _ModeTab(
+                            label: 'Hybrid',
+                            icon: Icons.tune_rounded,
+                            selected: isHybridMode,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              ctrl.updateSettings(
+                                s.copyWith(pointerMode: 'hybrid'),
                               );
                             },
                           ),
@@ -475,7 +500,9 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                           child: Text(
                             isMouseMode
                                 ? 'Slide to move cursor'
-                                : 'Tap: Left · 2-finger tap: Right · 2-finger drag: Scroll\nDouble-tap hold: Drag · 3-finger swipe: Workspaces / Overview',
+                                : (isHybridMode
+                                    ? 'Touchpad gestures active · Use buttons & wheel below anytime'
+                                    : 'Tap: Left · 2-finger tap: Right · 2-finger drag: Scroll\nDouble-tap hold: Drag · 3-finger swipe: Workspaces / Overview'),
                             textAlign: TextAlign.center,
                             softWrap: true,
                             style: TextStyle(
@@ -491,7 +518,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                   ),
                 ),
               ),
-              if (!isMouseMode) ...[
+              if (showDeskRow) ...[
                 const SizedBox(height: 8),
                 SizedBox(
                   height: 38,
@@ -537,10 +564,10 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                   ),
                 ),
               ],
-              if (isMouseMode) ...[
+              if (showMouseControls) ...[
                 const SizedBox(height: 10),
                 SizedBox(
-                  height: 92,
+                  height: isHybridMode ? 82 : 92,
                   child: Row(
                     children: [
                       Expanded(
@@ -679,6 +706,7 @@ class _ModeTab extends StatelessWidget {
         onTap: onTap,
         child: Container(
           height: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 4),
           decoration: BoxDecoration(
             color: selected ? GhostColors.surfaceHigh : Colors.transparent,
             borderRadius: BorderRadius.circular(7),
@@ -688,20 +716,24 @@ class _ModeTab extends StatelessWidget {
             children: [
               Icon(
                 icon,
-                size: 15,
+                size: 14,
                 color: selected
                     ? GhostColors.textPrimary
                     : GhostColors.textSecondary,
               ),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                  color: selected
-                      ? GhostColors.textPrimary
-                      : GhostColors.textSecondary,
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                    color: selected
+                        ? GhostColors.textPrimary
+                        : GhostColors.textSecondary,
+                  ),
                 ),
               ),
             ],

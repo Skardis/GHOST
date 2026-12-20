@@ -6,17 +6,17 @@ use esp_hal::{peripherals::BT, rng::Rng};
 use esp_radio::ble::controller::BleConnector;
 use ghost_proto::{
     command::{
-        decode_command, encode_ack, encode_drive_state, encode_error, encode_fido_cred_empty,
-        encode_fido_cred_response, encode_fido_info_response, encode_fido_prompt,
-        encode_fido_slots_response, encode_fido_state_response, encode_jiggler_state_response,
-        encode_led_config_response, encode_ota_info_response, AckResponse, AckStatus, Command,
-        DriveMode, DriveState, FidoInfo, JigglerConfig, LedConfig, CMD_ABORT, CMD_CONSUMER_KEY,
-        CMD_FIDO_DELETE_CRED, CMD_FIDO_RESPONSE, CMD_FIDO_SET_PIN, CMD_FIDO_SET_UV_CONFIG,
-        CMD_OTA_ABORT, CMD_OTA_BEGIN, CMD_OTA_CHUNK, CMD_OTA_FINISH, CMD_PING, CMD_RESET_DONGLE,
-        CMD_SET_CLIENT_VERSION, CMD_SET_JIGGLER, CMD_SET_LED_CONFIG, CMD_SET_MOUSE_CONFIG,
-        CMD_SET_MOUSE_ENABLED, CMD_STORAGE_FORMAT, CMD_STORAGE_WRITE_SECTOR, CMD_TYPE_KEYSTROKES,
-        MAX_KEYSTROKES, RESET_FLAG_FIDO, RESET_FLAG_LED, RESET_FLAG_PAIRING, RESET_FLAG_STORAGE,
-        SECTOR_SIZE,
+        decode_command, encode_ack, encode_diag_log_response, encode_drive_state, encode_error,
+        encode_fido_cred_empty, encode_fido_cred_response, encode_fido_info_response,
+        encode_fido_prompt, encode_fido_slots_response, encode_fido_state_response,
+        encode_jiggler_state_response, encode_led_config_response, encode_ota_info_response,
+        AckResponse, AckStatus, Command, DriveMode, DriveState, FidoInfo, JigglerConfig, LedConfig,
+        CMD_ABORT, CMD_CLEAR_DIAG_LOG, CMD_CONSUMER_KEY, CMD_FIDO_DELETE_CRED, CMD_FIDO_RESPONSE,
+        CMD_FIDO_SET_PIN, CMD_FIDO_SET_UV_CONFIG, CMD_OTA_ABORT, CMD_OTA_BEGIN,
+        CMD_OTA_CHUNK, CMD_OTA_FINISH, CMD_PING, CMD_RESET_DONGLE, CMD_SET_CLIENT_VERSION,
+        CMD_SET_JIGGLER, CMD_SET_LED_CONFIG, CMD_SET_MOUSE_CONFIG, CMD_SET_MOUSE_ENABLED,
+        CMD_STORAGE_FORMAT, CMD_STORAGE_WRITE_SECTOR, CMD_TYPE_KEYSTROKES, MAX_KEYSTROKES,
+        RESET_FLAG_FIDO, RESET_FLAG_LED, RESET_FLAG_PAIRING, RESET_FLAG_STORAGE, SECTOR_SIZE,
     },
     crypto::{MSG_CLIENT_AUTH, MSG_CLIENT_DATA, MSG_CLIENT_HELLO, MSG_PAIR_HELLO},
     framing::{ChunkReassembler, FLAG_END, FLAG_START, MAX_MSG_LEN},
@@ -29,6 +29,8 @@ use trouble_host::prelude::*;
 use zeroize::Zeroize;
 
 use crate::{
+    board::BOARD_NAME,
+    diag,
     fido2::{sync_fido_runtime_flags, FIDO_PROMPT_SIGNAL, FIDO_UP_RESPONSE},
     led::{get_led_config, set_led_config, set_led_state, LedState},
     ota::{query_ota_info, OtaSession},
@@ -247,11 +249,14 @@ pub async fn run_ble_loop<'d>(bt: BT<'d>, mac: [u8; 6]) {
 
             BLE_CONNECTED.store(true, Ordering::Release);
             set_led_state(LedState::Connected);
+            diag::record_event("ble connected");
             log::info!("BLE client connected");
 
             handle_connection(&conn, &server, &rng, &mut stored_psk, &mut pairing_until).await;
 
+            diag::OTA_ACTIVE.store(false, Ordering::Release);
             BLE_CONNECTED.store(false, Ordering::Release);
+            diag::record_event("ble disconnected");
             if !JIGGLER_ENABLED.load(Ordering::Acquire) {
                 set_usb_mouse_enabled(false);
             }
@@ -268,9 +273,18 @@ pub async fn run_ble_loop<'d>(bt: BT<'d>, mac: [u8; 6]) {
     };
 
     match select(runner.run(), ble_task).await {
-        Either::First(Err(e)) => log::error!("BLE host runner exited with error: {:?}", e),
-        Either::First(Ok(())) => log::error!("BLE host runner exited unexpectedly"),
-        Either::Second(()) => log::error!("BLE GATT task exited unexpectedly"),
+        Either::First(Err(e)) => {
+            diag::record_event("ble runner error");
+            log::error!("BLE host runner exited with error: {:?}", e);
+        }
+        Either::First(Ok(())) => {
+            diag::record_event("ble runner exited");
+            log::error!("BLE host runner exited unexpectedly");
+        }
+        Either::Second(()) => {
+            diag::record_event("ble task exited");
+            log::error!("BLE GATT task exited unexpectedly");
+        }
     }
 }
 
@@ -324,6 +338,7 @@ async fn handle_connection<P: PacketPool>(
     let mut ota_session: Option<OtaSession> = None;
 
     loop {
+        diag::BLE_HEARTBEAT.fetch_add(1, Ordering::Relaxed);
         let ticker = Timer::after(Duration::from_millis(500));
         match select4(
             conn.next(),
@@ -520,6 +535,8 @@ fn is_version_exempt(cmd: &Command<'_>) -> bool {
             | Command::OtaFinish
             | Command::OtaAbort
             | Command::ResetDongle(_)
+            | Command::GetDiagLog { .. }
+            | Command::ClearDiagLog
     )
 }
 
@@ -592,10 +609,12 @@ async fn process_protocol_message<P: PacketPool>(
         MSG_CLIENT_AUTH => match session.on_client_auth(msg) {
             Ok(auth_ok) => {
                 set_led_state(LedState::Connected);
+                diag::record_event("auth ok");
                 send_chunked(tx_char, conn, &auth_ok).await;
             }
             Err(_) => {
                 set_led_state(LedState::AuthError);
+                diag::record_event("auth failed");
                 send_chunked(
                     tx_char,
                     conn,
@@ -629,7 +648,11 @@ async fn process_protocol_message<P: PacketPool>(
                 }));
             };
 
-            match decode_command(&plain[..plain_len]) {
+            let decoded_cmd = decode_command(&plain[..plain_len]);
+            if decoded_cmd.is_ok() {
+                diag::record_cmd(plain[0]);
+            }
+            match decoded_cmd {
                 Ok(Command::SetClientVersion {
                     app_major,
                     app_minor,
@@ -1157,9 +1180,12 @@ async fn process_protocol_message<P: PacketPool>(
                     };
                     if let Some(sess) = begun {
                         *ota_session = Some(sess);
+                        diag::OTA_ACTIVE.store(true, Ordering::Release);
+                        diag::record_event("ota begin");
                         set_led_state(LedState::Typing);
                         push_ack(&mut rsp_bytes, CMD_OTA_BEGIN, AckStatus::Ok);
                     } else {
+                        diag::record_event("ota begin failed");
                         push_ack(&mut rsp_bytes, CMD_OTA_BEGIN, AckStatus::InvalidCommand);
                     }
                 }
@@ -1175,6 +1201,8 @@ async fn process_protocol_message<P: PacketPool>(
                     };
                     if !ok {
                         *ota_session = None;
+                        diag::OTA_ACTIVE.store(false, Ordering::Release);
+                        diag::record_event("ota chunk failed");
                         set_led_state(LedState::Connected);
                     }
                     push_ack(
@@ -1197,9 +1225,13 @@ async fn process_protocol_message<P: PacketPool>(
                     } else {
                         false
                     };
+                    diag::OTA_ACTIVE.store(false, Ordering::Release);
                     set_led_state(LedState::Connected);
                     if ok {
+                        diag::record_event("ota finish ok");
                         reboot_after_ack = true;
+                    } else {
+                        diag::record_event("ota finish failed");
                     }
                     push_ack(
                         &mut rsp_bytes,
@@ -1213,8 +1245,51 @@ async fn process_protocol_message<P: PacketPool>(
                 }
                 Ok(Command::OtaAbort) => {
                     *ota_session = None;
+                    diag::OTA_ACTIVE.store(false, Ordering::Release);
+                    diag::record_event("ota abort");
                     set_led_state(LedState::Connected);
                     push_ack(&mut rsp_bytes, CMD_OTA_ABORT, AckStatus::Ok);
+                }
+                Ok(Command::GetDiagLog { offset }) => {
+                    let saved = {
+                        let mut guard = STORAGE.lock().await;
+                        guard.as_mut().and_then(|ks| ks.load_diag_log())
+                    };
+                    let (has_crash, full) = match saved {
+                        Some(bytes) => (true, bytes),
+                        None => (false, diag::format_live_report(BOARD_NAME)),
+                    };
+                    let total_len = full.len().min(u16::MAX as usize) as u16;
+                    let off = (offset as usize).min(full.len());
+                    let end = (off + 512).min(full.len());
+                    let mut tmp: Vec<u8, 540> = Vec::new();
+                    let _ = encode_diag_log_response(
+                        has_crash,
+                        total_len,
+                        off as u16,
+                        &full[off..end],
+                        &mut tmp,
+                    );
+                    rsp_bytes.extend_from_slice(&tmp);
+                }
+                Ok(Command::ClearDiagLog) => {
+                    let ok = {
+                        let mut guard = STORAGE.lock().await;
+                        guard
+                            .as_mut()
+                            .map(|ks| ks.erase_diag_log().is_ok())
+                            .unwrap_or(false)
+                    };
+                    diag::record_event("diag cleared");
+                    push_ack(
+                        &mut rsp_bytes,
+                        CMD_CLEAR_DIAG_LOG,
+                        if ok {
+                            AckStatus::Ok
+                        } else {
+                            AckStatus::InvalidCommand
+                        },
+                    );
                 }
                 Err(_) => {
                     let err = encode_error(0x01);

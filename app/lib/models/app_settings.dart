@@ -39,7 +39,7 @@ class AppSettings {
   final bool highRateBleMouse;
   final int touchpadReportIntervalMs;
   final int jigglerIntervalSecs;
-  final String pointerMode; // 'touchpad' | 'mouse'
+  final String pointerMode; // 'touchpad' | 'hybrid' | 'mouse'
   final int directWifiCapacityMb;
   final bool appLockEnabled;
   final bool autoCheckUpdates;
@@ -56,6 +56,12 @@ class AppSettings {
     if (ms >= 16) return 20;
     if (ms >= 10) return 12;
     return 8;
+  }
+
+  static String normalizePointerMode(String? mode) {
+    if (mode == 'mouse') return 'mouse';
+    if (mode == 'hybrid') return 'hybrid';
+    return 'touchpad';
   }
 
   AppSettings copyWith({
@@ -81,9 +87,9 @@ class AppSettings {
     String? githubRepo,
     bool? githubRepoPrivate,
   }) {
-    final normalizedMode = pointerMode == 'mouse'
-        ? 'mouse'
-        : (pointerMode == 'touchpad' ? 'touchpad' : this.pointerMode);
+    final normalizedMode = pointerMode != null
+        ? normalizePointerMode(pointerMode)
+        : this.pointerMode;
     final normalizedRepo =
         (githubRepo != null && githubRepo.trim().isNotEmpty)
             ? githubRepo.trim()

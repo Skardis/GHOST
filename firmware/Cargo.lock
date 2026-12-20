@@ -1553,6 +1553,7 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "bt-hci",
+ "critical-section",
  "embassy-executor",
  "embassy-futures",
  "embassy-net",

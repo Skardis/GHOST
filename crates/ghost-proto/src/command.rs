@@ -38,6 +38,8 @@ pub const CMD_OTA_FINISH: u8 = 0x1E;
 pub const CMD_OTA_ABORT: u8 = 0x1F;
 pub const CMD_SET_CLIENT_VERSION: u8 = 0x20;
 pub const CMD_SET_MOUSE_CONFIG: u8 = 0x21;
+pub const CMD_GET_DIAG_LOG: u8 = 0x22;
+pub const CMD_CLEAR_DIAG_LOG: u8 = 0x23;
 
 pub const RESET_FLAG_PAIRING: u8 = 0x01;
 pub const RESET_FLAG_LED: u8 = 0x02;
@@ -55,6 +57,7 @@ pub const RSP_FIDO_CRED: u8 = 0x88;
 pub const RSP_FIDO_SLOTS: u8 = 0x89;
 pub const RSP_FIDO_STATE: u8 = 0x8A;
 pub const RSP_OTA_INFO: u8 = 0x8B;
+pub const RSP_DIAG_LOG: u8 = 0x8C;
 pub const RSP_ERROR: u8 = 0x8F;
 
 pub const LED_CONFIG_LEN: usize = 20;
@@ -423,6 +426,10 @@ pub enum Command<'a> {
         smoothing: bool,
         low_latency: bool,
     },
+    GetDiagLog {
+        offset: u16,
+    },
+    ClearDiagLog,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -444,6 +451,12 @@ pub enum Response<'a> {
     SectorData { lba: u32, data: &'a [u8] },
     FidoInfo(FidoInfo),
     OtaInfo(OtaInfo),
+    DiagLog {
+        has_crash: bool,
+        total_len: u16,
+        offset: u16,
+        data: &'a [u8],
+    },
     Error(u8),
 }
 
@@ -761,6 +774,20 @@ pub fn decode_command(data: &[u8]) -> Result<Command<'_>, CodecError> {
                 low_latency: data[2] != 0,
             })
         }
+        CMD_GET_DIAG_LOG => {
+            if data.len() != 3 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::GetDiagLog {
+                offset: u16::from_le_bytes([data[1], data[2]]),
+            })
+        }
+        CMD_CLEAR_DIAG_LOG => {
+            if data.len() != 1 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::ClearDiagLog)
+        }
         _ => Err(CodecError::UnknownTag),
     }
 }
@@ -771,6 +798,31 @@ pub fn encode_set_client_version(app_major: u8, app_minor: u8) -> [u8; 3] {
 
 pub fn encode_set_mouse_config(smoothing: bool, low_latency: bool) -> [u8; 3] {
     [CMD_SET_MOUSE_CONFIG, smoothing as u8, low_latency as u8]
+}
+
+pub fn encode_get_diag_log(offset: u16) -> [u8; 3] {
+    let le = offset.to_le_bytes();
+    [CMD_GET_DIAG_LOG, le[0], le[1]]
+}
+
+pub fn encode_diag_log_response<const N: usize>(
+    has_crash: bool,
+    total_len: u16,
+    offset: u16,
+    chunk: &[u8],
+    out: &mut Vec<u8, N>,
+) -> Result<(), CodecError> {
+    out.clear();
+    out.push(RSP_DIAG_LOG).map_err(|_| CodecError::BufferFull)?;
+    out.push(if has_crash { 1 } else { 0 })
+        .map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(&total_len.to_le_bytes())
+        .map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(&offset.to_le_bytes())
+        .map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(chunk)
+        .map_err(|_| CodecError::BufferFull)?;
+    Ok(())
 }
 
 pub fn encode_set_mouse_enabled(enabled: bool) -> [u8; 2] {
@@ -1134,6 +1186,17 @@ pub fn decode_response(data: &[u8]) -> Result<Response<'_>, CodecError> {
                 min_app_major: if data.len() >= 12 { data[10] } else { 0 },
                 min_app_minor: if data.len() >= 12 { data[11] } else { 0 },
             }))
+        }
+        RSP_DIAG_LOG => {
+            if data.len() < 6 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Response::DiagLog {
+                has_crash: data[1] != 0,
+                total_len: u16::from_le_bytes([data[2], data[3]]),
+                offset: u16::from_le_bytes([data[4], data[5]]),
+                data: &data[6..],
+            })
         }
         RSP_ERROR => {
             if data.len() != 2 {

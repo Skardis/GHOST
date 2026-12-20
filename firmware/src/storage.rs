@@ -41,6 +41,13 @@ const RESIDENT_SLOT_LEN: usize = 180;
 const FIDO_CREDS_PAGE_LEN: usize = 12 + RESIDENT_SLOTS_PER_PAGE * RESIDENT_SLOT_LEN; // 3612 B < 4096 B
 const LEGACY_FIDO_CREDS_TOTAL_LEN: usize = 12 + 16 * RESIDENT_SLOT_LEN; // 2892 B
 
+/// 0x3F6000: Privacy-safe diagnostic crash report (never contains user text or secrets).
+const DIAG_LOG_OFFSET: u32 = 0x003F_6000;
+const DIAG_MAGIC: [u8; 4] = *b"GHBG";
+const DIAG_VERSION: u8 = 1;
+const DIAG_HEADER_LEN: usize = 12;
+const DIAG_MAX_PAYLOAD: usize = 3584;
+
 #[derive(Clone, Copy)]
 pub struct FidoState {
     pub master_secret: [u8; 32],
@@ -580,6 +587,198 @@ impl<'d> KeyStore<'d> {
 
         Ok(())
     }
+
+    // --- Privacy-safe crash diagnostics flash sector (0x3F6000) ---
+
+    pub fn save_diag_log(&mut self, data: &[u8]) -> Result<(), FlashStorageError> {
+        let len = data.len().min(DIAG_MAX_PAYLOAD);
+        let mut buf = alloc::vec![0u8; DIAG_HEADER_LEN + len];
+        buf[0..4].copy_from_slice(&DIAG_MAGIC);
+        buf[4] = DIAG_VERSION;
+        buf[5] = 0;
+        buf[6..8].copy_from_slice(&(len as u16).to_le_bytes());
+        let crc = crc32(&data[..len]);
+        buf[8..12].copy_from_slice(&crc.to_le_bytes());
+        buf[DIAG_HEADER_LEN..DIAG_HEADER_LEN + len].copy_from_slice(&data[..len]);
+        self.flash.write(DIAG_LOG_OFFSET, &buf)
+    }
+
+    pub fn load_diag_log(&mut self) -> Option<alloc::vec::Vec<u8>> {
+        let mut hdr = [0u8; DIAG_HEADER_LEN];
+        self.flash.read(DIAG_LOG_OFFSET, &mut hdr).ok()?;
+        if hdr[0..4] != DIAG_MAGIC || hdr[4] != DIAG_VERSION {
+            return None;
+        }
+        let len = u16::from_le_bytes([hdr[6], hdr[7]]) as usize;
+        if len == 0 || len > DIAG_MAX_PAYLOAD {
+            return None;
+        }
+        let stored_crc = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
+        let mut payload = alloc::vec![0u8; len];
+        self.flash
+            .read(DIAG_LOG_OFFSET + DIAG_HEADER_LEN as u32, &mut payload)
+            .ok()?;
+        if crc32(&payload) != stored_crc {
+            return None;
+        }
+        Some(payload)
+    }
+
+    pub fn erase_diag_log(&mut self) -> Result<(), FlashStorageError> {
+        let zeros = [0u8; DIAG_HEADER_LEN];
+        self.flash.write(DIAG_LOG_OFFSET, &zeros)
+    }
+
+    // --- Minimal FAT12 root file writer (for CRASH.TXT on boot after crash) ---
+
+    pub fn write_fat12_root_file(
+        &mut self,
+        name_83: [u8; 11],
+        data: &[u8],
+    ) -> Result<(), FlashStorageError> {
+        self.ensure_fat12_formatted(false)?;
+
+        let mut fat = alloc::vec![0u8; 5 * 512];
+        for i in 0..5u32 {
+            let start = (i as usize) * 512;
+            let buf: &mut [u8; 512] = (&mut fat[start..start + 512]).try_into().unwrap();
+            self.read_disk_sector(1 + i, buf)?;
+        }
+
+        // Locate existing entry (to overwrite & free old chain) or first free slot.
+        let mut target_slot: Option<(u32, usize, u16)> = None;
+        let mut first_free: Option<(u32, usize)> = None;
+        let mut sec = [0u8; 512];
+
+        for lba in 11..=24u32 {
+            self.read_disk_sector(lba, &mut sec)?;
+            for idx in 0..16usize {
+                let off = idx * 32;
+                let entry = &sec[off..off + 32];
+                if entry[0] == 0x00 || entry[0] == 0xE5 {
+                    if first_free.is_none() {
+                        first_free = Some((lba, off));
+                    }
+                } else if entry[11] != 0x0F && entry[11] & 0x08 == 0 && entry[0..11] == name_83 {
+                    let old_clus = u16::from_le_bytes([entry[26], entry[27]]);
+                    target_slot = Some((lba, off, old_clus));
+                    break;
+                }
+            }
+            if target_slot.is_some() {
+                break;
+            }
+        }
+
+        let (dir_lba, dir_off, old_first_clus) = match target_slot {
+            Some(found) => found,
+            None => match first_free {
+                Some((lba, off)) => (lba, off, 0),
+                None => return Err(FlashStorageError::OutOfBounds),
+            },
+        };
+
+        // Free previous cluster chain if overwriting.
+        let mut cur = old_first_clus;
+        let mut guard_steps = 0usize;
+        while cur >= 2 && cur <= 1266 && guard_steps < 1266 {
+            let next = fat12_get(&fat, cur);
+            fat12_set(&mut fat, cur, 0);
+            if next >= 0xFF8 {
+                break;
+            }
+            cur = next;
+            guard_steps += 1;
+        }
+
+        // Allocate clusters (1 KB each = 2 sectors).
+        let needed = data.len().max(1).div_ceil(1024);
+        let mut chain: alloc::vec::Vec<u16> = alloc::vec::Vec::with_capacity(needed);
+        for clus in 2..=1266u16 {
+            if fat12_get(&fat, clus) == 0 {
+                chain.push(clus);
+                if chain.len() == needed {
+                    break;
+                }
+            }
+        }
+        if chain.len() < needed {
+            return Err(FlashStorageError::OutOfBounds);
+        }
+
+        for i in 0..chain.len() {
+            let val = if i + 1 < chain.len() {
+                chain[i + 1]
+            } else {
+                0xFFF
+            };
+            fat12_set(&mut fat, chain[i], val);
+        }
+
+        // Write file data across allocated clusters.
+        for (i, &clus) in chain.iter().enumerate() {
+            let base_lba = 25u32 + ((clus - 2) as u32) * 2;
+            for sub in 0..2u32 {
+                let data_off = i * 1024 + (sub as usize) * 512;
+                sec.fill(0);
+                if data_off < data.len() {
+                    let copy_len = (data.len() - data_off).min(512);
+                    sec[..copy_len].copy_from_slice(&data[data_off..data_off + copy_len]);
+                }
+                self.write_disk_sector(base_lba + sub, &sec)?;
+            }
+        }
+
+        // Flush updated FAT to both FAT1 (1..=5) and FAT2 (6..=10).
+        for i in 0..5u32 {
+            let start = (i as usize) * 512;
+            let buf: &[u8; 512] = (&fat[start..start + 512]).try_into().unwrap();
+            self.write_disk_sector(1 + i, buf)?;
+            self.write_disk_sector(6 + i, buf)?;
+        }
+
+        // Update root directory entry.
+        self.read_disk_sector(dir_lba, &mut sec)?;
+        let entry = &mut sec[dir_off..dir_off + 32];
+        entry.fill(0);
+        entry[0..11].copy_from_slice(&name_83);
+        entry[11] = 0x20; // ATTR_ARCHIVE
+        entry[26..28].copy_from_slice(&chain[0].to_le_bytes());
+        entry[28..32].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        self.write_disk_sector(dir_lba, &sec)?;
+
+        Ok(())
+    }
+}
+
+fn fat12_get(fat: &[u8], clus: u16) -> u16 {
+    let off = (clus as usize * 3) / 2;
+    if off + 1 >= fat.len() {
+        return 0xFFF;
+    }
+    let pair = u16::from_le_bytes([fat[off], fat[off + 1]]);
+    if clus % 2 == 0 {
+        pair & 0x0FFF
+    } else {
+        pair >> 4
+    }
+}
+
+fn fat12_set(fat: &mut [u8], clus: u16, val: u16) {
+    let off = (clus as usize * 3) / 2;
+    if off + 1 >= fat.len() {
+        return;
+    }
+    let mut pair = u16::from_le_bytes([fat[off], fat[off + 1]]);
+    let v = val & 0x0FFF;
+    if clus % 2 == 0 {
+        pair = (pair & 0xF000) | v;
+    } else {
+        pair = (pair & 0x000F) | (v << 4);
+    }
+    let bytes = pair.to_le_bytes();
+    fat[off] = bytes[0];
+    fat[off + 1] = bytes[1];
 }
 
 fn crc32(data: &[u8]) -> u32 {

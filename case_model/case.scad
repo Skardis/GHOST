@@ -3,33 +3,33 @@
 part = "all";
 
 // Waveshare ESP32-S3-Zero dimensions (mm)
-esp_w = 18.0;
-esp_l = 23.5;
-esp_pcb_h = 1.2;
-esp_total_h = 4.6;
-esp_usb_center_h = 2.8;
+esp_w = 17.97;
+esp_l = 23.82;
+esp_pcb_h = 1.45;
+esp_total_h = 4.75;
+esp_usb_center_h = 3.10;
 
 // DLTech USB-C male-to-male adapter (DLTech010) dimensions (mm)
-adapter_w = 12.6;
-adapter_l = 15.0;
-adapter_h = 6.8;
-total_internal_l = 39.5;
+adapter_w = 10.75;
+adapter_l = 19.00;
+adapter_h = 6.20;
+total_internal_l = 46.03;
 
 // Exposed USB-C male plug dimensions (mm)
 usb_plug_w = 8.4;
 usb_plug_h = 2.6;
-usb_plug_l = 6.8;
+usb_plug_l = 6.72;
 
 // Top lid feature positions (relative to ESP32 rear edge and center X)
 enable_led_hole = true;
-led_x = 0.0;
-led_y_from_rear = 14.8;
+led_x = 0.87;
+led_y_from_rear = 15.45;
 
 enable_boot_holes = true;
-boot_x = -4.5;
-boot_y_from_rear = 15.5;
-reset_x = 4.5;
-reset_y_from_rear = 15.5;
+boot_x = -4.09;
+boot_y_from_rear = 15.45;
+reset_x = 4.82;
+reset_y_from_rear = 15.45;
 
 enable_logo = true;
 use_heatset_inserts = false; // false = M2 self-tapping (1.75mm), true = M2x3 heat-set (3.2mm)
@@ -282,7 +282,7 @@ module top_lid() {
 
             // Tapered crush ribs above adapter (0.50mm clearance pocket with 0.40mm conforming ribs)
             if (enable_crush_ribs) {
-                for (ry = [esp_y1 + 4.0, adapter_y1 - 4.0]) {
+                for (ry = [adapter_y1 - adapter_l + 3.5, adapter_y1 - 3.5]) {
                     hull() {
                         translate([-crush_rib_w / 2, ry - 0.45, cavity_top_z - 0.01])
                             cube([crush_rib_w, 0.9, 0.21]);

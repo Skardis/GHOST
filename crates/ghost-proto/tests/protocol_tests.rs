@@ -604,6 +604,29 @@ fn cbor_and_fido_drive_roundtrip() {
         }
     );
 
+    // Diagnostics log commands and response roundtrip
+    let gd = ghost_proto::command::encode_get_diag_log(512);
+    assert_eq!(
+        decode_command(&gd).unwrap(),
+        Command::GetDiagLog { offset: 512 }
+    );
+    assert_eq!(
+        decode_command(&[ghost_proto::command::CMD_CLEAR_DIAG_LOG]).unwrap(),
+        Command::ClearDiagLog
+    );
+    let mut diag_buf: Vec<u8, 64> = Vec::new();
+    ghost_proto::command::encode_diag_log_response(true, 1000, 512, b"crash", &mut diag_buf)
+        .unwrap();
+    assert_eq!(
+        decode_response(&diag_buf).unwrap(),
+        Response::DiagLog {
+            has_crash: true,
+            total_len: 1000,
+            offset: 512,
+            data: b"crash",
+        }
+    );
+
     let sec = [0x42u8; SECTOR_SIZE];
     let mut sec_buf: Vec<u8, 600> = Vec::new();
     encode_sector_data_response(19, &sec, &mut sec_buf).unwrap();
