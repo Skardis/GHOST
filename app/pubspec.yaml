@@ -1,7 +1,7 @@
 name: ghost_app
 description: GHOST (Gateway HID Over Secure Tunnel) mobile client for ESP32-S3 USB HID dongle.
 publish_to: 'none'
-version: 3.0.0+30000
+version: 3.1.0+30100
 
 environment:
   sdk: ^3.5.0
