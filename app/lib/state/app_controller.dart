@@ -1395,6 +1395,7 @@ class AppController extends ChangeNotifier {
 
     final prevSuspended = _autoConnectSuspended;
     _autoConnectSuspended = true;
+    var otaCompleted = false;
     try {
       final beginAck = await ble.otaBegin(deviceId, imageBytes.length, shaBytes);
       if (beginAck.status != GhostAckStatus.ok) {
@@ -1431,6 +1432,8 @@ class AppController extends ChangeNotifier {
           throw StateError('OTA verification failed (${finishAck.status.name})');
         }
         _otaInfoByDevice.remove(deviceId);
+        _fwVersionByDevice.remove(deviceId);
+        otaCompleted = true;
         _lastStatusMessage = 'Firmware updated — dongle rebooting';
         notifyListeners();
       } catch (e) {
@@ -1449,6 +1452,34 @@ class AppController extends ChangeNotifier {
       }
     } finally {
       _autoConnectSuspended = prevSuspended;
+      if (otaCompleted && !_autoConnectSuspended) {
+        unawaited(_reconnectAfterOtaReboot(deviceId));
+      }
+    }
+  }
+
+  Future<void> _reconnectAfterOtaReboot(String deviceId) async {
+    const delays = [
+      Duration(milliseconds: 2500),
+      Duration(milliseconds: 3000),
+    ];
+    for (final delay in delays) {
+      await Future<void>.delayed(delay);
+      if (_otaInfoByDevice.containsKey(deviceId) ||
+          _manuallyDisconnectedIds.contains(deviceId) ||
+          _autoConnectSuspended) {
+        return;
+      }
+      final st = ble.stateFor(deviceId);
+      if (!st.authenticated && !st.connecting) {
+        if (_autoConnectRunning) {
+          await _armPassiveAutoConnectAndWarmup();
+        } else {
+          try {
+            await connectDevice(deviceId);
+          } catch (_) {}
+        }
+      }
     }
   }
 

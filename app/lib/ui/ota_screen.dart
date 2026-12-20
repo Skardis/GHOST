@@ -22,7 +22,6 @@ class OtaScreen extends StatefulWidget {
 class _OtaScreenState extends State<OtaScreen> {
   String? _selectedDeviceId;
   bool _loadingInfo = false;
-  OtaInfo? _info;
   String? _error;
 
   String? _fileName;
@@ -38,6 +37,12 @@ class _OtaScreenState extends State<OtaScreen> {
   int _totalBytes = 0;
   DateTime? _startedAt;
   String? _doneMessage;
+  bool _waitingForReboot = false;
+  Timer? _rebootTimeout;
+
+  OtaInfo? get _currentInfo => _selectedDeviceId == null
+      ? null
+      : widget.controller.otaInfoFor(_selectedDeviceId!);
 
   bool get _isBusy => _downloading || _uploading;
 
@@ -50,7 +55,46 @@ class _OtaScreenState extends State<OtaScreen> {
     } else if (ctrl.pairedDevices.isNotEmpty) {
       _selectedDeviceId = ctrl.pairedDevices.first.id;
     }
+    ctrl.addListener(_onControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _refreshAll(forceRelease: false));
+  }
+
+  @override
+  void dispose() {
+    _rebootTimeout?.cancel();
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  void _onControllerChanged() {
+    if (!mounted || !_waitingForReboot) return;
+    final fresh = _currentInfo;
+    if (fresh != null) {
+      _rebootTimeout?.cancel();
+      _rebootTimeout = null;
+      setState(() {
+        _waitingForReboot = false;
+        _error = null;
+        _doneMessage =
+            'Updated to v${fresh.fwMajor}.${fresh.fwMinor} (active slot: ${fresh.slotName}).';
+      });
+    }
+  }
+
+  void _beginWaitingForReboot(String waitingMessage) {
+    _rebootTimeout?.cancel();
+    setState(() {
+      _waitingForReboot = true;
+      _doneMessage = waitingMessage;
+    });
+    _rebootTimeout = Timer(const Duration(seconds: 25), () {
+      if (!mounted || !_waitingForReboot) return;
+      setState(() {
+        _waitingForReboot = false;
+        _doneMessage =
+            'Firmware flashed. Reconnect your dongle or tap Refresh to verify the new version.';
+      });
+    });
   }
 
   Future<void> _refreshAll({required bool forceRelease}) async {
@@ -68,9 +112,7 @@ class _OtaScreenState extends State<OtaScreen> {
       _error = null;
     });
     try {
-      final info = await widget.controller.getOtaInfo(id);
-      if (!mounted) return;
-      setState(() => _info = info);
+      await widget.controller.getOtaInfo(id);
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
@@ -91,7 +133,7 @@ class _OtaScreenState extends State<OtaScreen> {
       );
       return;
     }
-    final maxSize = _info?.maxSlotSize ?? 0;
+    final maxSize = _currentInfo?.maxSlotSize ?? 0;
     if (maxSize > 0 && bytes.length > maxSize) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -121,9 +163,12 @@ class _OtaScreenState extends State<OtaScreen> {
     final bytes = _fileBytes;
     if (id == null || bytes == null) return;
 
+    _rebootTimeout?.cancel();
+    _rebootTimeout = null;
     setState(() {
       _downloading = false;
       _uploading = true;
+      _waitingForReboot = false;
       _cancelRequested = false;
       _sentBytes = 0;
       _totalBytes = bytes.length;
@@ -146,10 +191,9 @@ class _OtaScreenState extends State<OtaScreen> {
         isCancelled: () => _cancelRequested,
       );
       if (!mounted) return;
-      setState(() {
-        _doneMessage =
-            'SHA-256 verified and activated. GHOST Dongle is rebooting into the new firmware...';
-      });
+      _beginWaitingForReboot(
+        'SHA-256 verified and activated. Waiting for GHOST Dongle to reboot and reconnect...',
+      );
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
@@ -162,7 +206,7 @@ class _OtaScreenState extends State<OtaScreen> {
 
   Future<void> _downloadAndInstallRelease(GitHubFirmwareRelease release) async {
     final id = _selectedDeviceId;
-    final info = _info;
+    final info = _currentInfo;
     if (id == null || info == null) return;
     final asset = release.assetForBoard(info.boardId);
     if (asset == null) return;
@@ -175,9 +219,12 @@ class _OtaScreenState extends State<OtaScreen> {
       return;
     }
 
+    _rebootTimeout?.cancel();
+    _rebootTimeout = null;
     setState(() {
       _downloading = true;
       _uploading = false;
+      _waitingForReboot = false;
       _cancelRequested = false;
       _downloadReceived = 0;
       _downloadTotal = asset.size;
@@ -248,10 +295,9 @@ class _OtaScreenState extends State<OtaScreen> {
       );
 
       if (!mounted) return;
-      setState(() {
-        _doneMessage =
-            'Updated to v${release.version}. GHOST Dongle is rebooting...';
-      });
+      _beginWaitingForReboot(
+        'Flashed v${release.version}. Waiting for GHOST Dongle to reboot and reconnect...',
+      );
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = e.toString());
@@ -281,167 +327,12 @@ class _OtaScreenState extends State<OtaScreen> {
     return '${kbps.toStringAsFixed(1)} KB/s';
   }
 
-  Future<void> _openGithubSourceDialog() async {
-    final ctrl = widget.controller;
-    final repoCtrl = TextEditingController(text: ctrl.settings.githubRepo);
-    final tokenCtrl = TextEditingController();
-    var isPrivate = ctrl.settings.githubRepoPrivate;
-    var obscureToken = true;
-    var clearToken = false;
-    String? validationError;
-
-    final result = await showDialog<
-        ({String repo, bool isPrivate, String token, bool clearToken})?>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: const Text('GitHub Release Source'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: repoCtrl,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  onChanged: (_) => setDlg(() => validationError = null),
-                  decoration: InputDecoration(
-                    labelText: 'Repository (owner/repo)',
-                    helperText: 'e.g. ${FirmwareUpdateService.defaultRepo}',
-                    errorText: validationError,
-                    suffixIcon: repoCtrl.text.trim() !=
-                            FirmwareUpdateService.defaultRepo
-                        ? TextButton(
-                            onPressed: () => setDlg(() {
-                              repoCtrl.text = FirmwareUpdateService.defaultRepo;
-                              validationError = null;
-                            }),
-                            child: const Text('Reset'),
-                          )
-                        : null,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  'Repository Visibility',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: GhostColors.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  child: SegmentedButton<bool>(
-                    segments: const [
-                      ButtonSegment<bool>(
-                        value: false,
-                        icon: Icon(Icons.public_rounded, size: 16),
-                        label: Text('Public'),
-                      ),
-                      ButtonSegment<bool>(
-                        value: true,
-                        icon: Icon(Icons.lock_outline_rounded, size: 16),
-                        label: Text('Private'),
-                      ),
-                    ],
-                    selected: {isPrivate},
-                    onSelectionChanged: (sel) {
-                      setDlg(() => isPrivate = sel.first);
-                    },
-                  ),
-                ),
-                if (isPrivate) ...[
-                  const SizedBox(height: 16),
-                  TextField(
-                    controller: tokenCtrl,
-                    obscureText: obscureToken,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    onChanged: (_) {
-                      if (clearToken) setDlg(() => clearToken = false);
-                    },
-                    decoration: InputDecoration(
-                      labelText: 'GitHub Token (PAT)',
-                      hintText: (ctrl.hasGithubToken && !clearToken)
-                          ? 'Saved — leave empty to keep'
-                          : 'github_pat_...',
-                      helperText: 'Fine-grained PAT with Contents: Read',
-                      suffixIcon: IconButton(
-                        tooltip: obscureToken ? 'Show' : 'Hide',
-                        icon: Icon(
-                          obscureToken
-                              ? Icons.visibility_outlined
-                              : Icons.visibility_off_outlined,
-                          size: 18,
-                        ),
-                        onPressed: () =>
-                            setDlg(() => obscureToken = !obscureToken),
-                      ),
-                    ),
-                  ),
-                  if (ctrl.hasGithubToken && !clearToken) ...[
-                    const SizedBox(height: 4),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        onPressed: () => setDlg(() {
-                          tokenCtrl.clear();
-                          clearToken = true;
-                        }),
-                        child: const Text('Clear saved token'),
-                      ),
-                    ),
-                  ],
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final repo = repoCtrl.text.trim();
-                if (!FirmwareUpdateService.isValidRepo(repo)) {
-                  setDlg(() {
-                    validationError = 'Enter repository as owner/repo';
-                  });
-                  return;
-                }
-                Navigator.pop(ctx, (
-                  repo: repo,
-                  isPrivate: isPrivate,
-                  token: tokenCtrl.text.trim(),
-                  clearToken: clearToken,
-                ));
-              },
-              child: const Text('Save'),
-            ),
-          ],
-        ),
-      ),
-    );
-    repoCtrl.dispose();
-    tokenCtrl.dispose();
-    if (result == null || !mounted) return;
-    await widget.controller.updateGithubSource(
-      repo: result.repo,
-      isPrivate: result.isPrivate,
-      token: result.token,
-      clearToken: result.clearToken,
-    );
-  }
-
   Widget _buildGitHubReleaseCard(AppController ctrl) {
     final checking = ctrl.checkingRelease;
     final release = ctrl.latestRelease;
     final noRelease = ctrl.noReleasePublished;
     final checkError = ctrl.releaseCheckError;
-    final info = _info;
+    final info = _currentInfo;
 
     Widget bodyContent;
     if (checking && release == null) {
@@ -483,8 +374,8 @@ class _OtaScreenState extends State<OtaScreen> {
         ctrl.settings.githubRepoPrivate
             ? (ctrl.hasGithubToken
                 ? 'No releases published on $repo yet (or token lacks access). You can still flash a local .bin image below.'
-                : 'No releases found on $repo. Tap the settings icon above to add a read-only GitHub token or switch to Public.')
-            : 'No public release found on $repo. If the repository is private, tap the settings icon above to set it to Private and add a token.',
+                : 'No releases found on $repo. Open Settings → Updates → GitHub Repository to add a read-only GitHub token or switch to Public.')
+            : 'No public release found on $repo. If the repository is private, open Settings → Updates → GitHub Repository to set it to Private and add a token.',
         style: const TextStyle(fontSize: 12, color: GhostColors.textSecondary),
       );
     } else if (release == null) {
@@ -637,88 +528,42 @@ class _OtaScreenState extends State<OtaScreen> {
     }
 
     return Card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(8),
-                        onTap: _isBusy ? null : _openGithubSourceDialog,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.cloud_sync_rounded, size: 18),
-                              const SizedBox(width: 8),
-                              Flexible(
-                                child: Text(
-                                  'GitHub Releases (${ctrl.settings.githubRepo})',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              if (ctrl.settings.githubRepoPrivate) ...[
-                                const SizedBox(width: 6),
-                                Icon(
-                                  Icons.lock_outline_rounded,
-                                  size: 14,
-                                  color: ctrl.hasGithubToken
-                                      ? GhostColors.ready
-                                      : GhostColors.textSecondary,
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
+                const Icon(Icons.cloud_sync_rounded, size: 18),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    'GitHub Releases (${ctrl.settings.githubRepo})',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
                     ),
-                    IconButton(
-                      tooltip: 'GitHub source settings',
-                      visualDensity: VisualDensity.compact,
-                      onPressed: _isBusy ? null : _openGithubSourceDialog,
-                      icon: const Icon(Icons.settings_outlined, size: 19),
-                    ),
-                  ],
+                  ),
                 ),
-                const SizedBox(height: 8),
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: bodyContent,
-                ),
+                if (ctrl.settings.githubRepoPrivate) ...[
+                  const SizedBox(width: 6),
+                  Icon(
+                    Icons.lock_outline_rounded,
+                    size: 14,
+                    color: ctrl.hasGithubToken
+                        ? GhostColors.ready
+                        : GhostColors.textSecondary,
+                  ),
+                ],
               ],
             ),
-          ),
-          const Divider(height: 1),
-          SwitchListTile(
-            dense: true,
-            title: const Text(
-              'Auto-check GitHub releases',
-              style: TextStyle(fontSize: 13),
-            ),
-            value: ctrl.settings.autoCheckUpdates,
-            onChanged: _isBusy
-                ? null
-                : (v) async {
-                    await ctrl.updateSettings(
-                      ctrl.settings.copyWith(autoCheckUpdates: v),
-                    );
-                    if (v) {
-                      unawaited(ctrl.checkLatestFirmwareRelease(silent: true));
-                    }
-                  },
-          ),
-        ],
+            const SizedBox(height: 8),
+            bodyContent,
+          ],
+        ),
       ),
     );
   }
@@ -730,6 +575,7 @@ class _OtaScreenState extends State<OtaScreen> {
       builder: (context, _) {
         final ctrl = widget.controller;
         final paired = ctrl.pairedDevices;
+        final info = _currentInfo;
         final activeTransferred = _downloading ? _downloadReceived : _sentBytes;
         final activeTotal = _downloading ? _downloadTotal : _totalBytes;
         final progress = activeTotal > 0
@@ -737,7 +583,7 @@ class _OtaScreenState extends State<OtaScreen> {
             : 0.0;
         final canFlashLocal = !_isBusy &&
             !_loadingInfo &&
-            (_info?.otaSupported ?? false) &&
+            (info?.otaSupported ?? false) &&
             _fileBytes != null;
 
         return Scaffold(
@@ -784,7 +630,14 @@ class _OtaScreenState extends State<OtaScreen> {
                             ? null
                             : (v) {
                                 if (v == null) return;
-                                setState(() => _selectedDeviceId = v);
+                                _rebootTimeout?.cancel();
+                                _rebootTimeout = null;
+                                setState(() {
+                                  _selectedDeviceId = v;
+                                  _waitingForReboot = false;
+                                  _doneMessage = null;
+                                  _error = null;
+                                });
                                 _refreshInfo();
                               },
                       ),
@@ -793,21 +646,25 @@ class _OtaScreenState extends State<OtaScreen> {
                     Card(
                       child: Padding(
                         padding: const EdgeInsets.all(14),
-                        child: _loadingInfo
-                            ? const Row(
+                        child: (_loadingInfo || (_waitingForReboot && info == null))
+                            ? Row(
                                 children: [
-                                  SizedBox(
+                                  const SizedBox(
                                     width: 16,
                                     height: 16,
                                     child: CircularProgressIndicator(
                                       strokeWidth: 2,
                                     ),
                                   ),
-                                  SizedBox(width: 12),
-                                  Text('Querying dongle partition layout...'),
+                                  const SizedBox(width: 12),
+                                  Text(
+                                    _waitingForReboot && !_loadingInfo
+                                        ? 'Waiting for dongle to reboot and reconnect...'
+                                        : 'Querying dongle partition layout...',
+                                  ),
                                 ],
                               )
-                            : _info == null
+                            : info == null
                                 ? const Text(
                                     'Tap Refresh to read firmware and OTA slot info.',
                                     style: TextStyle(
@@ -819,7 +676,7 @@ class _OtaScreenState extends State<OtaScreen> {
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        'Firmware v${_info!.fwMajor}.${_info!.fwMinor} · ${_info!.boardName}',
+                                        'Firmware v${info.fwMajor}.${info.fwMinor} · ${info.boardName}',
                                         style: const TextStyle(
                                           fontSize: 14,
                                           fontWeight: FontWeight.w600,
@@ -827,17 +684,17 @@ class _OtaScreenState extends State<OtaScreen> {
                                       ),
                                       const SizedBox(height: 6),
                                       Text(
-                                        _info!.otaSupported
-                                            ? 'Dual-slot OTA ready · Active slot: ${_info!.slotName} · Max image: ${_fmtBytes(_info!.maxSlotSize)}'
+                                        info.otaSupported
+                                            ? 'Dual-slot OTA ready · Active slot: ${info.slotName} · Max image: ${_fmtBytes(info.maxSlotSize)}'
                                             : 'OTA partition table not found on dongle.',
                                         style: TextStyle(
                                           fontSize: 12,
-                                          color: _info!.otaSupported
+                                          color: info.otaSupported
                                               ? GhostColors.textSecondary
                                               : GhostColors.warning,
                                         ),
                                       ),
-                                      if (!_info!.otaSupported) ...[
+                                      if (!info.otaSupported) ...[
                                         const SizedBox(height: 8),
                                         const Text(
                                           'Flash the dongle once over USB with partitions.csv (espflash) to enable wireless BLE OTA updates.',
@@ -870,7 +727,7 @@ class _OtaScreenState extends State<OtaScreen> {
                             const SizedBox(height: 6),
                             Text(
                               _fileName == null
-                                  ? 'Offline fallback: select a local espflash save-image .bin matching ${_info?.boardName ?? 'your board'}.'
+                                  ? 'Offline fallback: select a local espflash save-image .bin matching ${info?.boardName ?? 'your board'}.'
                                   : '$_fileName (${_fmtBytes(_fileBytes!.length)})',
                               style: const TextStyle(
                                 fontSize: 12,
