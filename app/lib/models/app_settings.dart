@@ -23,6 +23,18 @@ class AppSettings {
     this.includePreReleases = false,
     this.githubRepo = 'Skardis/GHOST',
     this.githubRepoPrivate = false,
+    this.proximityEnabled = false,
+    this.proximityDeviceId,
+    this.proximityLockRssi = -80,
+    this.proximityUnlockRssi = -62,
+    this.proximityLockDelaySecs = 5,
+    this.proximityUnlockDelaySecs = 2,
+    this.proximityLockAction = 'win_l',
+    this.proximityAutoUnlock = false,
+    this.proximityUnlockPresetId,
+    this.proximityUnlockConfirm = true,
+    this.proximityUnlockExpiryMins = 30,
+    this.proximityWakeBeforeUnlock = true,
   });
 
   final bool bitwardenEnabled;
@@ -46,6 +58,18 @@ class AppSettings {
   final bool includePreReleases;
   final String githubRepo;
   final bool githubRepoPrivate;
+  final bool proximityEnabled;
+  final String? proximityDeviceId;
+  final int proximityLockRssi;
+  final int proximityUnlockRssi;
+  final int proximityLockDelaySecs;
+  final int proximityUnlockDelaySecs;
+  final String proximityLockAction; // 'win_l' | 'mac_lock' | 'linux_super_l' | 'preset:<id>'
+  final bool proximityAutoUnlock;
+  final String? proximityUnlockPresetId;
+  final bool proximityUnlockConfirm;
+  final int proximityUnlockExpiryMins;
+  final bool proximityWakeBeforeUnlock;
 
   static int normalizeDriveCapacity(int mb) {
     if (mb == 128 || mb == 256) return mb;
@@ -62,6 +86,17 @@ class AppSettings {
     if (mode == 'mouse') return 'mouse';
     if (mode == 'hybrid') return 'hybrid';
     return 'touchpad';
+  }
+
+  static String normalizeProximityLockAction(String? action) {
+    if (action == null || action.isEmpty) return 'win_l';
+    if (action == 'win_l' ||
+        action == 'mac_lock' ||
+        action == 'linux_super_l' ||
+        (action.startsWith('preset:') && action.length > 7)) {
+      return action;
+    }
+    return 'win_l';
   }
 
   AppSettings copyWith({
@@ -86,6 +121,20 @@ class AppSettings {
     bool? includePreReleases,
     String? githubRepo,
     bool? githubRepoPrivate,
+    bool? proximityEnabled,
+    String? proximityDeviceId,
+    bool clearProximityDeviceId = false,
+    int? proximityLockRssi,
+    int? proximityUnlockRssi,
+    int? proximityLockDelaySecs,
+    int? proximityUnlockDelaySecs,
+    String? proximityLockAction,
+    bool? proximityAutoUnlock,
+    String? proximityUnlockPresetId,
+    bool clearProximityUnlockPresetId = false,
+    bool? proximityUnlockConfirm,
+    int? proximityUnlockExpiryMins,
+    bool? proximityWakeBeforeUnlock,
   }) {
     final normalizedMode = pointerMode != null
         ? normalizePointerMode(pointerMode)
@@ -94,6 +143,18 @@ class AppSettings {
         (githubRepo != null && githubRepo.trim().isNotEmpty)
             ? githubRepo.trim()
             : this.githubRepo;
+    final nextLockRssi = (proximityLockRssi ?? this.proximityLockRssi).clamp(-95, -55);
+    final rawUnlockRssi = (proximityUnlockRssi ?? this.proximityUnlockRssi).clamp(-85, -35);
+    final nextUnlockRssi = rawUnlockRssi < nextLockRssi + 8
+        ? (nextLockRssi + 8).clamp(-85, -35)
+        : rawUnlockRssi;
+    final nextDeviceId = clearProximityDeviceId
+        ? null
+        : (proximityDeviceId ?? this.proximityDeviceId);
+    final nextUnlockPresetId = clearProximityUnlockPresetId
+        ? null
+        : (proximityUnlockPresetId ?? this.proximityUnlockPresetId);
+
     return AppSettings(
       bitwardenEnabled: bitwardenEnabled ?? this.bitwardenEnabled,
       bitwardenServerUrl: bitwardenServerUrl ?? this.bitwardenServerUrl,
@@ -124,6 +185,25 @@ class AppSettings {
       includePreReleases: includePreReleases ?? this.includePreReleases,
       githubRepo: normalizedRepo,
       githubRepoPrivate: githubRepoPrivate ?? this.githubRepoPrivate,
+      proximityEnabled: proximityEnabled ?? this.proximityEnabled,
+      proximityDeviceId: nextDeviceId,
+      proximityLockRssi: nextLockRssi,
+      proximityUnlockRssi: nextUnlockRssi,
+      proximityLockDelaySecs:
+          (proximityLockDelaySecs ?? this.proximityLockDelaySecs).clamp(2, 20),
+      proximityUnlockDelaySecs:
+          (proximityUnlockDelaySecs ?? this.proximityUnlockDelaySecs).clamp(1, 10),
+      proximityLockAction: normalizeProximityLockAction(
+        proximityLockAction ?? this.proximityLockAction,
+      ),
+      proximityAutoUnlock: proximityAutoUnlock ?? this.proximityAutoUnlock,
+      proximityUnlockPresetId: nextUnlockPresetId,
+      proximityUnlockConfirm:
+          proximityUnlockConfirm ?? this.proximityUnlockConfirm,
+      proximityUnlockExpiryMins:
+          (proximityUnlockExpiryMins ?? this.proximityUnlockExpiryMins).clamp(0, 240),
+      proximityWakeBeforeUnlock:
+          proximityWakeBeforeUnlock ?? this.proximityWakeBeforeUnlock,
     );
   }
 }

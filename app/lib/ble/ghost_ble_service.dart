@@ -106,6 +106,16 @@ class GhostBleService {
       .toSet();
   bool get isAnyAuthenticated => authenticatedIds.isNotEmpty;
 
+  Future<int?> readRssi(String deviceId) async {
+    final conn = _connections[deviceId];
+    if (conn == null || !conn.authenticated) return null;
+    try {
+      return await conn.device.readRssi(timeout: 3);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<List<PairedGhostDevice>> getPairedDevices() async {
     final rawList = await _secureStorage.read(key: _keyPairedListV2);
     if (rawList != null && rawList.isNotEmpty) {

@@ -1,10 +1,12 @@
 package dev.ghost.ghost_app
 
+import android.Manifest
 import android.app.Activity
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -17,6 +19,8 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.provider.Settings
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -31,16 +35,23 @@ class MainActivity : FlutterFragmentActivity() {
         private const val FILES_CHANNEL = "dev.ghost.ghost_app/files"
         private const val SHARE_CHANNEL = "dev.ghost.ghost_app/share"
         private const val NETWORK_CHANNEL = "dev.ghost.ghost_app/network"
+        private const val PROXIMITY_CHANNEL = "dev.ghost.ghost_app/proximity"
         private const val REQ_PICK_FILE = 4101
         private const val REQ_SAVE_FILE = 4102
+        private const val REQ_POST_NOTIFICATIONS = 4103
 
         @Volatile
         var activeWidgetChannel: MethodChannel? = null
+
+        @Volatile
+        var activeProximityChannel: MethodChannel? = null
     }
 
     private var widgetMethodChannel: MethodChannel? = null
     private var shareMethodChannel: MethodChannel? = null
     private var networkMethodChannel: MethodChannel? = null
+    private var proximityMethodChannel: MethodChannel? = null
+    private var pendingNotifPermResult: MethodChannel.Result? = null
     private var internetNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var pendingPresetId: String? = null
     private var pendingSharedText: String? = null
@@ -97,6 +108,10 @@ class MainActivity : FlutterFragmentActivity() {
         if (activeWidgetChannel === widgetMethodChannel) {
             activeWidgetChannel = null
         }
+        if (activeProximityChannel === proximityMethodChannel) {
+            activeProximityChannel = null
+        }
+        proximityMethodChannel = null
         internetNetworkCallback?.let { cb ->
             try {
                 val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -334,6 +349,106 @@ class MainActivity : FlutterFragmentActivity() {
                 internetNetworkCallback = cb
             }
         } catch (_: Exception) {
+        }
+
+        // 6. BLE Proximity Auto-Lock foreground service & notification channel
+        val pChannel = MethodChannel(messenger, PROXIMITY_CHANNEL)
+        pChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "requestNotificationPermission" -> {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        result.success(true)
+                        return@setMethodCallHandler
+                    }
+                    val granted = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        result.success(true)
+                        return@setMethodCallHandler
+                    }
+                    pendingNotifPermResult?.success(false)
+                    pendingNotifPermResult = result
+                    ActivityCompat.requestPermissions(
+                        this,
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        REQ_POST_NOTIFICATIONS
+                    )
+                }
+
+                "startOrUpdate" -> {
+                    val title = call.argument<String>("title") ?: "GHOST Proximity"
+                    val body = call.argument<String>("body") ?: "Monitoring BLE signal"
+                    val svcIntent = Intent(this, GhostProximityService::class.java).apply {
+                        action = GhostProximityService.ACTION_START_OR_UPDATE
+                        putExtra(GhostProximityService.EXTRA_TITLE, title)
+                        putExtra(GhostProximityService.EXTRA_BODY, body)
+                    }
+                    try {
+                        ContextCompat.startForegroundService(this, svcIntent)
+                    } catch (_: Exception) {
+                    }
+                    result.success(null)
+                }
+
+                "stop" -> {
+                    val svcIntent = Intent(this, GhostProximityService::class.java).apply {
+                        action = GhostProximityService.ACTION_STOP
+                    }
+                    try {
+                        startService(svcIntent)
+                    } catch (_: Exception) {
+                    }
+                    result.success(null)
+                }
+
+                "showUnlockPrompt" -> {
+                    val title = call.argument<String>("title") ?: "Unlock PC?"
+                    val body = call.argument<String>("body")
+                        ?: "You are back in range of your GHOST Dongle."
+                    val svcIntent = Intent(this, GhostProximityService::class.java).apply {
+                        action = GhostProximityService.ACTION_SHOW_UNLOCK_PROMPT
+                        putExtra(GhostProximityService.EXTRA_TITLE, title)
+                        putExtra(GhostProximityService.EXTRA_BODY, body)
+                    }
+                    try {
+                        startService(svcIntent)
+                    } catch (_: Exception) {
+                    }
+                    result.success(null)
+                }
+
+                "cancelUnlockPrompt" -> {
+                    val svcIntent = Intent(this, GhostProximityService::class.java).apply {
+                        action = GhostProximityService.ACTION_CANCEL_UNLOCK_PROMPT
+                    }
+                    try {
+                        startService(svcIntent)
+                    } catch (_: Exception) {
+                    }
+                    result.success(null)
+                }
+
+                else -> result.notImplemented()
+            }
+        }
+        proximityMethodChannel = pChannel
+        activeProximityChannel = pChannel
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            val res = pendingNotifPermResult
+            pendingNotifPermResult = null
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            res?.success(granted)
         }
     }
 

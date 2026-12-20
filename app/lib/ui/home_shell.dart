@@ -87,7 +87,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
-      widget.controller.stopAutoConnectMonitor();
+      if (!widget.controller.settings.proximityEnabled) {
+        widget.controller.stopAutoConnectMonitor();
+      }
       widget.controller.stopPeriodicUpdateChecks();
       if (_selectedIndex == 1) {
         widget.controller.onTouchpadForegroundChanged(false);

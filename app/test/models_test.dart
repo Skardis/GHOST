@@ -87,6 +87,47 @@ void main() {
       expect(AppSettings.normalizePointerMode('hybrid'), 'hybrid');
       expect(AppSettings.normalizePointerMode('invalid'), 'touchpad');
     });
+
+    test('Proximity defaults are OFF and enforce clamping and hysteresis', () {
+      const base = AppSettings();
+      expect(base.proximityEnabled, false);
+      expect(base.proximityAutoUnlock, false);
+      expect(base.proximityUnlockConfirm, true);
+      expect(base.proximityLockRssi, -80);
+      expect(base.proximityUnlockRssi, -62);
+      expect(base.proximityLockAction, 'win_l');
+
+      final clamped = base.copyWith(
+        proximityLockRssi: -70,
+        proximityUnlockRssi: -68, // Too close: must enforce >= lock + 8
+        proximityLockDelaySecs: 0,
+        proximityUnlockDelaySecs: 99,
+        proximityLockAction: 'invalid_action',
+        proximityUnlockExpiryMins: 999,
+      );
+      expect(clamped.proximityLockRssi, -70);
+      expect(clamped.proximityUnlockRssi, -62);
+      expect(clamped.proximityLockDelaySecs, 2);
+      expect(clamped.proximityUnlockDelaySecs, 10);
+      expect(clamped.proximityLockAction, 'win_l');
+      expect(clamped.proximityUnlockExpiryMins, 240);
+
+      final presetAction = base.copyWith(
+        proximityDeviceId: 'AA:BB',
+        proximityUnlockPresetId: 'p1',
+        proximityLockAction: 'preset:lock1',
+      );
+      expect(presetAction.proximityDeviceId, 'AA:BB');
+      expect(presetAction.proximityUnlockPresetId, 'p1');
+      expect(presetAction.proximityLockAction, 'preset:lock1');
+
+      final cleared = presetAction.copyWith(
+        clearProximityDeviceId: true,
+        clearProximityUnlockPresetId: true,
+      );
+      expect(cleared.proximityDeviceId, isNull);
+      expect(cleared.proximityUnlockPresetId, isNull);
+    });
   });
 
   group('MacroPreset', () {

@@ -23,6 +23,8 @@ import '../protocol/fido_backup.dart';
 import '../protocol/ghost_session.dart';
 import '../services/firmware_update_service.dart';
 import '../services/native_bridge.dart';
+import '../services/proximity_bridge.dart';
+import '../services/proximity_engine.dart';
 import '../services/widget_bridge.dart';
 import '../storage/fat_fs.dart';
 import '../storage/wifi_bridge_client.dart';
@@ -98,8 +100,40 @@ class AppController extends ChangeNotifier {
   static const _prefIncludePreReleases = 'ghost_include_prereleases';
   static const _prefGithubRepo = 'ghost_github_repo';
   static const _prefGithubRepoPrivate = 'ghost_github_repo_private';
+  static const _prefProxEnabled = 'ghost_prox_enabled';
+  static const _prefProxDeviceId = 'ghost_prox_device_id';
+  static const _prefProxLockRssi = 'ghost_prox_lock_rssi';
+  static const _prefProxUnlockRssi = 'ghost_prox_unlock_rssi';
+  static const _prefProxLockDelay = 'ghost_prox_lock_delay_secs';
+  static const _prefProxUnlockDelay = 'ghost_prox_unlock_delay_secs';
+  static const _prefProxLockAction = 'ghost_prox_lock_action';
+  static const _prefProxAutoUnlock = 'ghost_prox_auto_unlock';
+  static const _prefProxUnlockPresetId = 'ghost_prox_unlock_preset_id';
+  static const _prefProxUnlockConfirm = 'ghost_prox_unlock_confirm';
+  static const _prefProxUnlockExpiryMins = 'ghost_prox_unlock_expiry_mins';
+  static const _prefProxWakeBeforeUnlock = 'ghost_prox_wake_before_unlock';
   static const _securePresetsKey = 'ghost_macro_presets_v1';
   static const _secureGithubTokenKey = 'ghost_github_pat';
+
+  final ProximityEngine _proximityEngine = ProximityEngine();
+  Timer? _proximityTimer;
+  bool _proximityCalibrationActive = false;
+  DateTime? _lastProximityNotifUpdate;
+  ProximityState? _lastNotifState;
+  bool _proximityActionInFlight = false;
+
+  ProximityState get proximityState => _proximityEngine.state;
+  int? get proximityRawRssi => _proximityEngine.lastRawRssi;
+  double? get proximitySmoothedRssi => _proximityEngine.smoothedRssi;
+  String? get proximityLastEvent => _proximityEngine.lastEvent;
+
+  String? get proximityTargetDeviceId {
+    final preferred = _settings.proximityDeviceId;
+    if (preferred != null && _pairedDevices.any((d) => d.id == preferred)) {
+      return preferred;
+    }
+    return _pairedDevices.isNotEmpty ? _pairedDevices.first.id : null;
+  }
 
   final GhostBleService ble;
   final BitwardenClient vault;
@@ -427,7 +461,38 @@ class AppController extends ChangeNotifier {
         prefs.getString(_prefGithubRepo) ?? FirmwareUpdateService.defaultRepo,
       ),
       githubRepoPrivate: prefs.getBool(_prefGithubRepoPrivate) ?? false,
+      proximityEnabled: prefs.getBool(_prefProxEnabled) ?? false,
+      proximityDeviceId: prefs.getString(_prefProxDeviceId),
+      proximityLockRssi: (prefs.getInt(_prefProxLockRssi) ?? -80).clamp(-95, -55),
+      proximityUnlockRssi:
+          (prefs.getInt(_prefProxUnlockRssi) ?? -62).clamp(-85, -35),
+      proximityLockDelaySecs:
+          (prefs.getInt(_prefProxLockDelay) ?? 5).clamp(2, 20),
+      proximityUnlockDelaySecs:
+          (prefs.getInt(_prefProxUnlockDelay) ?? 2).clamp(1, 10),
+      proximityLockAction: AppSettings.normalizeProximityLockAction(
+        prefs.getString(_prefProxLockAction),
+      ),
+      proximityAutoUnlock: prefs.getBool(_prefProxAutoUnlock) ?? false,
+      proximityUnlockPresetId: prefs.getString(_prefProxUnlockPresetId),
+      proximityUnlockConfirm: prefs.getBool(_prefProxUnlockConfirm) ?? true,
+      proximityUnlockExpiryMins:
+          (prefs.getInt(_prefProxUnlockExpiryMins) ?? 30).clamp(0, 240),
+      proximityWakeBeforeUnlock:
+          prefs.getBool(_prefProxWakeBeforeUnlock) ?? true,
     );
+    ProximityBridge.instance.onStopRequested = () {
+      unawaited(updateSettings(_settings.copyWith(proximityEnabled: false)));
+    };
+    ProximityBridge.instance.onConfirmUnlockRequested = () {
+      unawaited(_handleProximityConfirmUnlock());
+    };
+    ProximityBridge.instance.onDismissUnlockRequested = () {
+      _proximityEngine.onUserDismissedUnlock();
+      unawaited(ProximityBridge.instance.cancelUnlockPrompt());
+      _syncProximityNotification(force: true);
+      notifyListeners();
+    };
     await loadPresets();
     await refreshPairedDevices();
     final nativeVer = await NativeBridge.getAppVersion();
@@ -454,6 +519,11 @@ class AppController extends ChangeNotifier {
       unawaited(checkLatestAppRelease(silent: true));
     }
 
+    if (_settings.proximityEnabled) {
+      _proximityEngine.setEnabled(true);
+      _syncProximityRuntime();
+    }
+
     if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       await _adapterStateSub?.cancel();
       _adapterStateSub = ble.adapterState.listen((state) {
@@ -473,6 +543,9 @@ class AppController extends ChangeNotifier {
     final mousePerfChanged =
         _settings.mouseSmoothing != next.mouseSmoothing ||
             _settings.highRateBleMouse != next.highRateBleMouse;
+    final proximityChanged =
+        _settings.proximityEnabled != next.proximityEnabled ||
+            _settings.proximityDeviceId != next.proximityDeviceId;
     var enabled = next.enabledLayoutIds;
     if (enabled.isEmpty) {
       enabled = ['us'];
@@ -517,6 +590,48 @@ class AppController extends ChangeNotifier {
     await prefs.setBool(_prefIncludePreReleases, _settings.includePreReleases);
     await prefs.setString(_prefGithubRepo, _settings.githubRepo);
     await prefs.setBool(_prefGithubRepoPrivate, _settings.githubRepoPrivate);
+    await prefs.setBool(_prefProxEnabled, _settings.proximityEnabled);
+    if (_settings.proximityDeviceId != null) {
+      await prefs.setString(_prefProxDeviceId, _settings.proximityDeviceId!);
+    } else {
+      await prefs.remove(_prefProxDeviceId);
+    }
+    await prefs.setInt(_prefProxLockRssi, _settings.proximityLockRssi);
+    await prefs.setInt(_prefProxUnlockRssi, _settings.proximityUnlockRssi);
+    await prefs.setInt(_prefProxLockDelay, _settings.proximityLockDelaySecs);
+    await prefs.setInt(_prefProxUnlockDelay, _settings.proximityUnlockDelaySecs);
+    await prefs.setString(_prefProxLockAction, _settings.proximityLockAction);
+    await prefs.setBool(_prefProxAutoUnlock, _settings.proximityAutoUnlock);
+    if (_settings.proximityUnlockPresetId != null) {
+      await prefs.setString(
+        _prefProxUnlockPresetId,
+        _settings.proximityUnlockPresetId!,
+      );
+    } else {
+      await prefs.remove(_prefProxUnlockPresetId);
+    }
+    await prefs.setBool(_prefProxUnlockConfirm, _settings.proximityUnlockConfirm);
+    await prefs.setInt(
+      _prefProxUnlockExpiryMins,
+      _settings.proximityUnlockExpiryMins,
+    );
+    await prefs.setBool(
+      _prefProxWakeBeforeUnlock,
+      _settings.proximityWakeBeforeUnlock,
+    );
+
+    if (proximityChanged) {
+      if (_settings.proximityEnabled) {
+        unawaited(ProximityBridge.instance.requestNotificationPermission());
+        if (!_autoConnectRunning) {
+          startAutoConnectMonitor();
+        }
+      }
+      _proximityEngine.setEnabled(_settings.proximityEnabled);
+      _syncProximityRuntime();
+    } else if (_settings.proximityEnabled) {
+      _syncProximityNotification(force: false);
+    }
 
     if (mousePerfChanged) {
       unawaited(_syncMousePerformance());
@@ -907,6 +1022,262 @@ class AppController extends ChangeNotifier {
     return ble.sendKeystrokesToTargets(
       targets: targets,
       keystrokes: [HidKeystroke(modifier, keycode)],
+      delayMs: _settings.keystrokeDelayMs,
+    );
+  }
+
+  /// Sends live keystrokes sequentially without toggling [_busyTyping] so
+  /// real-time typing feels responsive.
+  Future<List<DongleSendResult>> sendLiveKeystrokes(
+    List<HidKeystroke> keystrokes,
+  ) {
+    final targets = selectedTargets;
+    if (targets.isEmpty) {
+      throw StateError('No GHOST Dongle selected');
+    }
+    _assertTargetsCompatible(targets);
+    return ble.sendKeystrokesToTargets(
+      targets: targets,
+      keystrokes: keystrokes,
+      delayMs: _settings.keystrokeDelayMs.clamp(2, 16),
+    );
+  }
+
+  void setProximityCalibrationActive(bool active) {
+    _proximityCalibrationActive = active;
+    _syncProximityRuntime();
+  }
+
+  void disarmProximity() {
+    _proximityEngine.disarm();
+    unawaited(ProximityBridge.instance.cancelUnlockPrompt());
+    _syncProximityNotification(force: true);
+    notifyListeners();
+  }
+
+  Future<void> triggerManualProximityLock() async {
+    final targetId = proximityTargetDeviceId;
+    if (targetId == null) {
+      throw StateError('No GHOST Dongle paired');
+    }
+    await _executeProximityLock(targetId);
+  }
+
+  void _syncProximityRuntime() {
+    final shouldPoll =
+        _settings.proximityEnabled || _proximityCalibrationActive;
+    if (shouldPoll) {
+      _proximityTimer ??= Timer.periodic(
+        const Duration(milliseconds: 1200),
+        (_) => unawaited(_pollProximityTick()),
+      );
+      unawaited(_pollProximityTick());
+    } else {
+      _proximityTimer?.cancel();
+      _proximityTimer = null;
+    }
+
+    if (_settings.proximityEnabled) {
+      _syncProximityNotification(force: true);
+    } else {
+      _lastProximityNotifUpdate = null;
+      _lastNotifState = null;
+      unawaited(ProximityBridge.instance.stop());
+    }
+    notifyListeners();
+  }
+
+  String _proximityStatusLabel(ProximityState st) => switch (st) {
+        ProximityState.disabled => 'Off',
+        ProximityState.waitingForDongle => 'Waiting for dongle',
+        ProximityState.monitoring => 'Monitoring',
+        ProximityState.armed => 'Armed (Locked)',
+        ProximityState.pendingConfirm => 'Confirm Unlock',
+      };
+
+  void _syncProximityNotification({required bool force}) {
+    if (!_settings.proximityEnabled) return;
+    final now = DateTime.now();
+    final stateChanged = _lastNotifState != _proximityEngine.state;
+    final stale = _lastProximityNotifUpdate == null ||
+        now.difference(_lastProximityNotifUpdate!) >= const Duration(seconds: 5);
+    if (!force && !stateChanged && !stale) return;
+    _lastProximityNotifUpdate = now;
+    _lastNotifState = _proximityEngine.state;
+    final rssi = _proximityEngine.smoothedRssi;
+    final rssiText = rssi != null ? '${rssi.round()} dBm' : 'no signal';
+    final status = _proximityStatusLabel(_proximityEngine.state);
+    unawaited(
+      ProximityBridge.instance.startOrUpdate(
+        title: 'GHOST Proximity · $status',
+        body: 'Signal: $rssiText (Lock ≤ ${_settings.proximityLockRssi} dBm)',
+      ),
+    );
+  }
+
+  Future<void> _pollProximityTick() async {
+    if (_proximityActionInFlight) return;
+    final targetId = proximityTargetDeviceId;
+    if (targetId == null) {
+      if (_settings.proximityEnabled) {
+        _proximityEngine.onDisconnected();
+        _syncProximityNotification(force: false);
+        notifyListeners();
+      }
+      return;
+    }
+
+    final rssi = await ble.readRssi(targetId);
+    if (rssi == null) {
+      if (_settings.proximityEnabled) {
+        _proximityEngine.onDisconnected();
+        _syncProximityNotification(force: false);
+      } else {
+        _proximityEngine.lastRawRssi = null;
+        _proximityEngine.smoothedRssi = null;
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (!_settings.proximityEnabled) {
+      _proximityEngine.ingestCalibrationSample(rssi);
+      notifyListeners();
+      return;
+    }
+
+    final hasUnlockPreset = _settings.proximityUnlockPresetId != null &&
+        _presets.any((p) => p.id == _settings.proximityUnlockPresetId);
+
+    final action = _proximityEngine.ingestSample(
+      rssi: rssi,
+      now: DateTime.now(),
+      config: ProximityConfig(
+        enabled: true,
+        lockRssi: _settings.proximityLockRssi,
+        unlockRssi: _settings.proximityUnlockRssi,
+        lockDelaySecs: _settings.proximityLockDelaySecs,
+        unlockDelaySecs: _settings.proximityUnlockDelaySecs,
+        autoUnlockEnabled: _settings.proximityAutoUnlock,
+        hasUnlockPreset: hasUnlockPreset,
+        confirmUnlock: _settings.proximityUnlockConfirm,
+        unlockExpiryMins: _settings.proximityUnlockExpiryMins,
+      ),
+    );
+
+    _syncProximityNotification(force: action != ProximityAction.none);
+    notifyListeners();
+
+    if (action == ProximityAction.lock) {
+      _proximityActionInFlight = true;
+      try {
+        await _executeProximityLock(targetId);
+      } catch (e) {
+        _proximityEngine.lastEvent = 'Lock failed: $e';
+        notifyListeners();
+      } finally {
+        _proximityActionInFlight = false;
+      }
+    } else if (action == ProximityAction.promptUnlock) {
+      final presetName = _presets
+          .where((p) => p.id == _settings.proximityUnlockPresetId)
+          .map((p) => p.name)
+          .firstOrNull;
+      unawaited(
+        ProximityBridge.instance.showUnlockPrompt(
+          title: 'Unlock PC?',
+          body: presetName != null
+              ? 'Back in range — tap Unlock to run "$presetName".'
+              : 'Back in range of your GHOST Dongle.',
+        ),
+      );
+    } else if (action == ProximityAction.unlock) {
+      _proximityActionInFlight = true;
+      try {
+        await _executeProximityUnlock(targetId);
+      } catch (e) {
+        _proximityEngine.lastEvent = 'Unlock failed: $e';
+        notifyListeners();
+      } finally {
+        _proximityActionInFlight = false;
+      }
+    }
+  }
+
+  Future<void> _handleProximityConfirmUnlock() async {
+    final targetId = proximityTargetDeviceId;
+    if (targetId == null) return;
+    final action = _proximityEngine.onUserConfirmedUnlock();
+    if (action != ProximityAction.unlock) return;
+    _syncProximityNotification(force: true);
+    notifyListeners();
+    try {
+      await _executeProximityUnlock(targetId);
+    } catch (e) {
+      _proximityEngine.lastEvent = 'Unlock failed: $e';
+      notifyListeners();
+    }
+  }
+
+  PairedGhostDevice? _findPairedDevice(String deviceId) {
+    final matches = _pairedDevices.where((d) => d.id == deviceId);
+    return matches.isNotEmpty ? matches.first : null;
+  }
+
+  Future<void> _executeProximityLock(String deviceId) async {
+    final target = _findPairedDevice(deviceId);
+    if (target == null) return;
+    final action = _settings.proximityLockAction;
+    List<HidKeystroke> keystrokes;
+    if (action == 'mac_lock') {
+      // Ctrl+Cmd+Q on macOS
+      keystrokes = const [HidKeystroke(0x09, 0x14)];
+    } else if (action.startsWith('preset:')) {
+      final presetId = action.substring(7);
+      final match = _presets.where((p) => p.id == presetId);
+      if (match.isEmpty) {
+        throw StateError('Lock preset not found');
+      }
+      final preset = match.first;
+      final layout = preset.layoutId != null
+          ? layoutById(preset.layoutId!)
+          : defaultLayout;
+      keystrokes = preset.encode(layout).keystrokes;
+    } else {
+      // Windows Win+L and Linux Super+L share HID GUI + L
+      keystrokes = const [HidKeystroke(0x08, 0x0F)];
+    }
+    if (keystrokes.isEmpty) return;
+    await ble.sendKeystrokesToTargets(
+      targets: [target],
+      keystrokes: keystrokes,
+      delayMs: _settings.keystrokeDelayMs,
+    );
+  }
+
+  Future<void> _executeProximityUnlock(String deviceId) async {
+    final target = _findPairedDevice(deviceId);
+    final presetId = _settings.proximityUnlockPresetId;
+    if (target == null || presetId == null) return;
+    final match = _presets.where((p) => p.id == presetId);
+    if (match.isEmpty) {
+      throw StateError('Unlock preset not found');
+    }
+    final preset = match.first;
+    final layout =
+        preset.layoutId != null ? layoutById(preset.layoutId!) : defaultLayout;
+    final encoded = preset.encode(layout);
+    if (encoded.keystrokes.isEmpty) return;
+    final keystrokes = <HidKeystroke>[
+      if (_settings.proximityWakeBeforeUnlock) ...[
+        const HidKeystroke(0x00, 0x2C), // Space to wake lock screen
+        HidKeystroke.pauseMs(600),
+      ],
+      ...encoded.keystrokes,
+    ];
+    await ble.sendKeystrokesToTargets(
+      targets: [target],
+      keystrokes: keystrokes,
       delayMs: _settings.keystrokeDelayMs,
     );
   }
@@ -1869,6 +2240,8 @@ class AppController extends ChangeNotifier {
     _adapterStateSub?.cancel();
     _typingTimer?.cancel();
     _mouseSyncTimer?.cancel();
+    _proximityTimer?.cancel();
+    unawaited(ProximityBridge.instance.stop());
     _bleSub.cancel();
     incomingSharedText.dispose();
     wifiBridge.removeListener(_onWifiBridgeChanged);

@@ -5,6 +5,7 @@ import '../main.dart';
 import '../models/app_settings.dart';
 import '../models/fido_drive.dart';
 import '../services/biometric_service.dart';
+import '../services/proximity_engine.dart';
 import '../state/app_controller.dart';
 import 'devices_screen.dart';
 import 'diagnostics_screen.dart';
@@ -14,6 +15,7 @@ import 'link_screen.dart';
 import 'ota_screen.dart';
 import 'passkeys_screen.dart';
 import 'presets_screen.dart';
+import 'proximity_screen.dart';
 import 'widgets/layout_selector.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -1394,6 +1396,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
             }
             await ctrl.updateSettings(s.copyWith(appLockEnabled: val));
           },
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: Icon(
+              Icons.radar_rounded,
+              color: s.proximityEnabled ? GhostColors.ready : null,
+            ),
+            title: const Text('Proximity Auto-Lock'),
+            subtitle: Text(
+              s.proximityEnabled
+                  ? () {
+                      final st = switch (ctrl.proximityState) {
+                        ProximityState.disabled => 'Off',
+                        ProximityState.waitingForDongle => 'Waiting',
+                        ProximityState.monitoring => 'Monitoring',
+                        ProximityState.armed => 'Armed',
+                        ProximityState.pendingConfirm => 'Confirm Unlock',
+                      };
+                      final rssi = ctrl.proximitySmoothedRssi;
+                      return rssi != null
+                          ? 'Active · $st · ${rssi.round()} dBm'
+                          : 'Active · $st';
+                    }()
+                  : 'Off · Auto-lock/unlock PC by BLE signal strength',
+              style: const TextStyle(
+                fontSize: 12,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => ProximityScreen(controller: ctrl),
+              ),
+            ),
+          ),
         ),
         const Divider(height: 32),
         _sectionHeader('Diagnostics & Crash Report'),

@@ -13,9 +13,10 @@ class _HidConsumer {
   static const int volUp = 0x00E9;
   static const int volDown = 0x00EA;
   static const int playPause = 0x00CD;
-  static const int stop = 0x00B7;
   static const int nextTrack = 0x00B5;
   static const int prevTrack = 0x00B6;
+  static const int brightnessUp = 0x006F;
+  static const int brightnessDown = 0x0070;
 }
 
 class RemoteScreen extends StatefulWidget {
@@ -98,6 +99,15 @@ class _RemoteScreenState extends State<RemoteScreen> {
     _repeatTimer = Timer.periodic(
       const Duration(milliseconds: 180),
       (_) => _sendMedia(usageId),
+    );
+  }
+
+  void _startHoldRepeatKey(int modifier, int keycode) {
+    _sendKey(modifier, keycode);
+    _repeatTimer?.cancel();
+    _repeatTimer = Timer.periodic(
+      const Duration(milliseconds: 180),
+      (_) => _sendKey(modifier, keycode),
     );
   }
 
@@ -223,75 +233,190 @@ class _RemoteScreenState extends State<RemoteScreen> {
   }
 
   Widget _buildMediaView() {
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        // Volume controls card
-        Row(
+    return Center(
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(
-              child: _HoldKeyCard(
-                icon: Icons.volume_down_rounded,
-                label: 'Vol -',
-                onTapDown: () => _startHoldRepeat(_HidConsumer.volDown),
-                onTapUp: _stopHoldRepeat,
+            // System volume controls (icon-only)
+            const Padding(
+              padding: EdgeInsets.only(left: 4, bottom: 6),
+              child: Text(
+                'System',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: GhostColors.textSecondary,
+                ),
               ),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _ActionCard(
-                icon: Icons.volume_off_rounded,
-                label: 'Mute',
-                onTap: () => _sendMedia(_HidConsumer.mute),
+            Row(
+              children: [
+                Expanded(
+                  child: _HoldKeyCard(
+                    icon: Icons.volume_down_rounded,
+                    onTapDown: () => _startHoldRepeat(_HidConsumer.volDown),
+                    onTapUp: _stopHoldRepeat,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _ActionCard(
+                    icon: Icons.volume_off_rounded,
+                    onTap: () => _sendMedia(_HidConsumer.mute),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _HoldKeyCard(
+                    icon: Icons.volume_up_rounded,
+                    onTapDown: () => _startHoldRepeat(_HidConsumer.volUp),
+                    onTapUp: _stopHoldRepeat,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 22),
+            // Transport + seek controls (Prev / Seek Back / Play-Pause / Seek Fwd / Next)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                _RoundDeckButton(
+                  size: 46,
+                  icon: Icons.skip_previous_rounded,
+                  onTap: () => _sendMedia(_HidConsumer.prevTrack),
+                ),
+                _HoldRoundDeckButton(
+                  size: 52,
+                  icon: Icons.fast_rewind_rounded,
+                  onTapDown: () => _startHoldRepeatKey(0x00, 0x50), // Left Arrow
+                  onTapUp: _stopHoldRepeat,
+                ),
+                _RoundDeckButton(
+                  size: 82,
+                  icon: Icons.play_arrow_rounded,
+                  secondaryIcon: Icons.pause_rounded,
+                  primary: true,
+                  onTap: () => _sendMedia(_HidConsumer.playPause),
+                ),
+                _HoldRoundDeckButton(
+                  size: 52,
+                  icon: Icons.fast_forward_rounded,
+                  onTapDown: () => _startHoldRepeatKey(0x00, 0x4F), // Right Arrow
+                  onTapUp: _stopHoldRepeat,
+                ),
+                _RoundDeckButton(
+                  size: 46,
+                  icon: Icons.skip_next_rounded,
+                  onTap: () => _sendMedia(_HidConsumer.nextTrack),
+                ),
+              ],
+            ),
+            const SizedBox(height: 22),
+            // Player controls (active window: Down / M / Up)
+            const Padding(
+              padding: EdgeInsets.only(left: 4, bottom: 6),
+              child: Text(
+                'Player',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: GhostColors.textSecondary,
+                ),
               ),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _HoldKeyCard(
-                icon: Icons.volume_up_rounded,
-                label: 'Vol +',
-                onTapDown: () => _startHoldRepeat(_HidConsumer.volUp),
-                onTapUp: _stopHoldRepeat,
+            Row(
+              children: [
+                Expanded(
+                  child: _HoldKeyCard(
+                    icon: Icons.keyboard_arrow_down_rounded,
+                    onTapDown: () => _startHoldRepeatKey(0x00, 0x51), // Down Arrow
+                    onTapUp: _stopHoldRepeat,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _ActionCard(
+                    icon: Icons.volume_off_outlined,
+                    label: 'M',
+                    onTap: () => _sendKey(0x00, 0x10), // M (player mute)
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _HoldKeyCard(
+                    icon: Icons.keyboard_arrow_up_rounded,
+                    onTapDown: () => _startHoldRepeatKey(0x00, 0x52), // Up Arrow
+                    onTapUp: _stopHoldRepeat,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: _ActionCard(
+                    icon: Icons.space_bar_rounded,
+                    label: 'Space',
+                    onTap: () => _sendKey(0x00, 0x2C), // Space
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _ActionCard(
+                    icon: Icons.fullscreen_rounded,
+                    label: 'F',
+                    onTap: () => _sendKey(0x00, 0x09), // F (fullscreen)
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _ActionCard(
+                    icon: Icons.closed_caption_outlined,
+                    label: 'C',
+                    onTap: () => _sendKey(0x00, 0x06), // C (subtitles)
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            // Display brightness (HID Consumer)
+            const Padding(
+              padding: EdgeInsets.only(left: 4, bottom: 6),
+              child: Text(
+                'Display',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: GhostColors.textSecondary,
+                ),
               ),
+            ),
+            Row(
+              children: [
+                Expanded(
+                  child: _HoldKeyCard(
+                    icon: Icons.brightness_low_rounded,
+                    onTapDown: () =>
+                        _startHoldRepeat(_HidConsumer.brightnessDown),
+                    onTapUp: _stopHoldRepeat,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _HoldKeyCard(
+                    icon: Icons.brightness_high_rounded,
+                    onTapDown: () => _startHoldRepeat(_HidConsumer.brightnessUp),
+                    onTapUp: _stopHoldRepeat,
+                  ),
+                ),
+              ],
             ),
           ],
         ),
-        const SizedBox(height: 28),
-        // Transport controls
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            _RoundDeckButton(
-              size: 68,
-              icon: Icons.skip_previous_rounded,
-              onTap: () => _sendMedia(_HidConsumer.prevTrack),
-            ),
-            const SizedBox(width: 20),
-            _RoundDeckButton(
-              size: 96,
-              icon: Icons.play_arrow_rounded,
-              secondaryIcon: Icons.pause_rounded,
-              primary: true,
-              onTap: () => _sendMedia(_HidConsumer.playPause),
-            ),
-            const SizedBox(width: 20),
-            _RoundDeckButton(
-              size: 68,
-              icon: Icons.skip_next_rounded,
-              onTap: () => _sendMedia(_HidConsumer.nextTrack),
-            ),
-          ],
-        ),
-        const SizedBox(height: 24),
-        SizedBox(
-          width: 140,
-          child: _ActionCard(
-            icon: Icons.stop_rounded,
-            label: 'Stop',
-            onTap: () => _sendMedia(_HidConsumer.stop),
-          ),
-        ),
-      ],
+      ),
     );
   }
 
@@ -493,12 +618,12 @@ class _RemoteTab extends StatelessWidget {
 class _ActionCard extends StatelessWidget {
   const _ActionCard({
     required this.icon,
-    required this.label,
+    this.label,
     required this.onTap,
   });
 
   final IconData icon;
-  final String label;
+  final String? label;
   final VoidCallback onTap;
 
   @override
@@ -508,19 +633,24 @@ class _ActionCard extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(14),
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+          padding: EdgeInsets.symmetric(
+            vertical: label == null ? 16 : 12,
+            horizontal: 8,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 22, color: GhostColors.textPrimary),
-              const SizedBox(height: 6),
-              Text(
-                label,
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: GhostColors.textSecondary,
+              Icon(icon, size: label == null ? 24 : 22, color: GhostColors.textPrimary),
+              if (label != null) ...[
+                const SizedBox(height: 5),
+                Text(
+                  label!,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: GhostColors.textSecondary,
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
@@ -532,13 +662,11 @@ class _ActionCard extends StatelessWidget {
 class _HoldKeyCard extends StatelessWidget {
   const _HoldKeyCard({
     required this.icon,
-    required this.label,
     required this.onTapDown,
     required this.onTapUp,
   });
 
   final IconData icon;
-  final String label;
   final VoidCallback onTapDown;
   final VoidCallback onTapUp;
 
@@ -550,20 +678,48 @@ class _HoldKeyCard extends StatelessWidget {
       onPointerCancel: (_) => onTapUp(),
       child: Card(
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 22, color: GhostColors.textPrimary),
-              const SizedBox(height: 6),
-              Text(
-                label,
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: GhostColors.textSecondary,
-                ),
-              ),
-            ],
+          padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
+          child: Center(
+            child: Icon(icon, size: 24, color: GhostColors.textPrimary),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HoldRoundDeckButton extends StatelessWidget {
+  const _HoldRoundDeckButton({
+    required this.size,
+    required this.icon,
+    required this.onTapDown,
+    required this.onTapUp,
+  });
+
+  final double size;
+  final IconData icon;
+  final VoidCallback onTapDown;
+  final VoidCallback onTapUp;
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      onPointerDown: (_) => onTapDown(),
+      onPointerUp: (_) => onTapUp(),
+      onPointerCancel: (_) => onTapUp(),
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: GhostColors.surface,
+          border: Border.all(color: GhostColors.border),
+        ),
+        child: Center(
+          child: Icon(
+            icon,
+            size: size * 0.44,
+            color: GhostColors.textPrimary,
           ),
         ),
       ),

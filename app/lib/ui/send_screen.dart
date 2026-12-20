@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../hid/keymap.dart';
 import '../main.dart';
@@ -18,14 +21,37 @@ class SendScreen extends StatefulWidget {
   State<SendScreen> createState() => _SendScreenState();
 }
 
+enum _TypeMode { batch, live }
+
+enum _ModState { off, latched, locked }
+
 class _SendScreenState extends State<SendScreen> {
+  static const String _liveSentinel = '\u200B';
+
+  _TypeMode _mode = _TypeMode.batch;
   final TextEditingController _textCtrl = TextEditingController();
+  final TextEditingController _liveCtrl = TextEditingController(
+    text: _liveSentinel,
+  );
+  final FocusNode _liveFocusNode = FocusNode();
+  bool _resettingLive = false;
+  bool _hideLiveLog = true;
+  final List<String> _liveRecentLabels = [];
+  final List<HidKeystroke> _liveQueue = [];
+  bool _liveFlushing = false;
+
+  _ModState _modCtrl = _ModState.off;
+  _ModState _modAlt = _ModState.off;
+  _ModState _modWin = _ModState.off;
+  _ModState _modShift = _ModState.off;
+
   String? _overrideLayoutId;
   bool _obscure = true;
 
   @override
   void initState() {
     super.initState();
+    _liveCtrl.selection = const TextSelection.collapsed(offset: 1);
     widget.controller.incomingSharedText.addListener(_onIncomingSharedText);
     _consumeSharedText();
   }
@@ -38,6 +64,7 @@ class _SendScreenState extends State<SendScreen> {
   void _consumeSharedText() {
     final text = widget.controller.incomingSharedText.value;
     if (text == null || text.isEmpty) return;
+    _mode = _TypeMode.batch;
     _textCtrl.text = text;
     widget.controller.clearIncomingSharedText();
   }
@@ -47,7 +74,181 @@ class _SendScreenState extends State<SendScreen> {
     widget.controller.incomingSharedText.removeListener(_onIncomingSharedText);
     _textCtrl.clear();
     _textCtrl.dispose();
+    _liveCtrl.dispose();
+    _liveFocusNode.dispose();
     super.dispose();
+  }
+
+  int get _activeModBits {
+    var bits = 0;
+    if (_modCtrl != _ModState.off) bits |= 0x01;
+    if (_modShift != _ModState.off) bits |= 0x02;
+    if (_modAlt != _ModState.off) bits |= 0x04;
+    if (_modWin != _ModState.off) bits |= 0x08;
+    return bits;
+  }
+
+  String _formatModPrefix(int bits) {
+    final parts = <String>[];
+    if ((bits & 0x01) != 0) parts.add('Ctrl');
+    if ((bits & 0x04) != 0) parts.add('Alt');
+    if ((bits & 0x08) != 0) parts.add('Win');
+    if ((bits & 0x02) != 0) parts.add('Shift');
+    return parts.isEmpty ? '' : '${parts.join('+')}+';
+  }
+
+  void _cycleMod(String which) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _ModState next(_ModState s) => switch (s) {
+            _ModState.off => _ModState.latched,
+            _ModState.latched => _ModState.locked,
+            _ModState.locked => _ModState.off,
+          };
+      switch (which) {
+        case 'ctrl':
+          _modCtrl = next(_modCtrl);
+        case 'alt':
+          _modAlt = next(_modAlt);
+        case 'win':
+          _modWin = next(_modWin);
+        case 'shift':
+          _modShift = next(_modShift);
+      }
+    });
+  }
+
+  void _clearMod(String which) {
+    setState(() {
+      switch (which) {
+        case 'ctrl':
+          _modCtrl = _ModState.off;
+        case 'alt':
+          _modAlt = _ModState.off;
+        case 'win':
+          _modWin = _ModState.off;
+        case 'shift':
+          _modShift = _ModState.off;
+      }
+    });
+  }
+
+  void _consumeLatchedModifiers() {
+    if (_modCtrl == _ModState.latched ||
+        _modAlt == _ModState.latched ||
+        _modWin == _ModState.latched ||
+        _modShift == _ModState.latched) {
+      setState(() {
+        if (_modCtrl == _ModState.latched) _modCtrl = _ModState.off;
+        if (_modAlt == _ModState.latched) _modAlt = _ModState.off;
+        if (_modWin == _ModState.latched) _modWin = _ModState.off;
+        if (_modShift == _ModState.latched) _modShift = _ModState.off;
+      });
+    }
+  }
+
+  void _recordLiveLabel(String label) {
+    if (_hideLiveLog) return;
+    setState(() {
+      _liveRecentLabels.insert(0, label);
+      if (_liveRecentLabels.length > 10) {
+        _liveRecentLabels.removeLast();
+      }
+    });
+  }
+
+  void _resetLiveField() {
+    _resettingLive = true;
+    _liveCtrl.value = const TextEditingValue(
+      text: _liveSentinel,
+      selection: TextSelection.collapsed(offset: 1),
+    );
+    _resettingLive = false;
+  }
+
+  void _enqueueLiveKeystrokes(List<HidKeystroke> ks) {
+    if (ks.isEmpty) return;
+    _liveQueue.addAll(ks);
+    if (!_liveFlushing) {
+      unawaited(_flushLiveQueue());
+    }
+  }
+
+  Future<void> _flushLiveQueue() async {
+    _liveFlushing = true;
+    try {
+      while (_liveQueue.isNotEmpty && mounted) {
+        final count = _liveQueue.length.clamp(1, 16);
+        final batch = _liveQueue.sublist(0, count);
+        _liveQueue.removeRange(0, count);
+        try {
+          await widget.controller.sendLiveKeystrokes(batch);
+        } catch (e) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('Live key error: $e'),
+                duration: const Duration(seconds: 2),
+              ),
+            );
+          }
+          _liveQueue.clear();
+          break;
+        }
+      }
+    } finally {
+      _liveFlushing = false;
+    }
+  }
+
+  void _onLiveChanged(String val) {
+    if (_resettingLive) return;
+    final mods = _activeModBits;
+    if (val.isEmpty) {
+      _enqueueLiveKeystrokes([HidKeystroke(mods, 0x2A)]); // Backspace
+      _recordLiveLabel('${_formatModPrefix(mods)}⌫');
+      _consumeLatchedModifiers();
+      _resetLiveField();
+      return;
+    }
+    final added = val.startsWith(_liveSentinel) ? val.substring(1) : val;
+    if (added.isEmpty) {
+      _resetLiveField();
+      return;
+    }
+    final encoded = HidKeymap.encodeText(added, _effectiveLayout);
+    if (encoded.keystrokes.isNotEmpty) {
+      final ks = List<HidKeystroke>.from(encoded.keystrokes);
+      if (mods != 0) {
+        final first = ks.first;
+        ks[0] = HidKeystroke(first.modifier | mods, first.keycode);
+      }
+      _enqueueLiveKeystrokes(ks);
+      if (mods != 0) {
+        _recordLiveLabel('${_formatModPrefix(mods)}$added');
+      } else {
+        _recordLiveLabel(added);
+      }
+      _consumeLatchedModifiers();
+    }
+    _resetLiveField();
+  }
+
+  void _onLiveSubmitted(String _) {
+    final mods = _activeModBits;
+    _enqueueLiveKeystrokes([HidKeystroke(mods, 0x28)]); // Enter
+    _recordLiveLabel('${_formatModPrefix(mods)}↵');
+    _consumeLatchedModifiers();
+    _resetLiveField();
+    _liveFocusNode.requestFocus();
+  }
+
+  void _sendLiveSpecial(int keycode, String label) {
+    HapticFeedback.lightImpact();
+    final mods = _activeModBits;
+    _enqueueLiveKeystrokes([HidKeystroke(mods, keycode)]);
+    _recordLiveLabel('${_formatModPrefix(mods)}$label');
+    _consumeLatchedModifiers();
   }
 
   KeyboardLayoutProfile get _effectiveLayout {
@@ -171,7 +372,41 @@ class _SendScreenState extends State<SendScreen> {
           controller: ctrl,
           onOpenDevices: _openDevices,
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 14),
+        Container(
+          height: 38,
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: GhostColors.surface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: GhostColors.border),
+          ),
+          child: Row(
+            children: [
+              _TypeModeTab(
+                label: 'Batch',
+                icon: Icons.text_fields_rounded,
+                selected: _mode == _TypeMode.batch,
+                onTap: () => setState(() => _mode = _TypeMode.batch),
+              ),
+              _TypeModeTab(
+                label: 'Live',
+                icon: Icons.keyboard_rounded,
+                selected: _mode == _TypeMode.live,
+                onTap: () {
+                  setState(() => _mode = _TypeMode.live);
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) _liveFocusNode.requestFocus();
+                  });
+                },
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (_mode == _TypeMode.live)
+          ..._buildLiveKeyboardSection(ctrl, enabledLayouts, layout, targets.isNotEmpty)
+        else ...[
         AutofillGroup(
           child: TextField(
             controller: _textCtrl,
@@ -383,7 +618,398 @@ class _SendScreenState extends State<SendScreen> {
               );
             },
           ),
+        ],
       ],
+    );
+  }
+
+  List<Widget> _buildLiveKeyboardSection(
+    AppController ctrl,
+    List<KeyboardLayoutProfile> enabledLayouts,
+    KeyboardLayoutProfile layout,
+    bool hasTargets,
+  ) {
+    final navKeys = const [
+      (code: 0x29, label: 'Esc'),
+      (code: 0x2B, label: 'Tab'),
+      (code: 0x4C, label: 'Del'),
+      (code: 0x4A, label: 'Home'),
+      (code: 0x4D, label: 'End'),
+      (code: 0x4B, label: 'PgUp'),
+      (code: 0x4E, label: 'PgDn'),
+    ];
+    final arrowKeys = const [
+      (code: 0x50, label: '←'),
+      (code: 0x52, label: '↑'),
+      (code: 0x51, label: '↓'),
+      (code: 0x4F, label: '→'),
+      (code: 0x2A, label: '⌫'),
+      (code: 0x28, label: '↵'),
+    ];
+
+    return [
+      TextField(
+        controller: _liveCtrl,
+        focusNode: _liveFocusNode,
+        enabled: hasTargets,
+        autocorrect: false,
+        enableSuggestions: false,
+        textInputAction: TextInputAction.send,
+        onChanged: _onLiveChanged,
+        onSubmitted: _onLiveSubmitted,
+        style: const TextStyle(fontSize: 15),
+        decoration: InputDecoration(
+          labelText: 'Live Keyboard',
+          hintText: hasTargets
+              ? 'Each keystroke is sent immediately'
+              : 'Connect a dongle first',
+          helperText: 'Tap modifier once to latch, twice to lock',
+          suffixIcon: IconButton(
+            tooltip: _hideLiveLog ? 'Show recent keys' : 'Hide recent keys',
+            icon: Icon(
+              _hideLiveLog
+                  ? Icons.visibility_off_outlined
+                  : Icons.visibility_outlined,
+              size: 19,
+            ),
+            onPressed: () => setState(() {
+              _hideLiveLog = !_hideLiveLog;
+              if (_hideLiveLog) _liveRecentLabels.clear();
+            }),
+          ),
+        ),
+      ),
+      if (!_hideLiveLog && _liveRecentLabels.isNotEmpty) ...[
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: _liveRecentLabels
+              .map(
+                (label) => Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: GhostColors.surfaceHigh,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: GhostColors.border),
+                  ),
+                  child: Text(
+                    label,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontFamily: 'monospace',
+                      color: GhostColors.textSecondary,
+                    ),
+                  ),
+                ),
+              )
+              .toList(),
+        ),
+      ],
+      const SizedBox(height: 14),
+      const Text(
+        'Modifiers',
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: GhostColors.textSecondary,
+        ),
+      ),
+      const SizedBox(height: 6),
+      Row(
+        children: [
+          Expanded(
+            child: _StickyModKey(
+              label: 'Ctrl',
+              state: _modCtrl,
+              onTap: () => _cycleMod('ctrl'),
+              onLongPress: () => _clearMod('ctrl'),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: _StickyModKey(
+              label: 'Alt',
+              state: _modAlt,
+              onTap: () => _cycleMod('alt'),
+              onLongPress: () => _clearMod('alt'),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: _StickyModKey(
+              label: 'Win',
+              state: _modWin,
+              onTap: () => _cycleMod('win'),
+              onLongPress: () => _clearMod('win'),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: _StickyModKey(
+              label: 'Shift',
+              state: _modShift,
+              onTap: () => _cycleMod('shift'),
+              onLongPress: () => _clearMod('shift'),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 14),
+      const Text(
+        'Navigation & Arrows',
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: GhostColors.textSecondary,
+        ),
+      ),
+      const SizedBox(height: 6),
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: navKeys
+              .map(
+                (k) => Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: _LiveKeyCap(
+                    label: k.label,
+                    onTap: hasTargets
+                        ? () => _sendLiveSpecial(k.code, k.label)
+                        : null,
+                  ),
+                ),
+              )
+              .toList(),
+        ),
+      ),
+      const SizedBox(height: 8),
+      Row(
+        children: arrowKeys
+            .map(
+              (k) => Expanded(
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    right: k == arrowKeys.last ? 0 : 6,
+                  ),
+                  child: _LiveKeyCap(
+                    label: k.label,
+                    expand: true,
+                    onTap: hasTargets
+                        ? () => _sendLiveSpecial(k.code, k.label)
+                        : null,
+                  ),
+                ),
+              ),
+            )
+            .toList(),
+      ),
+      const SizedBox(height: 14),
+      const Text(
+        'Function Keys',
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: GhostColors.textSecondary,
+        ),
+      ),
+      const SizedBox(height: 6),
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: List.generate(12, (i) {
+            final label = 'F${i + 1}';
+            final code = 0x3A + i;
+            return Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: _LiveKeyCap(
+                label: label,
+                onTap: hasTargets ? () => _sendLiveSpecial(code, label) : null,
+              ),
+            );
+          }),
+        ),
+      ),
+      const SizedBox(height: 18),
+      const Text(
+        'Keyboard Layout',
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+          color: GhostColors.textSecondary,
+        ),
+      ),
+      const SizedBox(height: 8),
+      LayoutSelector(
+        layouts: enabledLayouts,
+        selectedId: layout.id,
+        onChanged: (id) => setState(() => _overrideLayoutId = id),
+      ),
+    ];
+  }
+}
+
+class _TypeModeTab extends StatelessWidget {
+  const _TypeModeTab({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          height: double.infinity,
+          decoration: BoxDecoration(
+            color: selected ? GhostColors.surfaceHigh : Colors.transparent,
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 15,
+                color: selected
+                    ? GhostColors.textPrimary
+                    : GhostColors.textSecondary,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: selected
+                      ? GhostColors.textPrimary
+                      : GhostColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StickyModKey extends StatelessWidget {
+  const _StickyModKey({
+    required this.label,
+    required this.state,
+    required this.onTap,
+    required this.onLongPress,
+  });
+
+  final String label;
+  final _ModState state;
+  final VoidCallback onTap;
+  final VoidCallback onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = switch (state) {
+      _ModState.off => GhostColors.surface,
+      _ModState.latched => GhostColors.surfaceHigh,
+      _ModState.locked => GhostColors.textPrimary,
+    };
+    final fg = switch (state) {
+      _ModState.off => GhostColors.textSecondary,
+      _ModState.latched => GhostColors.textPrimary,
+      _ModState.locked => GhostColors.bg,
+    };
+    final borderColor = switch (state) {
+      _ModState.off => GhostColors.border,
+      _ModState.latched => GhostColors.textPrimary,
+      _ModState.locked => GhostColors.textPrimary,
+    };
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          height: 40,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: borderColor),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
+              ),
+              if (state == _ModState.locked) ...[
+                const SizedBox(width: 4),
+                Icon(Icons.lock_rounded, size: 12, color: fg),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LiveKeyCap extends StatelessWidget {
+  const _LiveKeyCap({
+    required this.label,
+    required this.onTap,
+    this.expand = false,
+  });
+
+  final String label;
+  final VoidCallback? onTap;
+  final bool expand;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: GhostColors.surface,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          height: 42,
+          padding: EdgeInsets.symmetric(horizontal: expand ? 4 : 13),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: GhostColors.border),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: onTap != null
+                  ? GhostColors.textPrimary
+                  : GhostColors.textSecondary,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
