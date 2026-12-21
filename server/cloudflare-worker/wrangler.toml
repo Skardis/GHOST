@@ -8,6 +8,10 @@ routes = [
   { pattern = "ghost.martinskarda.com", custom_domain = true }
 ]
 
+[assets]
+directory = "../../site/dist"
+binding = "ASSETS"
+
 [vars]
 ALLOW_REGISTRATION = "true"
 EMAIL_FROM = "GHOST Link <noreply@ghostauth.martinskarda.cz>"

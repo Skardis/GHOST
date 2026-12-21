@@ -2,6 +2,7 @@ export interface Env {
   DB: D1Database;
   INBOX_HUB: DurableObjectNamespace;
   SESSION_RELAY: DurableObjectNamespace;
+  ASSETS?: Fetcher;
   GHOST_ACCESS_KEY?: string;
   ALLOW_REGISTRATION?: string;
   RESEND_API_KEY?: string;

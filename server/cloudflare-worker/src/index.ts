@@ -235,6 +235,19 @@ export default {
     const method = request.method;
 
     try {
+      if (
+        (method === 'GET' || method === 'HEAD') &&
+        !path.startsWith('/api/') &&
+        !path.startsWith('/ws/') &&
+        env.ASSETS
+      ) {
+        const assetRes = await env.ASSETS.fetch(request);
+        if (assetRes.status !== 404) {
+          return assetRes;
+        }
+        return env.ASSETS.fetch(new Request(new URL('/index.html', request.url), request));
+      }
+
       if (method === 'GET' && path === '/api/v1/health') {
         const versionPolicy = await resolveVersionPolicy(env);
         return jsonResp({
