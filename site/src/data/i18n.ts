@@ -28,23 +28,30 @@ export interface SiteStrings {
     privacy: string;
     download: string;
   };
-  toolbar: {
-    scroll: string;
-    assembled: string;
-    exploded: string;
-    xray: string;
-    orbit: string;
-    orbitActive: string;
-    led: string;
-  };
   hero: {
-    badge: string;
     title: string;
     subtitle: string;
     ctaGuide: string;
     ctaDownload: string;
     ctaDocs: string;
     scrollHint: string;
+  };
+  downloadModal: {
+    title: string;
+    subtitle: string;
+    appTitle: string;
+    appDesc: string;
+    appBtn: string;
+    fwTitle: string;
+    fwDesc: string;
+    fwZeroBtn: string;
+    fwDevkitBtn: string;
+    caseTitle: string;
+    caseDesc: string;
+    caseStlBtn: string;
+    caseScadBtn: string;
+    allVersions: string;
+    close: string;
   };
   chapters: {
     hid: {
@@ -110,39 +117,46 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       privacy: 'Privacy',
       download: 'Download',
     },
-    toolbar: {
-      scroll: 'Scroll',
-      assembled: 'Assembled',
-      exploded: 'Exploded',
-      xray: 'X-Ray',
-      orbit: 'Orbit',
-      orbitActive: 'Drag to rotate',
-      led: 'LED',
-    },
     hero: {
-      badge: 'OPEN-SOURCE · ESP32-S3 · RUST + FLUTTER',
       title: 'Your phone becomes a hardware USB security key & wireless HID.',
       subtitle:
-        'Blind-type passwords, glide with 12× high-resolution scrolling, sign FIDO2 passkeys, and type remotely over an end-to-end encrypted tunnel — zero drivers on any PC.',
+        'Blind-type passwords, glide with 12x high-resolution scrolling, sign FIDO2 passkeys, and type remotely over an end-to-end encrypted tunnel — zero drivers on any PC.',
       ctaGuide: 'Start Interactive Guide',
-      ctaDownload: 'Latest Release',
+      ctaDownload: 'Download',
       ctaDocs: 'Read Docs',
       scrollHint: 'Scroll to explore inside the dongle',
     },
+    downloadModal: {
+      title: 'Download GHOST',
+      subtitle: 'Choose what you need — files download directly from this site.',
+      appTitle: 'Android App (.apk)',
+      appDesc: 'Companion app for pairing, typing, touchpad, media remote, FIDO2, and OTA updates.',
+      appBtn: 'Download APK',
+      fwTitle: 'ESP32-S3 Firmware (.bin)',
+      fwDesc: 'Pick your exact board model before downloading.',
+      fwZeroBtn: 'ESP32-S3-Zero',
+      fwDevkitBtn: 'ESP32-S3-DevKit',
+      caseTitle: '3D-Printed Enclosure',
+      caseDesc: 'Calibrated STL ready for slicing, or the parametric OpenSCAD source.',
+      caseStlBtn: 'case.stl',
+      caseScadBtn: 'case.scad',
+      allVersions: 'Check all versions on GitHub',
+      close: 'Close',
+    },
     chapters: {
       hid: {
-        eyebrow: '01 · ZERO-DRIVER USB HID',
+        eyebrow: 'USB HID',
         title: 'Feels like wired hardware. Works everywhere.',
         body: 'Plugs into Windows, Linux, macOS, BIOS, or locked login screens as a composite USB keyboard, mouse, media remote, and optional mass storage drive.',
         bullets: [
           'Batch & Live Keyboard with XKB layouts (US, CZ, SK, DE, UK & custom JSON)',
-          '12× USB HID High-Resolution Wheel + 500 Hz smoothing & kinetic scroll',
+          '12x USB HID High-Resolution Wheel + 500 Hz smoothing & kinetic scroll',
           'Media & Presenter Remote (system/player volume, seek, fullscreen, brightness)',
           'Quick Presets, Android Home Widgets & Mouse Jiggler',
         ],
       },
       security: {
-        eyebrow: '02 · HARDWARE-FIRST SECURITY',
+        eyebrow: 'Security',
         title: 'Encrypted end-to-end. Zero telemetry.',
         body: 'Every command over Bluetooth LE is mutually authenticated with per-device keys and verified via a 6-digit SAS code on pairing. Optional GHOST Link lets trusted friends type through your dongle remotely without the relay ever seeing plaintext.',
         bullets: [
@@ -153,29 +167,29 @@ export const STRINGS: Record<Lang, SiteStrings> = {
         ],
       },
       build: {
-        eyebrow: '03 · OPEN HARDWARE · EXPLODED VIEW',
+        eyebrow: 'Open Hardware',
         title: 'Build your own for ~€10.',
-        body: 'No custom PCB soldering required. Drop a Waveshare ESP32-S3-Zero and a DLTech010 USB-C male-to-male coupler into our caliper-calibrated 3D-printed enclosure with coaxial alignment and a reversible protective cap.',
+        body: 'Waveshare ESP32-S3-Zero and DLTech010 coupler inside a caliper-calibrated 3D-printed case.',
         dlStl: 'Download case.stl',
         dlScad: 'OpenSCAD Source',
         openDocs: 'Assembly Guide',
       },
       next: {
-        eyebrow: '04 · LEARN & CUSTOMIZE',
+        eyebrow: 'Explore',
         title: 'Hands-on simulator & full engineering docs.',
         body: 'Test every GHOST feature right in your browser before picking up a soldering iron, or dive into the binary protocol, flashing instructions, and self-hosting guides.',
         guideTitle: 'Playable Interactive Guide',
-        guideDesc: '5 hands-on missions: Flash, SAS Pairing, Blind-Type, 12× Scroll comparison, and live E2EE GHOST Link.',
-        guideBtn: 'Launch Simulator →',
+        guideDesc: '5 hands-on missions: Flash, SAS Pairing, Blind-Type, High-Res Scroll comparison, and live E2EE GHOST Link.',
+        guideBtn: 'Launch Simulator',
         docsTitle: 'Technical Documentation',
         docsDesc: 'BOM, 3D print tolerances, espflash commands, custom XKB layouts, ghost-proto, and Cloudflare/Rust relay deploy.',
-        docsBtn: 'Browse Docs →',
+        docsBtn: 'Browse Docs',
       },
     },
     callouts: {
       esp32: {
         title: 'Waveshare ESP32-S3-Zero',
-        spec: '17.97 × 23.82 × 4.75 mm',
+        spec: '17.97 x 23.82 x 4.75 mm',
         desc: 'Dual-core Xtensa LX7 with native USB-FS OTG, 2.4 GHz BLE 5.0 & Wi-Fi, 4 MB Flash.',
       },
       ledButtons: {
@@ -185,12 +199,12 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       },
       coupler: {
         title: 'DLTech010 USB-C Coupler',
-        spec: '10.75 × 19.00 × 6.20 mm',
+        spec: '10.75 x 19.00 x 6.20 mm',
         desc: 'Coaxial male-to-male plug keeps the front flush for full engagement in recessed laptop ports.',
       },
       enclosure: {
         title: '3D-Printed Rugged Case',
-        spec: 'PETG / PLA · 4× M2 screws',
+        spec: 'PETG / PLA · 4x M2 screws',
         desc: 'Stepped front neck with reversible snap-on cap and crush-rib or foam-tape retention.',
       },
     },
@@ -217,39 +231,46 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       privacy: 'Soukromí',
       download: 'Stáhnout',
     },
-    toolbar: {
-      scroll: 'Scroll',
-      assembled: 'Složený',
-      exploded: 'Rozložený',
-      xray: 'Rentgen',
-      orbit: 'Otáčet',
-      orbitActive: 'Tažením otáčíš',
-      led: 'LED',
-    },
     hero: {
-      badge: 'OPEN-SOURCE · ESP32-S3 · RUST + FLUTTER',
       title: 'Z mobilu hardwarový USB klíč a bezdrátové HID zařízení.',
       subtitle:
-        'Slepo-piš hesla, plynule scrolluj s 12× high-res přesností, potvrzuj FIDO2 passkeys a piš na dálku přes E2EE tunel — bez jakýchkoliv driverů v PC.',
+        'Slepo-piš hesla, plynule scrolluj s 12x high-res přesností, potvrzuj FIDO2 passkeys a piš na dálku přes E2EE tunel — bez jakýchkoliv driverů v PC.',
       ctaGuide: 'Spustit interaktivní průvodce',
-      ctaDownload: 'Nejnovější verze',
+      ctaDownload: 'Stáhnout',
       ctaDocs: 'Otevřít dokumentaci',
       scrollHint: 'Scrolluj a podívej se dovnitř donglu',
     },
+    downloadModal: {
+      title: 'Stáhnout GHOST',
+      subtitle: 'Vyber, co potřebuješ — soubory se stáhnou přímo odsud.',
+      appTitle: 'Android aplikace (.apk)',
+      appDesc: 'Aplikace pro párování, psaní, touchpad, ovládání médií, FIDO2 i OTA aktualizace.',
+      appBtn: 'Stáhnout APK',
+      fwTitle: 'ESP32-S3 Firmware (.bin)',
+      fwDesc: 'Před stažením vyber přesný typ své desky.',
+      fwZeroBtn: 'ESP32-S3-Zero',
+      fwDevkitBtn: 'ESP32-S3-DevKit',
+      caseTitle: '3D tištěná krabička',
+      caseDesc: 'Hotové STL do sliceru nebo parametrický zdroják v OpenSCADu.',
+      caseStlBtn: 'case.stl',
+      caseScadBtn: 'case.scad',
+      allVersions: 'Zobrazit všechny verze na GitHubu',
+      close: 'Zavřít',
+    },
     chapters: {
       hid: {
-        eyebrow: '01 · USB HID BEZ DRIVERŮ',
+        eyebrow: 'USB HID',
         title: 'Chová se jako drátový hardware. Funguje všude.',
         body: 'Připojuje se do Windows, Linuxu, macOS, BIOSu i zamčené obrazovky jako kompozitní USB klávesnice, myš, ovladač médií a volitelná flashka.',
         bullets: [
           'Batch i Live klávesnice s XKB rozloženími (US, CZ, SK, DE, UK a vlastní JSON)',
-          '12× USB HID High-Resolution Wheel + 500 Hz vyhlazování a kinetic scroll',
+          '12x USB HID High-Resolution Wheel + 500 Hz vyhlazování a kinetic scroll',
           'Media & Presenter ovladač (hlasitost systému i přehrávače, přetáčení, fullscreen, jas)',
           'Quick Presety, widgety na plochu Androidu a Mouse Jiggler',
         ],
       },
       security: {
-        eyebrow: '02 · BEZPEČNOST NA PRVNÍM MÍSTĚ',
+        eyebrow: 'Bezpečnost',
         title: 'End-to-end šifrování. Nulová telemetrie.',
         body: 'Veškerá komunikace přes Bluetooth LE je ověřená per-device klíči a 6místným SAS kódem při párování. Volitelný GHOST Link umožní kamarádovi nebo IT technikovi psát přes tvůj dongle na dálku, aniž by relay server cokoliv přečetl.',
         bullets: [
@@ -260,29 +281,29 @@ export const STRINGS: Record<Lang, SiteStrings> = {
         ],
       },
       build: {
-        eyebrow: '03 · OPEN HARDWARE · ROZLOŽENÝ MODEL',
+        eyebrow: 'Open Hardware',
         title: 'Postav si vlastní za cca 250 Kč.',
-        body: 'Bez pájení vlastní desky. Vlož Waveshare ESP32-S3-Zero a USB-C samec-samec redukci DLTech010 do naší šuplerou odměřené 3D krabičky se souosým vedením a nacvakávací krytkou.',
+        body: 'Waveshare ESP32-S3-Zero a USB-C redukce DLTech010 v přesně odměřené 3D krabičce.',
         dlStl: 'Stáhnout case.stl',
         dlScad: 'OpenSCAD zdroják',
         openDocs: 'Návod na stavbu',
       },
       next: {
-        eyebrow: '04 · VYZKOUŠEJ A UPRAV SI',
+        eyebrow: 'Další krok',
         title: 'Hraný simulátor i kompletní technická dokumentace.',
         body: 'Projdi si všechny funkce GHOST přímo v prohlížeči dřív, než vezmeš do ruky šroubovák, nebo se ponoř do binárního protokolu, flashování a self-hostingu.',
-        guideTitle: 'Interaktivní „hraný“ průvodce',
-        guideDesc: '5 praktických misí: Flash, SAS párování, slepé psaní, porovnání 12× scrollu a živý E2EE GHOST Link.',
-        guideBtn: 'Spustit simulátor →',
+        guideTitle: 'Interaktivní průvodce',
+        guideDesc: '5 praktických misí: Flash, SAS párování, slepé psaní, porovnání High-Res scrollu a živý E2EE GHOST Link.',
+        guideBtn: 'Spustit simulátor',
         docsTitle: 'Technická dokumentace',
         docsDesc: 'BOM, tolerance 3D tisku, příkazy espflash, vlastní layouty, ghost-proto a nasazení relay serveru.',
-        docsBtn: 'Procházet dokumentaci →',
+        docsBtn: 'Procházet dokumentaci',
       },
     },
     callouts: {
       esp32: {
         title: 'Waveshare ESP32-S3-Zero',
-        spec: '17,97 × 23,82 × 4,75 mm',
+        spec: '17,97 x 23,82 x 4,75 mm',
         desc: 'Dvoujádrový Xtensa LX7 s nativním USB-FS OTG, BLE 5.0, Wi-Fi a 4 MB Flash.',
       },
       ledButtons: {
@@ -292,12 +313,12 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       },
       coupler: {
         title: 'DLTech010 USB-C redukce',
-        spec: '10,75 × 19,00 × 6,20 mm',
+        spec: '10,75 x 19,00 x 6,20 mm',
         desc: 'Souosá redukce samec-samec lícující s čelem pro plné zasunutí i do zapuštěných portů.',
       },
       enclosure: {
         title: '3D tištěná krabička',
-        spec: 'PETG / PLA · 4× M2 šroubek',
+        spec: 'PETG / PLA · 4x M2 šroubek',
         desc: 'Osazený krček pro otočnou krytku a žebra (nebo pěnová páska) proti vysunutí redukce.',
       },
     },

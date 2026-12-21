@@ -171,8 +171,8 @@ export class InteractiveGuide {
             ${
               this.state.completed.size === TOTAL_MISSIONS
                 ? cz
-                  ? '🎉 Všech 5 misí dokončeno! Můžeš jít do Dokumentace nebo stáhnout aplikaci.'
-                  : '🎉 All 5 missions completed! Ready for Docs or Downloads.'
+                  ? 'Všech 5 misí dokončeno. Můžeš pokračovat do Dokumentace nebo stáhnout aplikaci.'
+                  : 'All 5 missions completed. Ready for Docs or Downloads.'
                 : cz
                   ? 'Tip: sleduj barvu LED na 3D donglu v pozadí.'
                   : 'Tip: watch the 3D dongle LED react in the background.'
@@ -265,7 +265,7 @@ export class InteractiveGuide {
               <div class="sas-code">${s.scanned ? '482 917' : '--- ---'}</div>
             </div>
             <div class="sas-link ${s.paired ? 'ok' : s.mitmDemo ? 'bad' : ''}">
-              ${s.paired ? '🔒 E2EE' : s.mitmDemo ? '⚠ MITM!' : 'BLE'}
+              ${s.paired ? 'E2EE' : s.mitmDemo ? 'MITM' : 'BLE'}
             </div>
             <div class="sas-device">
               <div class="sas-label">GHOST-CA78</div>
@@ -291,7 +291,7 @@ export class InteractiveGuide {
               <button class="btn btn-primary" id="sim-send-text">${cz ? 'Napsat' : 'Type'}</button>
             </div>
             <div class="btn-row" style="margin-top:10px">
-              <button class="btn btn-ghost" id="sim-preset">⚡ ${cz ? 'Spustit Login Preset' : 'Run Login Preset'}</button>
+              <button class="btn btn-ghost" id="sim-preset">${cz ? 'Spustit Login Preset' : 'Run Login Preset'}</button>
               <button class="btn btn-ghost" id="sim-clear-pc">${cz ? 'Smazat PC' : 'Clear PC'}</button>
             </div>
           </div>
@@ -306,17 +306,20 @@ export class InteractiveGuide {
     }
 
     if (s.active === 3) {
+      const modeName = s.scrollMode === 'hires'
+        ? (cz ? 'High-Res (12x)' : 'High-Res (12x)')
+        : (cz ? 'Klasické kolečko' : 'Classic Wheel');
       const lines = Array.from({ length: 24 }, (_, i) =>
-        `<div class="scroll-row"><span>${String(i + 1).padStart(2, '0')}</span><span>${cz ? `Řádek dokumentu — test plynulosti (${s.scrollMode === 'hires' ? '12× Hi-Res' : 'Klasické kolečko'})` : `Document line — smoothness test (${s.scrollMode === 'hires' ? '12× Hi-Res' : 'Classic Wheel'})`}</span></div>`,
+        `<div class="scroll-row"><span>${String(i + 1).padStart(2, '0')}</span><span>${cz ? `Ukázkový řádek dokumentu — režim ${modeName}` : `Sample document line — ${modeName} mode`}</span></div>`,
       ).join('');
       return `
         <div class="mission-grid">
           <div>
-            <h2>${cz ? 'Mise 4: Porovnej klasické kolečko vs. 12× Hi-Res scroll' : 'Mission 4: Compare Classic Wheel vs. 12× Hi-Res'}</h2>
-            <p class="muted">${cz ? 'Scrolluj nebo táhni v ploše vpravo a přepínej režim. Klasické kolečko skáče po celých zubech, GHOST v3.2 posouvá plynule po zlomcích.' : 'Scroll or drag inside the pad on the right and switch modes. Classic wheels jump in coarse notches; GHOST v3.2 glides smoothly.'}</p>
+            <h2>${cz ? 'Mise 4: Porovnej klasické kolečko vs. High-Res scroll' : 'Mission 4: Compare Classic Wheel vs. High-Res Scroll'}</h2>
+            <p class="muted">${cz ? 'Scrolluj nebo táhni v ploše vpravo a přepínej režim. Klasické kolečko skáče po celých zubech, High-Res posouvá plynule po zlomcích.' : 'Scroll or drag inside the pad on the right and switch modes. Classic wheels jump in coarse notches; High-Res glides smoothly.'}</p>
             <div class="btn-row">
-              <button class="chip ${s.scrollMode === 'hires' ? 'active' : ''}" data-scroll="hires">GHOST v3.2 · 12× Hi-Res</button>
-              <button class="chip ${s.scrollMode === 'classic' ? 'active' : ''}" data-scroll="classic">${cz ? 'Klasické kolečko (1 notch)' : 'Classic Wheel (1 notch)'}</button>
+              <button class="chip ${s.scrollMode === 'hires' ? 'active' : ''}" data-scroll="hires">${cz ? 'High-Res (12x)' : 'High-Res (12x)'}</button>
+              <button class="chip ${s.scrollMode === 'classic' ? 'active' : ''}" data-scroll="classic">${cz ? 'Klasické kolečko' : 'Classic Wheel'}</button>
             </div>
             <div class="scroll-stats">
               <div><small>${cz ? 'Pozice' : 'Offset'}</small><strong>${Math.round(s.scrollPos)} px</strong></div>
@@ -464,8 +467,11 @@ export class InteractiveGuide {
           this.state.scrollMode === 'hires'
             ? deltaY * 0.65
             : Math.sign(deltaY) * Math.max(1, Math.round(Math.abs(deltaY) / 48)) * 84;
+        const prevPos = this.state.scrollPos;
         this.state.scrollPos = Math.max(0, Math.min(540, this.state.scrollPos + step));
-        this.state.scrollEvents += 1;
+        if (this.state.scrollPos !== prevPos) {
+          this.state.scrollEvents += 1;
+        }
         if (this.state.scrollEvents >= 3) {
           this.completeMission(3);
         }

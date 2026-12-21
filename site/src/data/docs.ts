@@ -78,8 +78,8 @@ export const DOC_SECTIONS: DocSection[] = [
     html: {
       en: `
         <div class="doc-downloads">
-          <a class="btn btn-primary" href="/downloads/ghost-case.stl" download>⬇ Download ghost-case.stl</a>
-          <a class="btn btn-ghost" href="/downloads/ghost-case.scad" download>⬇ Download ghost-case.scad</a>
+          <a class="btn btn-primary" href="/downloads/ghost-case.stl" download>Download ghost-case.stl</a>
+          <a class="btn btn-ghost" href="/downloads/ghost-case.scad" download>Download ghost-case.scad</a>
         </div>
         <h3>Bill of Materials (~€10 total)</h3>
         <table>
@@ -107,8 +107,8 @@ export const DOC_SECTIONS: DocSection[] = [
       `,
       cz: `
         <div class="doc-downloads">
-          <a class="btn btn-primary" href="/downloads/ghost-case.stl" download>⬇ Stáhnout ghost-case.stl</a>
-          <a class="btn btn-ghost" href="/downloads/ghost-case.scad" download>⬇ Stáhnout ghost-case.scad</a>
+          <a class="btn btn-primary" href="/downloads/ghost-case.stl" download>Stáhnout ghost-case.stl</a>
+          <a class="btn btn-ghost" href="/downloads/ghost-case.scad" download>Stáhnout ghost-case.scad</a>
         </div>
         <h3>Seznam dílů (cca 250 Kč celkem)</h3>
         <table>

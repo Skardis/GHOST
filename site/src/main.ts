@@ -3,31 +3,29 @@ import './styles.css';
 import { InteractiveGuide } from './components/InteractiveGuide';
 import { DOC_GROUPS, DOC_SECTIONS, type DocSection } from './data/docs';
 import { detectInitialLang, saveLang, STRINGS, type Lang } from './data/i18n';
-import { DongleScene, type InspectMode, type ProjectedCallout } from './scene/DongleScene';
+import { DongleScene, type ProjectedCallout } from './scene/DongleScene';
 
 const GITHUB_URL = 'https://github.com/Skardis/GHOST';
-const RELEASES_URL = 'https://github.com/Skardis/GHOST/releases/latest';
+const RELEASES_URL = 'https://github.com/Skardis/GHOST/releases';
+const IS_LOCAL_DEV =
+  window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+
+interface DownloadCatalog {
+  appTag: string | null;
+  firmwareTag: string | null;
+  assets: Record<string, { tag: string; size: number; url: string }>;
+}
 
 let lang: Lang = detectInitialLang();
-let activeMode: InspectMode = 'scroll';
-let orbitEnabled = false;
-let manualLed: number | null = null;
-let latestTagLabel = 'v3.2';
-let latestReleaseHref = RELEASES_URL;
 let guideInstance: InteractiveGuide | null = null;
 let docSearchQuery = '';
+let downloadModalOpen = false;
+let currentScrollU = 0;
+let catalog: DownloadCatalog | null = null;
 
 const appRoot = document.getElementById('app')!;
 const sceneCanvas = document.getElementById('scene-canvas') as HTMLCanvasElement;
 const calloutLayer = document.getElementById('callout-layer')!;
-
-const LED_SWATCHES = [
-  { hex: null, color: '#38bdf8', label: 'Auto' },
-  { hex: 0x34d399, color: '#34d399', label: 'Emerald' },
-  { hex: 0xa78bfa, color: '#a78bfa', label: 'Violet' },
-  { hex: 0xf59e0b, color: '#f59e0b', label: 'Amber' },
-  { hex: 0xf43f5e, color: '#f43f5e', label: 'Rose' },
-];
 
 // Build callout SVG + DOM once
 const calloutSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -95,21 +93,28 @@ function parseRoute(): { view: 'home' | 'guide' | 'docs'; slug: string } {
 
 function updateCalloutPositions(callouts: ProjectedCallout[], explodeAmount: number): void {
   const route = parseRoute();
+  const nearExplodeChapter = currentScrollU >= 0.62 && currentScrollU <= 0.88;
   const showCallouts =
-    route.view === 'home' && explodeAmount > 0.45 && window.innerWidth >= 920;
+    route.view === 'home' &&
+    !downloadModalOpen &&
+    nearExplodeChapter &&
+    explodeAmount > 0.55 &&
+    window.innerWidth >= 1024;
 
-  const alpha = showCallouts ? Math.min(1, (explodeAmount - 0.45) / 0.4) : 0;
+  const alpha = showCallouts ? Math.min(1, (explodeAmount - 0.55) / 0.35) : 0;
   calloutLayer.style.display = alpha > 0.02 ? 'block' : 'none';
   if (alpha <= 0.02) return;
 
   const w = window.innerWidth;
   const h = window.innerHeight;
+  const cardW = 224;
+  const railX = Math.max(20, Math.min(44, w * 0.03));
 
-  const cardTargets: Record<ProjectedCallout['id'], { cx: number; cy: number }> = {
-    esp32: { cx: Math.max(24, w * 0.05), cy: Math.max(92, h * 0.2) },
-    enclosure: { cx: Math.max(24, w * 0.05), cy: Math.min(h - 240, h * 0.54) },
-    ledButtons: { cx: Math.min(w - 272, w * 0.74), cy: Math.max(92, h * 0.18) },
-    coupler: { cx: Math.min(w - 272, w * 0.74), cy: Math.min(h - 240, h * 0.54) },
+  const cardTargets: Record<ProjectedCallout['id'], { cx: number; cy: number; left: boolean }> = {
+    esp32: { cx: railX, cy: Math.max(130, h * 0.24), left: true },
+    enclosure: { cx: railX, cy: Math.min(h - 230, h * 0.56), left: true },
+    ledButtons: { cx: w - railX - cardW, cy: Math.max(130, h * 0.24), left: false },
+    coupler: { cx: w - railX - cardW, cy: Math.min(h - 230, h * 0.56), left: false },
   };
 
   for (const pt of callouts) {
@@ -117,14 +122,13 @@ function updateCalloutPositions(callouts: ProjectedCallout[], explodeAmount: num
     const line = calloutLines[pt.id];
     const dot = calloutDots[pt.id];
     const t = cardTargets[pt.id];
-    const isLeft = pt.id === 'esp32' || pt.id === 'enclosure';
 
     card.style.left = `${t.cx}px`;
     card.style.top = `${t.cy}px`;
     card.style.opacity = `${pt.visible ? alpha : 0}`;
 
-    const lineX2 = isLeft ? t.cx + 248 : t.cx;
-    const lineY2 = t.cy + 36;
+    const lineX2 = t.left ? t.cx + cardW : t.cx;
+    const lineY2 = t.cy + 40;
     line.setAttribute('x1', `${pt.x}`);
     line.setAttribute('y1', `${pt.y}`);
     line.setAttribute('x2', `${lineX2}`);
@@ -140,10 +144,32 @@ function updateCalloutPositions(callouts: ProjectedCallout[], explodeAmount: num
 const scene = new DongleScene(sceneCanvas, updateCalloutPositions);
 updateCalloutCopy();
 
-function navigate(path: string): void {
-  if (window.location.pathname !== path) {
-    window.history.pushState({}, '', path);
+function formatBytes(bytes: number | undefined): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
+function assetHref(filename: string): string {
+  if (catalog?.assets[filename]?.url) {
+    return catalog.assets[filename].url;
   }
+  if (IS_LOCAL_DEV) {
+    return `${RELEASES_URL}/download/${filename}`;
+  }
+  return `/api/download/asset/${encodeURIComponent(filename)}`;
+}
+
+function navigate(path: string): void {
+  const currentPath = window.location.pathname.replace(/\/+$/, '') || '/';
+  const targetPath = path.replace(/\/+$/, '') || '/';
+  if (currentPath === targetPath) {
+    if (targetPath === '/') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    return;
+  }
+  window.history.pushState({}, '', path);
   window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   renderApp();
 }
@@ -151,31 +177,15 @@ function navigate(path: string): void {
 function syncScrollToScene(): void {
   const route = parseRoute();
   if (route.view !== 'home') return;
-  const sections = Array.from(document.querySelectorAll<HTMLElement>('[data-chapter]'));
-  if (sections.length === 0) return;
-
-  const vh = window.innerHeight;
-  const mid = vh * 0.45;
-  let activeChapter = 0;
-  let progress = 0;
-
-  for (const sec of sections) {
-    const rect = sec.getBoundingClientRect();
-    const ch = Number(sec.dataset.chapter ?? '0');
-    if (rect.top <= mid && rect.bottom >= mid) {
-      activeChapter = ch;
-      progress = Math.max(0, Math.min(1, (mid - rect.top) / Math.max(1, rect.height)));
-      break;
-    }
-    if (rect.top < mid) {
-      activeChapter = ch;
-      progress = 1;
-    }
-  }
-  scene.setScrollState(activeChapter, progress);
+  const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+  // Strictly clamp scrollY so rubber-band overscroll never pushes the 3D model off-pose
+  const clampedY = Math.max(0, Math.min(maxScroll, window.scrollY));
+  currentScrollU = clampedY / maxScroll;
+  scene.setScrollTimeline(currentScrollU);
 }
 
 window.addEventListener('scroll', syncScrollToScene, { passive: true });
+window.addEventListener('resize', syncScrollToScene, { passive: true });
 window.addEventListener('popstate', () => renderApp());
 
 function renderNavbar(activeView: 'home' | 'guide' | 'docs', activeSlug: string): string {
@@ -197,9 +207,73 @@ function renderNavbar(activeView: 'home' | 'guide' | 'docs', activeSlug: string)
           <button data-lang="en" class="${lang === 'en' ? 'active' : ''}">EN</button>
           <button data-lang="cz" class="${lang === 'cz' ? 'active' : ''}">CZ</button>
         </div>
-        <a class="btn btn-primary btn-sm" href="${latestReleaseHref}" target="_blank" rel="noopener">${t.download} ${latestTagLabel}</a>
+        <button class="btn btn-primary btn-sm" data-open-download>${t.download}</button>
       </div>
     </header>
+  `;
+}
+
+function renderDownloadModal(): string {
+  if (!downloadModalOpen) return '';
+  const dm = STRINGS[lang].downloadModal;
+  const apkMeta = catalog?.assets['ghost-android.apk'];
+  const zeroMeta = catalog?.assets['ghost-s3-zero.bin'];
+  const devkitMeta = catalog?.assets['ghost-devkit.bin'];
+
+  return `
+    <div class="modal-backdrop" id="download-backdrop">
+      <div class="download-modal glass-panel" role="dialog" aria-modal="true" aria-labelledby="dl-title">
+        <div class="modal-head">
+          <div>
+            <h2 id="dl-title">${dm.title}</h2>
+            <p class="muted">${dm.subtitle}</p>
+          </div>
+          <button class="modal-close" id="close-download" aria-label="${dm.close}">×</button>
+        </div>
+
+        <div class="dl-options">
+          <div class="dl-item">
+            <div>
+              <h3>${dm.appTitle}${apkMeta?.tag ? ` <span class="dl-ver">${apkMeta.tag}</span>` : ''}</h3>
+              <p>${dm.appDesc}</p>
+            </div>
+            <a class="btn btn-primary btn-sm" href="${assetHref('ghost-android.apk')}" download="ghost-android.apk">
+              ${dm.appBtn}${apkMeta?.size ? ` (${formatBytes(apkMeta.size)})` : ''}
+            </a>
+          </div>
+
+          <div class="dl-item dl-item-col">
+            <div>
+              <h3>${dm.fwTitle}${zeroMeta?.tag ? ` <span class="dl-ver">${zeroMeta.tag}</span>` : ''}</h3>
+              <p>${dm.fwDesc}</p>
+            </div>
+            <div class="btn-row">
+              <a class="btn btn-ghost btn-sm" href="${assetHref('ghost-s3-zero.bin')}" download="ghost-s3-zero.bin">
+                ${dm.fwZeroBtn}${zeroMeta?.size ? ` (${formatBytes(zeroMeta.size)})` : ''}
+              </a>
+              <a class="btn btn-ghost btn-sm" href="${assetHref('ghost-devkit.bin')}" download="ghost-devkit.bin">
+                ${dm.fwDevkitBtn}${devkitMeta?.size ? ` (${formatBytes(devkitMeta.size)})` : ''}
+              </a>
+            </div>
+          </div>
+
+          <div class="dl-item dl-item-col">
+            <div>
+              <h3>${dm.caseTitle}</h3>
+              <p>${dm.caseDesc}</p>
+            </div>
+            <div class="btn-row">
+              <a class="btn btn-ghost btn-sm" href="/downloads/ghost-case.stl" download>${dm.caseStlBtn}</a>
+              <a class="btn btn-ghost btn-sm" href="/downloads/ghost-case.scad" download>${dm.caseScadBtn}</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-foot">
+          <a href="${RELEASES_URL}" target="_blank" rel="noopener">${dm.allVersions}</a>
+        </div>
+      </div>
+    </div>
   `;
 }
 
@@ -217,25 +291,6 @@ function renderFooter(): string {
   `;
 }
 
-function renderToolbar(): string {
-  const tb = STRINGS[lang].toolbar;
-  return `
-    <div class="inspect-toolbar" role="toolbar" aria-label="3D controls">
-      <button data-mode="scroll" class="${activeMode === 'scroll' ? 'active' : ''}">${tb.scroll}</button>
-      <button data-mode="assembled" class="${activeMode === 'assembled' ? 'active' : ''}">${tb.assembled}</button>
-      <button data-mode="exploded" class="${activeMode === 'exploded' ? 'active' : ''}">${tb.exploded}</button>
-      <button data-mode="xray" class="${activeMode === 'xray' ? 'active' : ''}">${tb.xray}</button>
-      <span class="tb-sep"></span>
-      <button id="toggle-orbit" class="${orbitEnabled ? 'orbit-on' : ''}">${orbitEnabled ? tb.orbitActive : tb.orbit}</button>
-      <span class="tb-sep"></span>
-      ${LED_SWATCHES.map(
-        (s) =>
-          `<button class="led-dot ${manualLed === s.hex ? 'active' : ''}" data-led="${s.hex ?? 'auto'}" title="${tb.led}: ${s.label}" style="background:${s.color}"></button>`,
-      ).join('')}
-    </div>
-  `;
-}
-
 function renderHome(): string {
   const s = STRINGS[lang];
   return `
@@ -243,15 +298,14 @@ function renderHome(): string {
       <!-- Chapter 0: Hero -->
       <section class="chapter chapter-left" data-chapter="0">
         <div class="hero-block">
-          <div class="hero-badge">${s.hero.badge}</div>
           <h1>${s.hero.title}</h1>
           <p>${s.hero.subtitle}</p>
           <div class="btn-row">
             <a class="btn btn-primary" href="/guide" data-nav="/guide">${s.hero.ctaGuide}</a>
-            <a class="btn btn-ghost" href="${latestReleaseHref}" target="_blank" rel="noopener">⬇ ${s.hero.ctaDownload} (${latestTagLabel})</a>
+            <button class="btn btn-ghost" data-open-download>${s.hero.ctaDownload}</button>
             <a class="btn btn-ghost" href="/docs" data-nav="/docs">${s.hero.ctaDocs}</a>
           </div>
-          <div class="scroll-hint">↓ ${s.hero.scrollHint}</div>
+          <div class="scroll-hint">${s.hero.scrollHint}</div>
         </div>
       </section>
 
@@ -279,17 +333,17 @@ function renderHome(): string {
         </div>
       </section>
 
-      <!-- Chapter 3: Exploded Build View with Live 3D Callouts -->
+      <!-- Chapter 3: Exploded Build View (open center for 3D dongle & outer callouts) -->
       <section class="chapter chapter-explode" data-chapter="3">
-        <div class="story-card-wide glass-panel">
+        <div class="explode-header">
           <div class="eyebrow">${s.chapters.build.eyebrow}</div>
           <h2>${s.chapters.build.title}</h2>
           <p>${s.chapters.build.body}</p>
-          <div class="btn-row" style="justify-content:center">
-            <a class="btn btn-primary" href="/downloads/ghost-case.stl" download>⬇ ${s.chapters.build.dlStl}</a>
-            <a class="btn btn-ghost" href="/downloads/ghost-case.scad" download>⬇ ${s.chapters.build.dlScad}</a>
-            <a class="btn btn-accent" href="/docs/hardware" data-nav="/docs/hardware">${s.chapters.build.openDocs} →</a>
-          </div>
+        </div>
+        <div class="explode-actions glass-panel">
+          <a class="btn btn-primary btn-sm" href="/downloads/ghost-case.stl" download>${s.chapters.build.dlStl}</a>
+          <a class="btn btn-ghost btn-sm" href="/downloads/ghost-case.scad" download>${s.chapters.build.dlScad}</a>
+          <a class="btn btn-accent btn-sm" href="/docs/hardware" data-nav="/docs/hardware">${s.chapters.build.openDocs}</a>
         </div>
       </section>
 
@@ -315,7 +369,6 @@ function renderHome(): string {
       </section>
     </main>
     ${renderFooter()}
-    ${renderToolbar()}
   `;
 }
 
@@ -392,17 +445,16 @@ function renderApp(): void {
 
   if (route.view === 'home') {
     scene.setDimmed(false);
-    scene.setInspectMode(activeMode);
-    appRoot.innerHTML = renderNavbar('home', '') + renderHome();
+    scene.setInspectMode('scroll');
+    appRoot.innerHTML = renderNavbar('home', '') + renderHome() + renderDownloadModal();
     syncScrollToScene();
   } else if (route.view === 'guide') {
     scene.setDimmed(true);
-    scene.setOrbitEnabled(false);
-    orbitEnabled = false;
     appRoot.innerHTML =
       renderNavbar('guide', '') +
       `<main class="page-wrap"><div id="guide-mount"></div></main>` +
-      renderFooter();
+      renderFooter() +
+      renderDownloadModal();
     const mount = document.getElementById('guide-mount')!;
     guideInstance = new InteractiveGuide(mount, lang, {
       onLedColorChange: (hex) => scene.setLedColor(hex),
@@ -410,9 +462,8 @@ function renderApp(): void {
     });
   } else {
     scene.setDimmed(true);
-    scene.setOrbitEnabled(false);
-    orbitEnabled = false;
-    appRoot.innerHTML = renderNavbar('docs', route.slug) + renderDocs(route.slug);
+    appRoot.innerHTML =
+      renderNavbar('docs', route.slug) + renderDocs(route.slug) + renderDownloadModal();
     bindDocsEvents();
   }
 
@@ -432,7 +483,6 @@ function bindDocsEvents(): void {
     }
   });
 
-  // Add copy buttons to all code blocks
   const ds = STRINGS[lang].docs;
   document.querySelectorAll('.docs-article pre').forEach((pre) => {
     const btn = document.createElement('button');
@@ -470,50 +520,44 @@ function bindGlobalEvents(): void {
     });
   });
 
-  document.querySelectorAll<HTMLButtonElement>('.inspect-toolbar button[data-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      activeMode = (btn.dataset.mode as InspectMode) || 'scroll';
-      scene.setInspectMode(activeMode);
-      document.querySelectorAll('.inspect-toolbar button[data-mode]').forEach((b) => {
-        b.classList.toggle('active', b === btn);
-      });
+  document.querySelectorAll<HTMLElement>('[data-open-download]').forEach((el) => {
+    el.addEventListener('click', () => {
+      downloadModalOpen = true;
+      renderApp();
     });
   });
 
-  document.getElementById('toggle-orbit')?.addEventListener('click', (e) => {
-    orbitEnabled = !orbitEnabled;
-    scene.setOrbitEnabled(orbitEnabled);
-    const btn = e.currentTarget as HTMLButtonElement;
-    btn.classList.toggle('orbit-on', orbitEnabled);
-    btn.textContent = orbitEnabled
-      ? STRINGS[lang].toolbar.orbitActive
-      : STRINGS[lang].toolbar.orbit;
+  document.getElementById('close-download')?.addEventListener('click', () => {
+    downloadModalOpen = false;
+    renderApp();
   });
 
-  document.querySelectorAll<HTMLButtonElement>('.led-dot').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const raw = btn.dataset.led;
-      manualLed = raw && raw !== 'auto' ? Number(raw) : null;
-      scene.setLedColor(manualLed);
-      document.querySelectorAll('.led-dot').forEach((b) => b.classList.toggle('active', b === btn));
-    });
+  document.getElementById('download-backdrop')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) {
+      downloadModalOpen = false;
+      renderApp();
+    }
   });
 }
 
-// Best-effort fetch latest GitHub release tag (graceful fallback if private or offline)
-fetch('https://api.github.com/repos/Skardis/GHOST/releases/latest')
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && downloadModalOpen) {
+    downloadModalOpen = false;
+    renderApp();
+  }
+});
+
+// Load direct download catalog from our Worker proxy
+fetch('/api/download/latest')
   .then((r) => (r.ok ? r.json() : null))
-  .then((data: { tag_name?: string; html_url?: string } | null) => {
-    if (data?.tag_name) {
-      latestTagLabel = data.tag_name;
-      if (data.html_url) latestReleaseHref = data.html_url;
-      document.querySelectorAll<HTMLAnchorElement>(`a[href="${RELEASES_URL}"]`).forEach((a) => {
-        a.href = latestReleaseHref;
-      });
+  .then((data: DownloadCatalog | null) => {
+    if (data && data.assets) {
+      catalog = data;
+      if (downloadModalOpen) renderApp();
     }
   })
   .catch(() => {
-    // stay on default v3.2 / latest link
+    // fallback URLs remain active
   });
 
 document.documentElement.lang = lang === 'cz' ? 'cs' : 'en';

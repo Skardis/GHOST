@@ -23,6 +23,107 @@ export { SessionRelay } from './session_do';
 const AUTH_TOKEN_TTL_SECS = 30 * 24 * 3600;
 const FRIEND_SESSION_TTL_SECS = 3600;
 const MAX_JSON_BODY_BYTES = 16 * 1024;
+const DOWNLOAD_CACHE_TTL_MS = 5 * 60 * 1000;
+
+const ALLOWED_DOWNLOAD_ASSETS = new Set([
+  'ghost-android.apk',
+  'ghost-s3-zero.bin',
+  'ghost-devkit.bin',
+  'SHA256SUMS.txt',
+  'SHA256SUMS-app.txt',
+]);
+
+interface CachedAssetEntry {
+  apiUrl: string;
+  browserUrl: string;
+  size: number;
+  tag: string;
+}
+
+interface DownloadCatalogCache {
+  repo: string;
+  fetchedAtMs: number;
+  appTag: string | null;
+  firmwareTag: string | null;
+  assets: Record<string, CachedAssetEntry>;
+}
+
+let downloadCache: DownloadCatalogCache | null = null;
+
+async function fetchDownloadCatalog(env: Env): Promise<DownloadCatalogCache | null> {
+  const repo = (env.VERSION_CHECK_REPO?.trim() || 'Skardis/GHOST').replace(/^\/+|\/+$/g, '');
+  if (
+    downloadCache &&
+    downloadCache.repo === repo &&
+    Date.now() - downloadCache.fetchedAtMs < DOWNLOAD_CACHE_TTL_MS
+  ) {
+    return downloadCache;
+  }
+
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'ghost-relay-downloader/1.0',
+  };
+  const ghToken = env.GITHUB_TOKEN?.trim();
+  if (ghToken) {
+    headers.Authorization = `Bearer ${ghToken}`;
+  }
+
+  const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=20`, {
+    headers,
+  });
+  if (!res.ok) {
+    return downloadCache;
+  }
+
+  const releases = (await res.json()) as Array<{
+    tag_name?: string;
+    draft?: boolean;
+    prerelease?: boolean;
+    assets?: Array<{
+      name?: string;
+      size?: number;
+      url?: string;
+      browser_download_url?: string;
+    }>;
+  }>;
+
+  const assets: Record<string, CachedAssetEntry> = {};
+  let appTag: string | null = null;
+  let firmwareTag: string | null = null;
+
+  for (const rel of releases) {
+    if (rel.draft || rel.prerelease) continue;
+    const tag = rel.tag_name?.trim() || '';
+    for (const a of rel.assets ?? []) {
+      const name = a.name?.trim() || '';
+      if (!ALLOWED_DOWNLOAD_ASSETS.has(name) || assets[name]) continue;
+      if (!a.url && !a.browser_download_url) continue;
+      assets[name] = {
+        apiUrl: a.url || '',
+        browserUrl: a.browser_download_url || '',
+        size: typeof a.size === 'number' ? a.size : 0,
+        tag,
+      };
+      if (name === 'ghost-android.apk' && !appTag) appTag = tag;
+      if ((name === 'ghost-s3-zero.bin' || name === 'ghost-devkit.bin') && !firmwareTag) {
+        firmwareTag = tag;
+      }
+    }
+    if (appTag && firmwareTag && assets['ghost-s3-zero.bin'] && assets['ghost-devkit.bin']) {
+      break;
+    }
+  }
+
+  downloadCache = {
+    repo,
+    fetchedAtMs: Date.now(),
+    appTag,
+    firmwareTag,
+    assets,
+  };
+  return downloadCache;
+}
 
 const SECURITY_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
@@ -246,6 +347,78 @@ export default {
           return assetRes;
         }
         return env.ASSETS.fetch(new Request(new URL('/index.html', request.url), request));
+      }
+
+      if (method === 'GET' && path === '/api/download/latest') {
+        const catalog = await fetchDownloadCatalog(env);
+        if (!catalog) {
+          return errResp(502, 'RELEASES_UNAVAILABLE', 'Could not fetch GitHub releases');
+        }
+        const summary: Record<string, { tag: string; size: number; url: string }> = {};
+        for (const [name, entry] of Object.entries(catalog.assets)) {
+          summary[name] = {
+            tag: entry.tag,
+            size: entry.size,
+            url: `/api/download/asset/${encodeURIComponent(name)}`,
+          };
+        }
+        return jsonResp(
+          {
+            repo: catalog.repo,
+            appTag: catalog.appTag,
+            firmwareTag: catalog.firmwareTag,
+            assets: summary,
+          },
+          200,
+          { 'Cache-Control': 'public, max-age=300' },
+        );
+      }
+
+      const dlMatch = path.match(/^\/api\/download\/asset\/([^/]+)$/);
+      if ((method === 'GET' || method === 'HEAD') && dlMatch) {
+        const filename = decodeURIComponent(dlMatch[1]);
+        if (!ALLOWED_DOWNLOAD_ASSETS.has(filename)) {
+          return errResp(404, 'ASSET_NOT_FOUND', 'Unknown release asset');
+        }
+        const catalog = await fetchDownloadCatalog(env);
+        const entry = catalog?.assets[filename];
+        if (!entry) {
+          return errResp(404, 'ASSET_NOT_FOUND', 'Release asset not found');
+        }
+        const ghToken = env.GITHUB_TOKEN?.trim();
+        const upstreamHeaders: Record<string, string> = {
+          'User-Agent': 'ghost-relay-downloader/1.0',
+          Accept: 'application/octet-stream',
+        };
+        const targetUrl = ghToken && entry.apiUrl ? entry.apiUrl : entry.browserUrl || entry.apiUrl;
+        if (ghToken && entry.apiUrl) {
+          upstreamHeaders.Authorization = `Bearer ${ghToken}`;
+        }
+        const upstream = await fetch(targetUrl, {
+          method: 'GET',
+          headers: upstreamHeaders,
+          redirect: 'follow',
+        });
+        if (!upstream.ok) {
+          return errResp(502, 'UPSTREAM_ERROR', `Failed to fetch asset (${upstream.status})`);
+        }
+        const contentType = filename.endsWith('.apk')
+          ? 'application/vnd.android.package-archive'
+          : filename.endsWith('.txt')
+            ? 'text/plain; charset=utf-8'
+            : 'application/octet-stream';
+        const respHeaders = new Headers({
+          'Content-Type': contentType,
+          'Content-Disposition': `attachment; filename="${filename}"`,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'public, max-age=300',
+        });
+        const upstreamLen = upstream.headers.get('Content-Length');
+        if (upstreamLen) respHeaders.set('Content-Length', upstreamLen);
+        return new Response(method === 'HEAD' ? null : upstream.body, {
+          status: 200,
+          headers: respHeaders,
+        });
       }
 
       if (method === 'GET' && path === '/api/v1/health') {

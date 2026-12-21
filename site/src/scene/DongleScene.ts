@@ -195,8 +195,7 @@ export class DongleScene {
   private inspectMode: InspectMode = 'scroll';
   private orbitEnabled = false;
   private dimmed = false;
-  private scrollChapter = 0;
-  private scrollProgress = 0;
+  private scrollU = 0; // strictly clamped 0.0 .. 1.0 across the 5 chapters
   private curExplode = 0;
   private curCapSlide = 0;
   private curLidOpacity = 1;
@@ -625,16 +624,12 @@ export class DongleScene {
     });
   }
 
-  public setScrollState(chapter: number, progress: number): void {
-    this.scrollChapter = chapter;
-    this.scrollProgress = Math.max(0, Math.min(1, progress));
+  public setScrollTimeline(u: number): void {
+    this.scrollU = Math.max(0, Math.min(1, Number.isFinite(u) ? u : 0));
   }
 
   public setInspectMode(mode: InspectMode): void {
     this.inspectMode = mode;
-    if (mode !== 'scroll' && !this.orbitEnabled) {
-      // Keep camera responsive
-    }
   }
 
   public setOrbitEnabled(enabled: boolean): void {
@@ -683,55 +678,129 @@ export class DongleScene {
       };
     }
 
-    // Scroll chapters define base framing
-    let pos = new THREE.Vector3(mobile ? 0 : 1.75, mobile ? 1.15 : -0.05, 0);
-    let rot = new THREE.Euler(0.45, -0.62, 0.16);
-    let scale = mobile ? 0.78 : 1.05;
-    let explode = 0;
-    let capSlide = 0;
-    let lidOpacity = 1;
-    let ledHex = 0x38bdf8;
+    // Continuous smoothstep keyframes across u in [0, 1] (zero overshoot at start or end)
+    type PoseKey = {
+      u: number;
+      px: number;
+      py: number;
+      pz: number;
+      rx: number;
+      ry: number;
+      rz: number;
+      scale: number;
+      explode: number;
+      capSlide: number;
+      lidOpacity: number;
+      ledHex: number;
+    };
 
-    if (this.scrollChapter === 0) {
-      // Hero — assembled dongle floating proudly right, cap gently peeks open on scroll
-      pos.set(mobile ? 0 : 1.65, mobile ? 1.15 : -0.08, 0);
-      rot.set(0.42 - this.scrollProgress * 0.12, -0.58 + this.scrollProgress * 0.45, 0.14);
-      scale = mobile ? 0.78 : 1.08;
-      capSlide = this.scrollProgress * 0.85;
-      ledHex = 0x38bdf8;
-    } else if (this.scrollChapter === 1) {
-      // Wireless HID & 12x Hi-Res Scroll — slides left, sleek 3/4 view showing front USB-C plug
-      pos.set(mobile ? 0 : -1.85, mobile ? 1.05 : -0.05, 0);
-      rot.set(0.28, 0.78 + this.scrollProgress * 0.35, -0.08);
-      scale = mobile ? 0.76 : 1.04;
-      capSlide = 1.0;
-      ledHex = 0x34d399;
-    } else if (this.scrollChapter === 2) {
-      // Security & E2EE — slides right, translucent X-Ray lid revealing ESP32-S3-Zero & glowing LED
-      pos.set(mobile ? 0 : 1.85, mobile ? 1.05 : 0.0, 0);
-      rot.set(0.88, -0.35 + this.scrollProgress * 0.28, 0.12);
-      scale = mobile ? 0.82 : 1.14;
-      capSlide = 1.0;
-      lidOpacity = 0.26;
-      ledHex = 0xa78bfa;
-    } else if (this.scrollChapter === 3) {
-      // Build Your Own — Centered Exploded View with live leader callouts!
-      pos.set(0, mobile ? 0.25 : 0.08, 0);
-      rot.set(0.56, -0.68 + this.scrollProgress * 0.22, 0.16);
-      scale = mobile ? 0.66 : 1.0;
-      explode = 1.0;
-      capSlide = 1.0;
-      lidOpacity = 0.96;
-      ledHex = 0x38bdf8;
-    } else {
-      // Interactive Guide & Docs teaser — re-assembled, tucked gently low-right
-      pos.set(mobile ? 0 : 1.9, mobile ? 1.1 : -0.1, -0.8);
-      rot.set(0.42, -0.4 + this.scrollProgress * 0.5, 0.1);
-      scale = mobile ? 0.7 : 0.9;
-      capSlide = 0.35;
-      lidOpacity = 0.92;
-      ledHex = 0x38bdf8;
+    const keys: PoseKey[] = [
+      // 0.00: Hero — assembled right-of-center
+      {
+        u: 0.0,
+        px: mobile ? 0 : 1.65,
+        py: mobile ? 1.15 : -0.06,
+        pz: 0,
+        rx: 0.42,
+        ry: -0.58,
+        rz: 0.14,
+        scale: mobile ? 0.78 : 1.06,
+        explode: 0,
+        capSlide: 0,
+        lidOpacity: 1,
+        ledHex: 0x38bdf8,
+      },
+      // 0.25: Wireless HID — shifts left, cap off showing USB-C plug
+      {
+        u: 0.25,
+        px: mobile ? 0 : -1.85,
+        py: mobile ? 1.05 : -0.04,
+        pz: 0,
+        rx: 0.28,
+        ry: 0.78,
+        rz: -0.08,
+        scale: mobile ? 0.75 : 1.02,
+        explode: 0,
+        capSlide: 1,
+        lidOpacity: 1,
+        ledHex: 0x34d399,
+      },
+      // 0.50: Security — shifts right, translucent X-Ray lid
+      {
+        u: 0.5,
+        px: mobile ? 0 : 1.85,
+        py: mobile ? 1.05 : 0.0,
+        pz: 0,
+        rx: 0.9,
+        ry: -0.32,
+        rz: 0.12,
+        scale: mobile ? 0.8 : 1.1,
+        explode: 0.06,
+        capSlide: 1,
+        lidOpacity: 0.24,
+        ledHex: 0xa78bfa,
+      },
+      // 0.75: Build Your Own — Centered Exploded View (fits cleanly between outer callouts)
+      {
+        u: 0.75,
+        px: 0,
+        py: mobile ? 0.28 : 0.08,
+        pz: 0,
+        rx: 0.54,
+        ry: -0.62,
+        rz: 0.14,
+        scale: mobile ? 0.62 : 0.86,
+        explode: 1.0,
+        capSlide: 1.0,
+        lidOpacity: 0.96,
+        ledHex: 0x38bdf8,
+      },
+      // 1.00: Final Hub — calmly re-assembled low-center/right (clamped end pose)
+      {
+        u: 1.0,
+        px: mobile ? 0 : 0.0,
+        py: mobile ? 1.1 : 0.55,
+        pz: -1.4,
+        rx: 0.36,
+        ry: -0.42,
+        rz: 0.08,
+        scale: mobile ? 0.62 : 0.74,
+        explode: 0.0,
+        capSlide: 0.25,
+        lidOpacity: 0.94,
+        ledHex: 0x38bdf8,
+      },
+    ];
+
+    const u = Math.max(0, Math.min(1, this.scrollU));
+    let k0 = keys[0];
+    let k1 = keys[keys.length - 1];
+    for (let i = 0; i < keys.length - 1; i++) {
+      if (u >= keys[i].u && u <= keys[i + 1].u) {
+        k0 = keys[i];
+        k1 = keys[i + 1];
+        break;
+      }
     }
+    const span = Math.max(0.0001, k1.u - k0.u);
+    const rawT = Math.max(0, Math.min(1, (u - k0.u) / span));
+    const st = rawT * rawT * (3 - 2 * rawT); // smoothstep
+
+    let pos = new THREE.Vector3(
+      THREE.MathUtils.lerp(k0.px, k1.px, st),
+      THREE.MathUtils.lerp(k0.py, k1.py, st),
+      THREE.MathUtils.lerp(k0.pz, k1.pz, st),
+    );
+    let rot = new THREE.Euler(
+      THREE.MathUtils.lerp(k0.rx, k1.rx, st),
+      THREE.MathUtils.lerp(k0.ry, k1.ry, st),
+      THREE.MathUtils.lerp(k0.rz, k1.rz, st),
+    );
+    let scale = THREE.MathUtils.lerp(k0.scale, k1.scale, st);
+    let explode = THREE.MathUtils.lerp(k0.explode, k1.explode, st);
+    let capSlide = THREE.MathUtils.lerp(k0.capSlide, k1.capSlide, st);
+    let lidOpacity = THREE.MathUtils.lerp(k0.lidOpacity, k1.lidOpacity, st);
+    let ledHex = st < 0.5 ? k0.ledHex : k1.ledHex;
 
     // Toolbar inspect mode overrides parts explosion/transparency
     if (this.inspectMode === 'assembled') {
