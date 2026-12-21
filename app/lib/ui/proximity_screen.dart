@@ -105,6 +105,37 @@ class _ProximityScreenState extends State<ProximityScreen> {
           body: ListView(
             padding: const EdgeInsets.all(16),
             children: [
+              Container(
+                padding: const EdgeInsets.all(12),
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                  color: GhostColors.warning.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: GhostColors.warning.withValues(alpha: 0.45),
+                  ),
+                ),
+                child: const Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.science_outlined,
+                      size: 18,
+                      color: GhostColors.warning,
+                    ),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Experimental: BLE RSSI varies by PC placement and pocket orientation, and wake-to-password delay depends on your OS. Tune thresholds carefully before relying on auto-unlock.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: GhostColors.warning,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
               // Master Enable Switch
               Card(
                 child: SwitchListTile(

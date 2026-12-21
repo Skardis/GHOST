@@ -93,12 +93,24 @@ void main() {
 
     test('Proximity defaults are OFF and enforce clamping and hysteresis', () {
       const base = AppSettings();
+      expect(base.experimentalFeaturesEnabled, false);
       expect(base.proximityEnabled, false);
       expect(base.proximityAutoUnlock, false);
       expect(base.proximityUnlockConfirm, true);
       expect(base.proximityLockRssi, -80);
       expect(base.proximityUnlockRssi, -62);
       expect(base.proximityLockAction, 'win_l');
+
+      final expOn = base.copyWith(
+        experimentalFeaturesEnabled: true,
+        proximityEnabled: true,
+      );
+      expect(expOn.experimentalFeaturesEnabled, true);
+      expect(expOn.proximityEnabled, true);
+
+      final expOff = expOn.copyWith(experimentalFeaturesEnabled: false);
+      expect(expOff.experimentalFeaturesEnabled, false);
+      expect(expOff.proximityEnabled, false);
 
       final clamped = base.copyWith(
         proximityLockRssi: -70,

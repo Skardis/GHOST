@@ -1415,43 +1415,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             await ctrl.updateSettings(s.copyWith(appLockEnabled: val));
           },
         ),
-        const SizedBox(height: 8),
-        Card(
-          child: ListTile(
-            leading: Icon(
-              Icons.radar_rounded,
-              color: s.proximityEnabled ? GhostColors.ready : null,
-            ),
-            title: const Text('Proximity Auto-Lock'),
-            subtitle: Text(
-              s.proximityEnabled
-                  ? () {
-                      final st = switch (ctrl.proximityState) {
-                        ProximityState.disabled => 'Off',
-                        ProximityState.waitingForDongle => 'Waiting',
-                        ProximityState.monitoring => 'Monitoring',
-                        ProximityState.armed => 'Armed',
-                        ProximityState.pendingConfirm => 'Confirm Unlock',
-                      };
-                      final rssi = ctrl.proximitySmoothedRssi;
-                      return rssi != null
-                          ? 'Active · $st · ${rssi.round()} dBm'
-                          : 'Active · $st';
-                    }()
-                  : 'Off · Auto-lock/unlock PC by BLE signal strength',
-              style: const TextStyle(
-                fontSize: 12,
-                color: GhostColors.textSecondary,
-              ),
-            ),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => ProximityScreen(controller: ctrl),
-              ),
-            ),
-          ),
-        ),
         const Divider(height: 32),
         _sectionHeader('Diagnostics & Crash Report'),
         const SizedBox(height: 8),
@@ -1474,6 +1437,92 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
         ),
+        const Divider(height: 32),
+        _sectionHeader('Experimental'),
+        const SizedBox(height: 4),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Experimental features'),
+          subtitle: const Text(
+            'Enable early or hardware-dependent features that may require manual tuning.',
+            style: TextStyle(
+              fontSize: 12,
+              color: GhostColors.textSecondary,
+            ),
+          ),
+          value: s.experimentalFeaturesEnabled,
+          onChanged: (val) => ctrl.updateSettings(
+            s.copyWith(
+              experimentalFeaturesEnabled: val,
+              proximityEnabled: val ? s.proximityEnabled : false,
+            ),
+          ),
+        ),
+        if (s.experimentalFeaturesEnabled) ...[
+          const SizedBox(height: 8),
+          Card(
+            child: ListTile(
+              leading: Icon(
+                Icons.radar_rounded,
+                color: s.proximityEnabled ? GhostColors.ready : null,
+              ),
+              title: Row(
+                children: [
+                  const Flexible(child: Text('Proximity Auto-Lock')),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: GhostColors.warning.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: GhostColors.warning.withValues(alpha: 0.55),
+                      ),
+                    ),
+                    child: const Text(
+                      'EXPERIMENTAL',
+                      style: TextStyle(
+                        fontSize: 9,
+                        fontWeight: FontWeight.w700,
+                        color: GhostColors.warning,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              subtitle: Text(
+                s.proximityEnabled
+                    ? () {
+                        final st = switch (ctrl.proximityState) {
+                          ProximityState.disabled => 'Off',
+                          ProximityState.waitingForDongle => 'Waiting',
+                          ProximityState.monitoring => 'Monitoring',
+                          ProximityState.armed => 'Armed',
+                          ProximityState.pendingConfirm => 'Confirm Unlock',
+                        };
+                        final rssi = ctrl.proximitySmoothedRssi;
+                        return rssi != null
+                            ? 'Active · $st · ${rssi.round()} dBm'
+                            : 'Active · $st';
+                      }()
+                    : 'Off · Auto-lock/unlock PC by BLE signal strength',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: GhostColors.textSecondary,
+                ),
+              ),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => ProximityScreen(controller: ctrl),
+                ),
+              ),
+            ),
+          ),
+        ],
         const Divider(height: 32),
         _sectionHeader('Danger Zone', color: GhostColors.danger),
         const SizedBox(height: 8),

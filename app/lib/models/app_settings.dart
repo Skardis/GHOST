@@ -24,6 +24,7 @@ class AppSettings {
     this.includePreReleases = false,
     this.githubRepo = 'Skardis/GHOST',
     this.githubRepoPrivate = false,
+    this.experimentalFeaturesEnabled = false,
     this.proximityEnabled = false,
     this.proximityDeviceId,
     this.proximityLockRssi = -80,
@@ -60,6 +61,7 @@ class AppSettings {
   final bool includePreReleases;
   final String githubRepo;
   final bool githubRepoPrivate;
+  final bool experimentalFeaturesEnabled;
   final bool proximityEnabled;
   final String? proximityDeviceId;
   final int proximityLockRssi;
@@ -124,6 +126,7 @@ class AppSettings {
     bool? includePreReleases,
     String? githubRepo,
     bool? githubRepoPrivate,
+    bool? experimentalFeaturesEnabled,
     bool? proximityEnabled,
     String? proximityDeviceId,
     bool clearProximityDeviceId = false,
@@ -158,6 +161,11 @@ class AppSettings {
         ? null
         : (proximityUnlockPresetId ?? this.proximityUnlockPresetId);
 
+    final nextExperimental =
+        experimentalFeaturesEnabled ?? this.experimentalFeaturesEnabled;
+    final nextProximityEnabled =
+        nextExperimental ? (proximityEnabled ?? this.proximityEnabled) : false;
+
     return AppSettings(
       bitwardenEnabled: bitwardenEnabled ?? this.bitwardenEnabled,
       bitwardenServerUrl: bitwardenServerUrl ?? this.bitwardenServerUrl,
@@ -189,7 +197,8 @@ class AppSettings {
       includePreReleases: includePreReleases ?? this.includePreReleases,
       githubRepo: normalizedRepo,
       githubRepoPrivate: githubRepoPrivate ?? this.githubRepoPrivate,
-      proximityEnabled: proximityEnabled ?? this.proximityEnabled,
+      experimentalFeaturesEnabled: nextExperimental,
+      proximityEnabled: nextProximityEnabled,
       proximityDeviceId: nextDeviceId,
       proximityLockRssi: nextLockRssi,
       proximityUnlockRssi: nextUnlockRssi,

@@ -101,6 +101,7 @@ class AppController extends ChangeNotifier {
   static const _prefIncludePreReleases = 'ghost_include_prereleases';
   static const _prefGithubRepo = 'ghost_github_repo';
   static const _prefGithubRepoPrivate = 'ghost_github_repo_private';
+  static const _prefExperimental = 'ghost_experimental_features';
   static const _prefProxEnabled = 'ghost_prox_enabled';
   static const _prefProxDeviceId = 'ghost_prox_device_id';
   static const _prefProxLockRssi = 'ghost_prox_lock_rssi';
@@ -446,6 +447,7 @@ class AppController extends ChangeNotifier {
       defaultId = enabled.first;
     }
 
+    final experimentalOn = prefs.getBool(_prefExperimental) ?? false;
     _settings = AppSettings(
       bitwardenEnabled: prefs.getBool(_prefBwEnabled) ?? false,
       bitwardenServerUrl:
@@ -478,7 +480,9 @@ class AppController extends ChangeNotifier {
         prefs.getString(_prefGithubRepo) ?? FirmwareUpdateService.defaultRepo,
       ),
       githubRepoPrivate: prefs.getBool(_prefGithubRepoPrivate) ?? false,
-      proximityEnabled: prefs.getBool(_prefProxEnabled) ?? false,
+      experimentalFeaturesEnabled: experimentalOn,
+      proximityEnabled:
+          experimentalOn && (prefs.getBool(_prefProxEnabled) ?? false),
       proximityDeviceId: prefs.getString(_prefProxDeviceId),
       proximityLockRssi: (prefs.getInt(_prefProxLockRssi) ?? -80).clamp(-95, -55),
       proximityUnlockRssi:
@@ -608,6 +612,7 @@ class AppController extends ChangeNotifier {
     await prefs.setBool(_prefIncludePreReleases, _settings.includePreReleases);
     await prefs.setString(_prefGithubRepo, _settings.githubRepo);
     await prefs.setBool(_prefGithubRepoPrivate, _settings.githubRepoPrivate);
+    await prefs.setBool(_prefExperimental, _settings.experimentalFeaturesEnabled);
     await prefs.setBool(_prefProxEnabled, _settings.proximityEnabled);
     if (_settings.proximityDeviceId != null) {
       await prefs.setString(_prefProxDeviceId, _settings.proximityDeviceId!);
