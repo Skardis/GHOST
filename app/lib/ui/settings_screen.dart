@@ -1062,11 +1062,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text(
-            'Smooth cursor interpolation',
+            'Kinetic scroll (momentum)',
             style: TextStyle(fontSize: 14),
           ),
           subtitle: const Text(
-            'Splits BLE moves into 500 Hz USB sub-steps on the dongle for silky motion.',
+            'Smooth inertial coasting after a fast two-finger flick; slow micro-scrolls stop immediately.',
+            style: TextStyle(
+              fontSize: 12,
+              color: GhostColors.textSecondary,
+            ),
+          ),
+          value: s.kineticScroll,
+          onChanged: (val) => ctrl.updateSettings(
+            s.copyWith(kineticScroll: val),
+          ),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text(
+            'Smooth cursor & scroll interpolation',
+            style: TextStyle(fontSize: 14),
+          ),
+          subtitle: const Text(
+            'Splits BLE motion and high-res scroll into 500 Hz USB sub-steps on the dongle.',
             style: TextStyle(
               fontSize: 12,
               color: GhostColors.textSecondary,

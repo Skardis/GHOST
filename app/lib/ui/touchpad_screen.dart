@@ -45,13 +45,47 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
   bool _flushInFlight = false;
   DateTime? _lastFlushAt;
 
+  Timer? _momentumTimer;
+  double _scrollVelY = 0;
+  double _scrollVelX = 0;
+  DateTime? _lastScrollAt;
+  bool _hadTwoFingerScroll = false;
+
   bool _jigglerBusy = false;
   bool _connecting = false;
 
   @override
   void dispose() {
     _flushTimer?.cancel();
+    _momentumTimer?.cancel();
     super.dispose();
+  }
+
+  void _stopMomentum() {
+    _momentumTimer?.cancel();
+    _momentumTimer = null;
+    _scrollVelY = 0;
+    _scrollVelX = 0;
+  }
+
+  void _startMomentum({required bool hiRes}) {
+    _momentumTimer?.cancel();
+    final minVel = hiRes ? 0.35 : 0.15;
+    _momentumTimer = Timer.periodic(const Duration(milliseconds: 16), (timer) {
+      if (!mounted || !_hasConnectedTarget || _pointers.isNotEmpty) {
+        _stopMomentum();
+        return;
+      }
+      _scrollVelY *= 0.88;
+      _scrollVelX *= 0.88;
+      if (_scrollVelY.abs() < minVel && _scrollVelX.abs() < minVel) {
+        _stopMomentum();
+        return;
+      }
+      _accumWheel += _scrollVelY;
+      _accumPan += _scrollVelX;
+      _scheduleFlush();
+    });
   }
 
   int get _currentButtons {
@@ -160,10 +194,13 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
   }
 
   void _onPointerDown(PointerDownEvent e) {
+    _stopMomentum();
     final now = DateTime.now();
     if (_pointers.isEmpty) {
       _gestureStart = now;
       _maxFingerCount = 0;
+      _hadTwoFingerScroll = false;
+      _lastScrollAt = null;
       _downPositions.clear();
       _maxTravel.clear();
 
@@ -228,11 +265,27 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
       _accumDy += delta.dy * scale;
       _scheduleFlush();
     } else if (pointerCount == 2 && gesturesOn && !inThreeFingerCooldown) {
+      final hiRes = widget.controller.selectedTargetsSupportHiResScroll;
       final scrollSign = s.naturalScroll ? 1.0 : -1.0;
       final panSign = s.naturalScroll ? -1.0 : 1.0;
-      final scrollScale = 0.22 * s.scrollSensitivity;
-      _accumWheel += (delta.dy / 2.0) * scrollScale * scrollSign;
-      _accumPan += (delta.dx / 2.0) * scrollScale * panSign;
+      final scrollScale = (hiRes ? 1.25 : 0.22) * s.scrollSensitivity;
+      final dw = (delta.dy / 2.0) * scrollScale * scrollSign;
+      final dp = (delta.dx / 2.0) * scrollScale * panSign;
+      _accumWheel += dw;
+      _accumPan += dp;
+
+      final now = DateTime.now();
+      final dtMs = _lastScrollAt == null
+          ? 16.0
+          : now.difference(_lastScrollAt!).inMilliseconds.clamp(4, 80).toDouble();
+      final maxVel = hiRes ? 48.0 : 12.0;
+      final instY = (dw * (16.0 / dtMs)).clamp(-maxVel, maxVel);
+      final instX = (dp * (16.0 / dtMs)).clamp(-maxVel, maxVel);
+      _scrollVelY = _hadTwoFingerScroll ? (0.45 * instY + 0.55 * _scrollVelY) : instY;
+      _scrollVelX = _hadTwoFingerScroll ? (0.45 * instX + 0.55 * _scrollVelX) : instX;
+      _lastScrollAt = now;
+      _hadTwoFingerScroll = true;
+
       _scheduleFlush();
     } else if (pointerCount == 3 && gesturesOn) {
       _threeFingerDx += delta.dx / 3.0;
@@ -270,9 +323,28 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
     _threeFingerReleasedAt = null;
     _flushDeltas();
 
+    final now = DateTime.now();
+    final s = widget.controller.settings;
+    if (_hadTwoFingerScroll &&
+        s.kineticScroll &&
+        _hasConnectedTarget &&
+        _lastScrollAt != null &&
+        now.difference(_lastScrollAt!).inMilliseconds < 90) {
+      final hiRes = widget.controller.selectedTargetsSupportHiResScroll;
+      final threshold = hiRes ? 2.2 : 0.65;
+      if (_scrollVelY.abs() >= threshold || _scrollVelX.abs() >= threshold) {
+        _startMomentum(hiRes: hiRes);
+      } else {
+        _stopMomentum();
+      }
+    } else {
+      _stopMomentum();
+    }
+    _hadTwoFingerScroll = false;
+
     final start = _gestureStart;
     final elapsedMs =
-        start != null ? DateTime.now().difference(start).inMilliseconds : 9999;
+        start != null ? now.difference(start).inMilliseconds : 9999;
     final maxDist = _maxTravel.values.fold<double>(
       0,
       (best, v) => v > best ? v : best,
@@ -589,8 +661,11 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                         child: _ScrollWheelStrip(
                           naturalScroll: s.naturalScroll,
                           sensitivity: s.scrollSensitivity,
+                          hiResScroll:
+                              widget.controller.selectedTargetsSupportHiResScroll,
                           onScrollDelta: (wheelDelta) {
                             if (!connected) return;
+                            _stopMomentum();
                             _accumWheel += wheelDelta;
                             _scheduleFlush();
                           },
@@ -847,12 +922,14 @@ class _ScrollWheelStrip extends StatelessWidget {
   const _ScrollWheelStrip({
     required this.naturalScroll,
     required this.sensitivity,
+    required this.hiResScroll,
     required this.onScrollDelta,
     required this.onMiddleClick,
   });
 
   final bool naturalScroll;
   final double sensitivity;
+  final bool hiResScroll;
   final ValueChanged<double> onScrollDelta;
   final VoidCallback onMiddleClick;
 
@@ -863,7 +940,8 @@ class _ScrollWheelStrip extends StatelessWidget {
       onTap: onMiddleClick,
       onVerticalDragUpdate: (d) {
         final sign = naturalScroll ? 1.0 : -1.0;
-        onScrollDelta(d.delta.dy * 0.25 * sensitivity * sign);
+        final scale = hiResScroll ? 1.5 : 0.25;
+        onScrollDelta(d.delta.dy * scale * sensitivity * sign);
       },
       child: Container(
         decoration: BoxDecoration(

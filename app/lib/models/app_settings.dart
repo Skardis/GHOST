@@ -12,6 +12,7 @@ class AppSettings {
     this.touchpadSensitivity = 1.6,
     this.scrollSensitivity = 1.0,
     this.naturalScroll = true,
+    this.kineticScroll = true,
     this.mouseSmoothing = true,
     this.highRateBleMouse = true,
     this.touchpadReportIntervalMs = 8,
@@ -47,6 +48,7 @@ class AppSettings {
   final double touchpadSensitivity;
   final double scrollSensitivity;
   final bool naturalScroll;
+  final bool kineticScroll;
   final bool mouseSmoothing;
   final bool highRateBleMouse;
   final int touchpadReportIntervalMs;
@@ -110,6 +112,7 @@ class AppSettings {
     double? touchpadSensitivity,
     double? scrollSensitivity,
     bool? naturalScroll,
+    bool? kineticScroll,
     bool? mouseSmoothing,
     bool? highRateBleMouse,
     int? touchpadReportIntervalMs,
@@ -169,6 +172,7 @@ class AppSettings {
       scrollSensitivity:
           (scrollSensitivity ?? this.scrollSensitivity).clamp(0.3, 3.0),
       naturalScroll: naturalScroll ?? this.naturalScroll,
+      kineticScroll: kineticScroll ?? this.kineticScroll,
       mouseSmoothing: mouseSmoothing ?? this.mouseSmoothing,
       highRateBleMouse: highRateBleMouse ?? this.highRateBleMouse,
       touchpadReportIntervalMs: normalizeTouchpadReportIntervalMs(

@@ -10,9 +10,10 @@ use embassy_sync::{
 use embassy_time::{with_timeout, Duration, Timer};
 use embassy_usb::{
     class::hid::{
-        Config as HidConfig, HidBootProtocol, HidReaderWriter, HidSubclass, HidWriter,
-        State as HidState,
+        Config as HidConfig, HidBootProtocol, HidReaderWriter, HidSubclass, HidWriter, ReportId,
+        RequestHandler, State as HidState,
     },
+    control::OutResponse,
     Builder, Config as UsbConfig, Handler,
 };
 use esp_hal::usb::otg::{embassy_usb_device::Driver as UsbDriver, Usb};
@@ -68,11 +69,12 @@ const KEYBOARD_REPORT_DESC: &[u8] = &[
     0xC0,       // End Collection
 ];
 
-/// Composite Aux HID Report Descriptor (Mouse + Consumer Control):
-/// - Report ID 1 (6 bytes): Relative Mouse (3 buttons + X/Y/Wheel/AC Pan)
-/// - Report ID 2 (3 bytes): Consumer Control (Media & volume keys)
+/// Composite Aux HID Report Descriptor (Mouse w/ 12x Hi-Res Scroll + Consumer Control):
+/// - Report ID 1 Input (6 bytes): Relative Mouse (3 buttons + X/Y/Wheel/AC Pan)
+/// - Report ID 1 Feature (2 bytes w/ ID): Resolution Multiplier (bits 0..1 Wheel, bits 2..3 Pan)
+/// - Report ID 2 Input (3 bytes): Consumer Control (Media & volume keys)
 const AUX_HID_MOUSE_AND_MEDIA_DESC: &[u8] = &[
-    // Report ID 1: Mouse + Horizontal Pan
+    // Report ID 1: Mouse + 12x High-Resolution Wheel & Horizontal Pan
     0x05, 0x01,       // Usage Page (Generic Desktop Ctrls)
     0x09, 0x02,       // Usage (Mouse)
     0xA1, 0x01,       // Collection (Application)
@@ -93,21 +95,56 @@ const AUX_HID_MOUSE_AND_MEDIA_DESC: &[u8] = &[
     0x05, 0x01,       //     Usage Page (Generic Desktop Ctrls)
     0x09, 0x30,       //     Usage (X)
     0x09, 0x31,       //     Usage (Y)
-    0x09, 0x38,       //     Usage (Wheel)
     0x15, 0x81,       //     Logical Minimum (-127)
     0x25, 0x7F,       //     Logical Maximum (127)
     0x75, 0x08,       //     Report Size (8)
-    0x95, 0x03,       //     Report Count (3)
-    0x81, 0x06,       //     Input (Data,Var,Rel) - X, Y, Wheel
-    0x05, 0x0C,       //     Usage Page (Consumer)
-    0x0A, 0x38, 0x02, //     Usage (AC Pan)
-    0x15, 0x81,       //     Logical Minimum (-127)
-    0x25, 0x7F,       //     Logical Maximum (127)
-    0x75, 0x08,       //     Report Size (8)
-    0x95, 0x01,       //     Report Count (1)
-    0x81, 0x06,       //     Input (Data,Var,Rel) - Pan
-    0xC0,             //   End Collection
-    0xC0,             // End Collection
+    0x95, 0x02,       //     Report Count (2)
+    0x81, 0x06,       //     Input (Data,Var,Rel) - X, Y
+    // Vertical Wheel with 12x Resolution Multiplier (Feature ID 1, bits 0..1)
+    0xA1, 0x02,       //     Collection (Logical)
+    0x09, 0x48,       //       Usage (Resolution Multiplier)
+    0x15, 0x00,       //       Logical Minimum (0)
+    0x25, 0x01,       //       Logical Maximum (1)
+    0x35, 0x01,       //       Physical Minimum (1)
+    0x45, 0x0C,       //       Physical Maximum (12)
+    0x75, 0x02,       //       Report Size (2)
+    0x95, 0x01,       //       Report Count (1)
+    0xB1, 0x02,       //       Feature (Data,Var,Abs) - Wheel multiplier
+    0x35, 0x00,       //       Physical Minimum (0)
+    0x45, 0x00,       //       Physical Maximum (0)
+    0x09, 0x38,       //       Usage (Wheel)
+    0x15, 0x81,       //       Logical Minimum (-127)
+    0x25, 0x7F,       //       Logical Maximum (127)
+    0x75, 0x08,       //       Report Size (8)
+    0x95, 0x01,       //       Report Count (1)
+    0x81, 0x06,       //       Input (Data,Var,Rel) - Wheel
+    0xC0,             //     End Collection (Logical)
+    // Horizontal AC Pan with 12x Resolution Multiplier (Feature ID 1, bits 2..3 + 4-bit pad)
+    0xA1, 0x02,       //     Collection (Logical)
+    0x05, 0x01,       //       Usage Page (Generic Desktop Ctrls)
+    0x09, 0x48,       //       Usage (Resolution Multiplier)
+    0x15, 0x00,       //       Logical Minimum (0)
+    0x25, 0x01,       //       Logical Maximum (1)
+    0x35, 0x01,       //       Physical Minimum (1)
+    0x45, 0x0C,       //       Physical Maximum (12)
+    0x75, 0x02,       //       Report Size (2)
+    0x95, 0x01,       //       Report Count (1)
+    0xB1, 0x02,       //       Feature (Data,Var,Abs) - Pan multiplier
+    0x75, 0x04,       //       Report Size (4)
+    0x95, 0x01,       //       Report Count (1)
+    0xB1, 0x03,       //       Feature (Const,Var,Abs) - padding to 8 bits
+    0x35, 0x00,       //       Physical Minimum (0)
+    0x45, 0x00,       //       Physical Maximum (0)
+    0x05, 0x0C,       //       Usage Page (Consumer)
+    0x0A, 0x38, 0x02, //       Usage (AC Pan)
+    0x15, 0x81,       //       Logical Minimum (-127)
+    0x25, 0x7F,       //       Logical Maximum (127)
+    0x75, 0x08,       //       Report Size (8)
+    0x95, 0x01,       //       Report Count (1)
+    0x81, 0x06,       //       Input (Data,Var,Rel) - Pan
+    0xC0,             //     End Collection (Logical)
+    0xC0,             //   End Collection (Physical)
+    0xC0,             // End Collection (Application)
     // Report ID 2: Consumer Control
     0x05, 0x0C,       // Usage Page (Consumer)
     0x09, 0x01,       // Usage (Consumer Control)
@@ -141,9 +178,13 @@ const AUX_HID_MEDIA_ONLY_DESC: &[u8] = &[
     0xC0,             // End Collection
 ];
 
+pub const HI_RES_SCROLL_MULTIPLIER: i16 = 12;
+
 pub static USB_READY: AtomicBool = AtomicBool::new(false);
 pub static USB_MOUSE_ENABLED: AtomicBool = AtomicBool::new(false);
 pub static MOUSE_SMOOTHING_ENABLED: AtomicBool = AtomicBool::new(true);
+pub static WHEEL_HI_RES_ACTIVE: AtomicBool = AtomicBool::new(false);
+pub static PAN_HI_RES_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static USB_REENUM_SIG: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 pub static TYPING_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static ABORT_TYPING: AtomicBool = AtomicBool::new(false);
@@ -224,10 +265,51 @@ impl UsbStatusHandler {
     }
 }
 
+struct AuxHidRequestHandler;
+
+impl RequestHandler for AuxHidRequestHandler {
+    fn get_report(&mut self, id: ReportId, buf: &mut [u8]) -> Option<usize> {
+        if id == ReportId::Feature(1) && buf.len() >= 2 {
+            let mut val: u8 = 0;
+            if WHEEL_HI_RES_ACTIVE.load(Ordering::Acquire) {
+                val |= 0x01;
+            }
+            if PAN_HI_RES_ACTIVE.load(Ordering::Acquire) {
+                val |= 0x04;
+            }
+            buf[0] = 0x01;
+            buf[1] = val;
+            return Some(2);
+        }
+        None
+    }
+
+    fn set_report(&mut self, id: ReportId, data: &[u8]) -> OutResponse {
+        if id != ReportId::Feature(1) {
+            return OutResponse::Rejected;
+        }
+        let val = if data.len() >= 2 && data[0] == 0x01 {
+            data[1]
+        } else if !data.is_empty() {
+            data[0]
+        } else {
+            return OutResponse::Rejected;
+        };
+        let wheel_hi = (val & 0x03) != 0;
+        let pan_hi = ((val >> 2) & 0x03) != 0;
+        WHEEL_HI_RES_ACTIVE.store(wheel_hi, Ordering::Release);
+        PAN_HI_RES_ACTIVE.store(pan_hi, Ordering::Release);
+        log::info!("USB HID hi-res scroll: wheel={}, pan={}", wheel_hi, pan_hi);
+        OutResponse::Accepted
+    }
+}
+
 impl Handler for UsbStatusHandler {
     fn enabled(&mut self, enabled: bool) {
         if !enabled {
             self.configured = false;
+            WHEEL_HI_RES_ACTIVE.store(false, Ordering::Release);
+            PAN_HI_RES_ACTIVE.store(false, Ordering::Release);
             self.update_ready();
         }
     }
@@ -235,6 +317,8 @@ impl Handler for UsbStatusHandler {
     fn reset(&mut self) {
         self.configured = false;
         self.suspended = false;
+        WHEEL_HI_RES_ACTIVE.store(false, Ordering::Release);
+        PAN_HI_RES_ACTIVE.store(false, Ordering::Release);
         self.update_ready();
     }
 
@@ -252,10 +336,10 @@ impl Handler for UsbStatusHandler {
 
 fn select_profile_identity(mouse_on: bool, msc_on: bool) -> (&'static str, u16) {
     match (mouse_on, msc_on) {
-        (false, false) => ("GHOST-v1", 0x0100),
-        (true, false) => ("GHOST-v1M", 0x0101),
-        (false, true) => ("GHOST-v1S", 0x0102),
-        (true, true) => ("GHOST-v1MS", 0x0103),
+        (false, false) => ("GHOST-v2", 0x0200),
+        (true, false) => ("GHOST-v2M", 0x0201),
+        (false, true) => ("GHOST-v2S", 0x0202),
+        (true, true) => ("GHOST-v2MS", 0x0203),
     }
 }
 
@@ -294,6 +378,9 @@ pub async fn usb_supervisor_task(
         control_buf.fill(0);
         ep_out_buf.fill(0);
 
+        WHEEL_HI_RES_ACTIVE.store(false, Ordering::Release);
+        PAN_HI_RES_ACTIVE.store(false, Ordering::Release);
+
         {
             let usb = Usb::new_fs(usb_periph.reborrow(), dp.reborrow(), dm.reborrow());
             let usb_driver = UsbDriver::new(usb, ep_out_buf.as_mut(), Default::default());
@@ -307,6 +394,7 @@ pub async fn usb_supervisor_task(
             config.max_packet_size_0 = 64;
 
             let mut status_handler = UsbStatusHandler::new();
+            let mut aux_req_handler = AuxHidRequestHandler;
             let mut msc_handler: Option<MscControlHandler> = None;
             let mut kbd_state = HidState::new();
             let mut aux_state = HidState::new();
@@ -341,7 +429,11 @@ pub async fn usb_supervisor_task(
                 } else {
                     AUX_HID_MEDIA_ONLY_DESC
                 },
-                request_handler: None,
+                request_handler: if mouse_on {
+                    Some(&mut aux_req_handler)
+                } else {
+                    None
+                },
                 poll_ms: 2,
                 max_packet_size: 8,
                 hid_subclass: HidSubclass::No,
@@ -470,7 +562,11 @@ async fn run_hid_player<'d>(mut writer: HidWriter<'d, UsbDriver<'d>, 8>) -> ! {
 async fn run_aux_hid<'d>(mut writer: HidWriter<'d, UsbDriver<'d>, 8>) -> ! {
     let mut rem_dx: i16 = 0;
     let mut rem_dy: i16 = 0;
+    let mut rem_wheel: i16 = 0;
+    let mut rem_pan: i16 = 0;
     let mut rem_steps: u8 = 0;
+    let mut fallback_wheel_acc: i16 = 0;
+    let mut fallback_pan_acc: i16 = 0;
     let mut active_buttons: u8 = 0;
 
     loop {
@@ -488,21 +584,29 @@ async fn run_aux_hid<'d>(mut writer: HidWriter<'d, UsbDriver<'d>, 8>) -> ! {
                     {
                         rem_dx = 0;
                         rem_dy = 0;
+                        rem_wheel = 0;
+                        rem_pan = 0;
                         rem_steps = 0;
+                        fallback_wheel_acc = 0;
+                        fallback_pan_acc = 0;
                     } else {
                         let sdx = (rem_dx / rem_steps as i16).clamp(-127, 127);
                         let sdy = (rem_dy / rem_steps as i16).clamp(-127, 127);
+                        let swheel = (rem_wheel / rem_steps as i16).clamp(-127, 127);
+                        let span = (rem_pan / rem_steps as i16).clamp(-127, 127);
                         rem_dx -= sdx;
                         rem_dy -= sdy;
+                        rem_wheel -= swheel;
+                        rem_pan -= span;
                         rem_steps -= 1;
-                        if sdx != 0 || sdy != 0 {
+                        if sdx != 0 || sdy != 0 || swheel != 0 || span != 0 {
                             let report = [
                                 0x01,
                                 active_buttons,
                                 (sdx as i8) as u8,
                                 (sdy as i8) as u8,
-                                0,
-                                0,
+                                (swheel as i8) as u8,
+                                (span as i8) as u8,
                             ];
                             let _ = with_timeout(
                                 Duration::from_millis(100),
@@ -556,26 +660,57 @@ async fn run_aux_hid<'d>(mut writer: HidWriter<'d, UsbDriver<'d>, 8>) -> ! {
                     {
                         rem_dx = 0;
                         rem_dy = 0;
+                        rem_wheel = 0;
+                        rem_pan = 0;
                         rem_steps = 0;
+                        fallback_wheel_acc = 0;
+                        fallback_pan_acc = 0;
                     } else {
+                        let eff_wheel = if WHEEL_HI_RES_ACTIVE.load(Ordering::Acquire) {
+                            fallback_wheel_acc = 0;
+                            r.wheel as i16
+                        } else {
+                            fallback_wheel_acc =
+                                (fallback_wheel_acc + r.wheel as i16).clamp(-1524, 1524);
+                            let detents = fallback_wheel_acc / HI_RES_SCROLL_MULTIPLIER;
+                            fallback_wheel_acc -= detents * HI_RES_SCROLL_MULTIPLIER;
+                            detents
+                        };
+                        let eff_pan = if PAN_HI_RES_ACTIVE.load(Ordering::Acquire) {
+                            fallback_pan_acc = 0;
+                            r.pan as i16
+                        } else {
+                            fallback_pan_acc =
+                                (fallback_pan_acc + r.pan as i16).clamp(-1524, 1524);
+                            let detents = fallback_pan_acc / HI_RES_SCROLL_MULTIPLIER;
+                            fallback_pan_acc -= detents * HI_RES_SCROLL_MULTIPLIER;
+                            detents
+                        };
+
                         let total_dx = (rem_dx + r.dx as i16).clamp(-254, 254);
                         let total_dy = (rem_dy + r.dy as i16).clamp(-254, 254);
+                        let total_wheel = (rem_wheel + eff_wheel).clamp(-254, 254);
+                        let total_pan = (rem_pan + eff_pan).clamp(-254, 254);
                         active_buttons = r.buttons & 0x07;
-                        let wheel = r.wheel.clamp(-127, 127) as u8;
-                        let pan = r.pan.clamp(-127, 127) as u8;
 
-                        if !MOUSE_SMOOTHING_ENABLED.load(Ordering::Acquire)
-                            || (total_dx == 0 && total_dy == 0)
-                        {
+                        let max_delta = total_dx
+                            .abs()
+                            .max(total_dy.abs())
+                            .max(total_wheel.abs())
+                            .max(total_pan.abs());
+
+                        if !MOUSE_SMOOTHING_ENABLED.load(Ordering::Acquire) || max_delta <= 1 {
                             let sdx = total_dx.clamp(-127, 127);
                             let sdy = total_dy.clamp(-127, 127);
+                            let swheel = total_wheel.clamp(-127, 127);
+                            let span = total_pan.clamp(-127, 127);
                             let report = [
                                 0x01,
                                 active_buttons,
                                 (sdx as i8) as u8,
                                 (sdy as i8) as u8,
-                                wheel,
-                                pan,
+                                (swheel as i8) as u8,
+                                (span as i8) as u8,
                             ];
                             let _ = with_timeout(
                                 Duration::from_millis(100),
@@ -584,18 +719,30 @@ async fn run_aux_hid<'d>(mut writer: HidWriter<'d, UsbDriver<'d>, 8>) -> ! {
                             .await;
                             rem_dx = total_dx - sdx;
                             rem_dy = total_dy - sdy;
-                            rem_steps = if rem_dx != 0 || rem_dy != 0 { 1 } else { 0 };
+                            rem_wheel = total_wheel - swheel;
+                            rem_pan = total_pan - span;
+                            rem_steps = if rem_dx != 0
+                                || rem_dy != 0
+                                || rem_wheel != 0
+                                || rem_pan != 0
+                            {
+                                1
+                            } else {
+                                0
+                            };
                         } else {
-                            let steps = (total_dx.abs().max(total_dy.abs()).min(4) as u8).max(1);
+                            let steps = (max_delta.min(4) as u8).max(1);
                             let sdx = (total_dx / steps as i16).clamp(-127, 127);
                             let sdy = (total_dy / steps as i16).clamp(-127, 127);
+                            let swheel = (total_wheel / steps as i16).clamp(-127, 127);
+                            let span = (total_pan / steps as i16).clamp(-127, 127);
                             let report = [
                                 0x01,
                                 active_buttons,
                                 (sdx as i8) as u8,
                                 (sdy as i8) as u8,
-                                wheel,
-                                pan,
+                                (swheel as i8) as u8,
+                                (span as i8) as u8,
                             ];
                             let _ = with_timeout(
                                 Duration::from_millis(100),
@@ -604,6 +751,8 @@ async fn run_aux_hid<'d>(mut writer: HidWriter<'d, UsbDriver<'d>, 8>) -> ! {
                             .await;
                             rem_dx = total_dx - sdx;
                             rem_dy = total_dy - sdy;
+                            rem_wheel = total_wheel - swheel;
+                            rem_pan = total_pan - span;
                             rem_steps = steps - 1;
                         }
                     }
@@ -615,14 +764,16 @@ async fn run_aux_hid<'d>(mut writer: HidWriter<'d, UsbDriver<'d>, 8>) -> ! {
                         {
                             let sdx = rem_dx.clamp(-127, 127);
                             let sdy = rem_dy.clamp(-127, 127);
-                            if sdx != 0 || sdy != 0 {
+                            let swheel = rem_wheel.clamp(-127, 127);
+                            let span = rem_pan.clamp(-127, 127);
+                            if sdx != 0 || sdy != 0 || swheel != 0 || span != 0 {
                                 let report = [
                                     0x01,
                                     active_buttons,
                                     (sdx as i8) as u8,
                                     (sdy as i8) as u8,
-                                    0,
-                                    0,
+                                    (swheel as i8) as u8,
+                                    (span as i8) as u8,
                                 ];
                                 let _ = with_timeout(
                                     Duration::from_millis(100),
@@ -633,6 +784,8 @@ async fn run_aux_hid<'d>(mut writer: HidWriter<'d, UsbDriver<'d>, 8>) -> ! {
                         }
                         rem_dx = 0;
                         rem_dy = 0;
+                        rem_wheel = 0;
+                        rem_pan = 0;
                         rem_steps = 0;
                     }
                     if USB_READY.load(Ordering::Acquire) {

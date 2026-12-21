@@ -57,6 +57,7 @@ void main() {
       const base = AppSettings();
       expect(base.pointerMode, 'touchpad');
       expect(base.touchpadSensitivity, 1.6);
+      expect(base.kineticScroll, true);
       expect(base.mouseSmoothing, true);
       expect(base.highRateBleMouse, true);
       expect(base.touchpadReportIntervalMs, 8);
@@ -66,6 +67,7 @@ void main() {
         touchpadSensitivity: 9.0,
         scrollSensitivity: 0.1,
         naturalScroll: false,
+        kineticScroll: false,
         mouseSmoothing: false,
         highRateBleMouse: false,
         touchpadReportIntervalMs: 12,
@@ -75,6 +77,7 @@ void main() {
       expect(updated.touchpadSensitivity, 4.0);
       expect(updated.scrollSensitivity, 0.3);
       expect(updated.naturalScroll, false);
+      expect(updated.kineticScroll, false);
       expect(updated.mouseSmoothing, false);
       expect(updated.highRateBleMouse, false);
       expect(updated.touchpadReportIntervalMs, 12);

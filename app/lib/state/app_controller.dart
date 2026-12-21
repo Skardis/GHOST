@@ -89,6 +89,7 @@ class AppController extends ChangeNotifier {
   static const _prefTouchSens = 'touchpad_sensitivity';
   static const _prefScrollSens = 'scroll_sensitivity';
   static const _prefNaturalScroll = 'natural_scroll';
+  static const _prefKineticScroll = 'kinetic_scroll';
   static const _prefMouseSmoothing = 'mouse_smoothing';
   static const _prefHighRateBleMouse = 'high_rate_ble_mouse';
   static const _prefTouchpadReportIntervalMs = 'touchpad_report_interval_ms';
@@ -188,7 +189,7 @@ class AppController extends ChangeNotifier {
   String? _githubToken;
   bool get hasGithubToken => _githubToken != null && _githubToken!.isNotEmpty;
 
-  AppVersion _appVersion = const AppVersion(3, 1, 0);
+  AppVersion _appVersion = const AppVersion(3, 2, 0);
   AppVersion get appVersion => _appVersion;
   GitHubAppRelease? _latestAppRelease;
   GitHubAppRelease? get latestAppRelease => _latestAppRelease;
@@ -208,6 +209,21 @@ class AppController extends ChangeNotifier {
 
   bool get hasAppUpdate =>
       _latestAppRelease != null && _latestAppRelease!.isNewerThan(_appVersion);
+
+  bool get selectedTargetsSupportHiResScroll {
+    final authed = selectedTargets
+        .where((d) => ble.authenticatedIds.contains(d.id))
+        .toList();
+    if (authed.isEmpty) return false;
+    return authed.every((d) {
+      final ota = _otaInfoByDevice[d.id];
+      final fw = _fwVersionByDevice[d.id];
+      final major = ota?.fwMajor ?? fw?.major;
+      final minor = ota?.fwMinor ?? fw?.minor;
+      if (major == null || minor == null) return false;
+      return major > 3 || (major == 3 && minor >= 2);
+    });
+  }
 
   bool hasFirmwareUpdateFor(String deviceId) {
     final release = _latestRelease;
@@ -442,6 +458,7 @@ class AppController extends ChangeNotifier {
       touchpadSensitivity: (prefs.getDouble(_prefTouchSens) ?? 1.6).clamp(0.5, 4.0),
       scrollSensitivity: (prefs.getDouble(_prefScrollSens) ?? 1.0).clamp(0.3, 3.0),
       naturalScroll: prefs.getBool(_prefNaturalScroll) ?? true,
+      kineticScroll: prefs.getBool(_prefKineticScroll) ?? true,
       mouseSmoothing: prefs.getBool(_prefMouseSmoothing) ?? true,
       highRateBleMouse: prefs.getBool(_prefHighRateBleMouse) ?? true,
       touchpadReportIntervalMs: AppSettings.normalizeTouchpadReportIntervalMs(
@@ -576,6 +593,7 @@ class AppController extends ChangeNotifier {
     await prefs.setDouble(_prefTouchSens, _settings.touchpadSensitivity);
     await prefs.setDouble(_prefScrollSens, _settings.scrollSensitivity);
     await prefs.setBool(_prefNaturalScroll, _settings.naturalScroll);
+    await prefs.setBool(_prefKineticScroll, _settings.kineticScroll);
     await prefs.setBool(_prefMouseSmoothing, _settings.mouseSmoothing);
     await prefs.setBool(_prefHighRateBleMouse, _settings.highRateBleMouse);
     await prefs.setInt(
