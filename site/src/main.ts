@@ -26,24 +26,24 @@ let catalog: DownloadCatalog | null = null;
 const appRoot = document.getElementById('app')!;
 const sceneCanvas = document.getElementById('scene-canvas') as HTMLCanvasElement;
 const calloutLayer = document.getElementById('callout-layer')!;
-const footerOverscroll = document.getElementById('footer-overscroll')!;
 
+let cachedFooterSlot: HTMLElement | null = null;
 let cachedFooterEl: HTMLElement | null = null;
-let lastFooterCoverPx = -1;
+let isFooterPinned = false;
 
-function updateFooterOverscroll(): void {
-  if (!cachedFooterEl) {
-    if (lastFooterCoverPx !== 0) {
-      footerOverscroll.style.height = '0px';
-      lastFooterCoverPx = 0;
-    }
-    return;
-  }
-  const rect = cachedFooterEl.getBoundingClientRect();
-  const cover = Math.max(0, Math.ceil(window.innerHeight - rect.top - 1));
-  if (cover !== lastFooterCoverPx) {
-    footerOverscroll.style.height = cover > 0 ? `${cover}px` : '0px';
-    lastFooterCoverPx = cover;
+function measureFooterSlot(): void {
+  if (!cachedFooterSlot || !cachedFooterEl) return;
+  const h = cachedFooterEl.offsetHeight;
+  if (h > 0) cachedFooterSlot.style.minHeight = `${h}px`;
+}
+
+function updateFooterPin(): void {
+  if (!cachedFooterEl) return;
+  const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  const atBottom = maxScroll === 0 || window.scrollY >= maxScroll - 2;
+  if (atBottom !== isFooterPinned) {
+    cachedFooterEl.classList.toggle('is-bottom-pinned', atBottom);
+    isFooterPinned = atBottom;
   }
 }
 
@@ -139,7 +139,7 @@ function parseRoute(): { view: 'home' | 'guide' | 'docs'; slug: string } {
 }
 
 function updateCalloutPositions(callouts: ProjectedCallout[], explodeAmount: number): void {
-  updateFooterOverscroll();
+  updateFooterPin();
   const route = parseRoute();
   const nearExplodeChapter = currentScrollU >= 0.64 && currentScrollU <= 0.87;
   const showCallouts =
@@ -229,7 +229,7 @@ function navigate(path: string): void {
 }
 
 function syncScrollToScene(): void {
-  updateFooterOverscroll();
+  updateFooterPin();
   const route = parseRoute();
   if (route.view !== 'home') return;
   const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
@@ -239,7 +239,14 @@ function syncScrollToScene(): void {
 }
 
 window.addEventListener('scroll', syncScrollToScene, { passive: true });
-window.addEventListener('resize', syncScrollToScene, { passive: true });
+window.addEventListener(
+  'resize',
+  () => {
+    measureFooterSlot();
+    syncScrollToScene();
+  },
+  { passive: true },
+);
 window.addEventListener('popstate', () => renderApp());
 
 function renderNavbar(activeView: 'home' | 'guide' | 'docs', activeSlug: string): string {
@@ -334,14 +341,16 @@ function renderDownloadModal(): string {
 function renderFooter(): string {
   const f = STRINGS[lang].footer;
   return `
-    <footer class="site-footer">
-      <div><strong>GHOST</strong> · ${f.tagline}</div>
-      <div class="footer-links">
-        <a href="${GITHUB_URL}" target="_blank" rel="noopener">${f.github}</a>
-        <a href="${RELEASES_URL}" target="_blank" rel="noopener">${f.releases}</a>
-        <a href="/privacy" data-nav="/privacy">${f.privacy}</a>
-      </div>
-    </footer>
+    <div class="footer-slot">
+      <footer class="site-footer">
+        <div><strong>GHOST</strong> · ${f.tagline}</div>
+        <div class="footer-links">
+          <a href="${GITHUB_URL}" target="_blank" rel="noopener">${f.github}</a>
+          <a href="${RELEASES_URL}" target="_blank" rel="noopener">${f.releases}</a>
+          <a href="/privacy" data-nav="/privacy">${f.privacy}</a>
+        </div>
+      </footer>
+    </div>
   `;
 }
 
@@ -526,8 +535,11 @@ function renderApp(): void {
     bindDocsEvents();
   }
 
+  isFooterPinned = false;
+  cachedFooterSlot = appRoot.querySelector('.footer-slot');
   cachedFooterEl = appRoot.querySelector('.site-footer');
-  updateFooterOverscroll();
+  measureFooterSlot();
+  updateFooterPin();
   bindGlobalEvents();
 }
 
