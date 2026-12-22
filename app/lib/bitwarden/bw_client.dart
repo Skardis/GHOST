@@ -31,6 +31,11 @@ class TwoFactorRequiredException implements Exception {
 }
 
 class BitwardenClient {
+  BitwardenClient({
+    http.Client Function(bool allowSelfSigned)? clientFactory,
+  }) : _clientFactory = clientFactory ?? _defaultHttpClient;
+
+  final http.Client Function(bool allowSelfSigned) _clientFactory;
   String _accessToken = '';
   StretchedKey? _vaultKey;
   List<VaultLoginItem> _cachedLogins = const [];
@@ -45,9 +50,19 @@ class BitwardenClient {
     _cachedLogins = const [];
   }
 
-  ({Uri apiBase, Uri identityBase}) _resolveBases(String serverUrl) {
+  static String normalizeServerUrl(String serverUrl) {
     final trimmed = serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (trimmed.isEmpty) return trimmed;
     final lower = trimmed.toLowerCase();
+    if (lower.startsWith('https://') || lower.startsWith('http://')) {
+      return trimmed;
+    }
+    return 'https://$trimmed';
+  }
+
+  static ({Uri apiBase, Uri identityBase}) resolveBases(String serverUrl) {
+    final normalized = normalizeServerUrl(serverUrl);
+    final lower = normalized.toLowerCase();
     if (lower == 'https://vault.bitwarden.com' ||
         lower == 'https://bitwarden.com') {
       return (
@@ -64,12 +79,12 @@ class BitwardenClient {
     }
     // Self-hosted Vaultwarden / Bitwarden Unified serves both under /api and /identity
     return (
-      apiBase: Uri.parse('$trimmed/api'),
-      identityBase: Uri.parse('$trimmed/identity'),
+      apiBase: Uri.parse('$normalized/api'),
+      identityBase: Uri.parse('$normalized/identity'),
     );
   }
 
-  http.Client _createHttpClient(bool allowSelfSigned) {
+  static http.Client _defaultHttpClient(bool allowSelfSigned) {
     if (!allowSelfSigned) {
       return http.Client();
     }
@@ -83,23 +98,31 @@ class BitwardenClient {
     required String email,
     required bool allowSelfSigned,
   }) async {
-    final bases = _resolveBases(serverUrl);
-    final client = _createHttpClient(allowSelfSigned);
+    final bases = resolveBases(serverUrl);
+    final client = _clientFactory(allowSelfSigned);
+    final payload = jsonEncode({'email': email.trim()});
     try {
-      final resp = await client.post(
-        Uri.parse('${bases.apiBase}/accounts/prelogin'),
+      var resp = await client.post(
+        Uri.parse('${bases.identityBase}/accounts/prelogin'),
         headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'email': email.trim()}),
+        body: payload,
       );
+      if (resp.statusCode == 404) {
+        resp = await client.post(
+          Uri.parse('${bases.apiBase}/accounts/prelogin'),
+          headers: {'Content-Type': 'application/json'},
+          body: payload,
+        );
+      }
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         throw HttpException('Prelogin failed (${resp.statusCode}): ${resp.body}');
       }
       final data = jsonDecode(resp.body) as Map<String, dynamic>;
       return PreloginInfo(
-        kdf: (data['kdf'] as num?)?.toInt() ?? 0,
-        kdfIterations: (data['kdfIterations'] as num?)?.toInt() ?? 600000,
-        kdfMemory: (data['kdfMemory'] as num?)?.toInt(),
-        kdfParallelism: (data['kdfParallelism'] as num?)?.toInt(),
+        kdf: ((data['kdf'] ?? data['Kdf']) as num?)?.toInt() ?? 0,
+        kdfIterations: ((data['kdfIterations'] ?? data['KdfIterations']) as num?)?.toInt() ?? 600000,
+        kdfMemory: ((data['kdfMemory'] ?? data['KdfMemory']) as num?)?.toInt(),
+        kdfParallelism: ((data['kdfParallelism'] ?? data['KdfParallelism']) as num?)?.toInt(),
       );
     } finally {
       client.close();
@@ -135,8 +158,8 @@ class BitwardenClient {
     final stretchedMaster = await BitwardenCrypto.stretchMasterKey(masterKey);
     masterKey.fillRange(0, masterKey.length, 0);
 
-    final bases = _resolveBases(serverUrl);
-    final client = _createHttpClient(allowSelfSigned);
+    final bases = resolveBases(serverUrl);
+    final client = _clientFactory(allowSelfSigned);
     try {
       final form = <String, String>{
         'grant_type': 'password',
@@ -154,26 +177,45 @@ class BitwardenClient {
         form['twoFactorRemember'] = '0';
       }
 
+      final authEmail = base64UrlEncode(utf8.encode(email.trim().toLowerCase())).replaceAll('=', '');
       final resp = await client.post(
         Uri.parse('${bases.identityBase}/connect/token'),
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Auth-Email': authEmail,
+          'Bitwarden-Client-Name': 'mobile',
+          'Bitwarden-Client-Version': '2024.12.0',
+        },
         body: form,
       );
 
-      final bodyJson = jsonDecode(resp.body) as Map<String, dynamic>;
-      if (resp.statusCode == 400 && bodyJson.containsKey('TwoFactorProviders')) {
-        final providers = (bodyJson['TwoFactorProviders'] as List<dynamic>)
-            .map((e) => int.tryParse(e.toString()) ?? 0)
-            .toList();
+      Map<String, dynamic> bodyJson;
+      try {
+        final decoded = jsonDecode(resp.body);
+        if (decoded is Map<String, dynamic>) {
+          bodyJson = decoded;
+        } else {
+          throw HttpException('Login failed (${resp.statusCode}): ${resp.body}');
+        }
+      } on FormatException {
+        throw HttpException('Login failed (${resp.statusCode}): ${resp.body}');
+      }
+
+      final rawProviders = bodyJson['TwoFactorProviders'] ?? bodyJson['twoFactorProviders'];
+      if (resp.statusCode == 400 && rawProviders is List<dynamic>) {
+        final providers = rawProviders.map((e) => int.tryParse(e.toString()) ?? 0).toList();
         throw TwoFactorRequiredException(providers);
       }
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        final errDesc = bodyJson['error_description'] ?? bodyJson['ErrorModel']?['Message'] ?? resp.body;
+        final errDesc = bodyJson['error_description'] ??
+            bodyJson['ErrorModel']?['Message'] ??
+            bodyJson['errorModel']?['message'] ??
+            resp.body;
         throw HttpException('Login failed (${resp.statusCode}): $errDesc');
       }
 
       final token = bodyJson['access_token'] as String?;
-      final encUserKey = bodyJson['Key'] as String?;
+      final encUserKey = (bodyJson['Key'] ?? bodyJson['key']) as String?;
       if (token == null || encUserKey == null) {
         throw const FormatException('Missing access_token or Key in token response');
       }
@@ -207,8 +249,8 @@ class BitwardenClient {
       throw StateError('Vault is locked');
     }
 
-    final bases = _resolveBases(serverUrl);
-    final client = _createHttpClient(allowSelfSigned);
+    final bases = resolveBases(serverUrl);
+    final client = _clientFactory(allowSelfSigned);
     try {
       final resp = await client.get(
         Uri.parse('${bases.apiBase}/sync'),
@@ -233,32 +275,53 @@ class BitwardenClient {
         final loginObj = (c['login'] ?? c['Login']) as Map<String, dynamic>?;
         if (loginObj == null) continue;
 
-        final encName = (c['name'] ?? c['Name']) as String?;
-        final encUser = (loginObj['username'] ?? loginObj['Username']) as String?;
-        final encPass = (loginObj['password'] ?? loginObj['Password']) as String?;
-        final rawUris = (loginObj['uris'] ?? loginObj['Uris']) as List<dynamic>? ?? const [];
+        StretchedKey? cipherKey;
+        try {
+          final encCipherKey = (c['key'] ?? c['Key']) as String?;
+          if (encCipherKey != null && encCipherKey.isNotEmpty) {
+            final keyBytes = await BitwardenCrypto.decryptCipherBytes(encCipherKey, vaultKey);
+            if (keyBytes.length >= 64) {
+              cipherKey = StretchedKey(
+                encKey: keyBytes.sublist(0, 32),
+                macKey: keyBytes.sublist(32, 64),
+              );
+            }
+            keyBytes.fillRange(0, keyBytes.length, 0);
+          }
+          final activeKey = cipherKey ?? vaultKey;
 
-        final name = (await BitwardenCrypto.decryptOptionalString(encName, vaultKey)) ?? 'Unnamed';
-        final username = await BitwardenCrypto.decryptOptionalString(encUser, vaultKey);
-        final password = await BitwardenCrypto.decryptOptionalString(encPass, vaultKey);
+          final encName = (c['name'] ?? c['Name']) as String?;
+          final encUser = (loginObj['username'] ?? loginObj['Username']) as String?;
+          final encPass = (loginObj['password'] ?? loginObj['Password']) as String?;
+          final rawUris = (loginObj['uris'] ?? loginObj['Uris']) as List<dynamic>? ?? const [];
 
-        final uris = <String>[];
-        for (final u in rawUris) {
-          final um = u as Map<String, dynamic>;
-          final dec = await BitwardenCrypto.decryptOptionalString(
-            (um['uri'] ?? um['Uri']) as String?,
-            vaultKey,
-          );
-          if (dec != null && dec.isNotEmpty) uris.add(dec);
+          final name = (await BitwardenCrypto.decryptOptionalString(encName, activeKey)) ?? 'Unnamed';
+          final username = await BitwardenCrypto.decryptOptionalString(encUser, activeKey);
+          final password = await BitwardenCrypto.decryptOptionalString(encPass, activeKey);
+
+          final uris = <String>[];
+          for (final u in rawUris) {
+            final um = u as Map<String, dynamic>;
+            final dec = await BitwardenCrypto.decryptOptionalString(
+              (um['uri'] ?? um['Uri']) as String?,
+              activeKey,
+            );
+            if (dec != null && dec.isNotEmpty) uris.add(dec);
+          }
+
+          items.add(VaultLoginItem(
+            id: ((c['id'] ?? c['Id']) ?? '').toString(),
+            name: name,
+            username: username,
+            password: password,
+            uris: uris,
+          ));
+        } catch (_) {
+          // Skip unreadable organization items or unsupported cipher types without aborting sync
+          continue;
+        } finally {
+          cipherKey?.zeroize();
         }
-
-        items.add(VaultLoginItem(
-          id: ((c['id'] ?? c['Id']) ?? '').toString(),
-          name: name,
-          username: username,
-          password: password,
-          uris: uris,
-        ));
       }
 
       items.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));

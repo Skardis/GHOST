@@ -1,0 +1,112 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ghost_app/bitwarden/bw_client.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+void main() {
+  group('BitwardenClient.normalizeServerUrl', () {
+    test('prepends https:// for bare host with port and trims slashes', () {
+      expect(
+        BitwardenClient.normalizeServerUrl('  homeassistant.tail73ddb1.ts.net:7277///  '),
+        'https://homeassistant.tail73ddb1.ts.net:7277',
+      );
+    });
+
+    test('preserves explicit http:// and https:// schemes', () {
+      expect(
+        BitwardenClient.normalizeServerUrl('http://192.168.1.50:8080/'),
+        'http://192.168.1.50:8080',
+      );
+      expect(
+        BitwardenClient.normalizeServerUrl('https://vault.example.com/'),
+        'https://vault.example.com',
+      );
+    });
+  });
+
+  group('BitwardenClient.resolveBases', () {
+    test('maps official US and EU cloud hosts (with or without scheme)', () {
+      final us = BitwardenClient.resolveBases('vault.bitwarden.com');
+      expect(us.apiBase.toString(), 'https://api.bitwarden.com');
+      expect(us.identityBase.toString(), 'https://identity.bitwarden.com');
+
+      final eu = BitwardenClient.resolveBases('https://vault.bitwarden.eu/');
+      expect(eu.apiBase.toString(), 'https://api.bitwarden.eu');
+      expect(eu.identityBase.toString(), 'https://identity.bitwarden.eu');
+    });
+
+    test('maps self-hosted Vaultwarden with and without scheme', () {
+      final bare = BitwardenClient.resolveBases('homeassistant.tail73ddb1.ts.net:7277');
+      expect(bare.apiBase.toString(), 'https://homeassistant.tail73ddb1.ts.net:7277/api');
+      expect(
+        bare.identityBase.toString(),
+        'https://homeassistant.tail73ddb1.ts.net:7277/identity',
+      );
+    });
+  });
+
+  group('BitwardenClient.prelogin', () {
+    test('calls /identity/accounts/prelogin first and parses PascalCase Argon2id', () async {
+      final requestedUris = <Uri>[];
+      final bw = BitwardenClient(
+        clientFactory: (_) => MockClient((req) async {
+          requestedUris.add(req.url);
+          return http.Response(
+            jsonEncode({
+              'Kdf': 1,
+              'KdfIterations': 3,
+              'KdfMemory': 64,
+              'KdfParallelism': 4,
+            }),
+            200,
+          );
+        }),
+      );
+
+      final pre = await bw.prelogin(
+        serverUrl: 'homeassistant.tail73ddb1.ts.net:7277',
+        email: 'user@example.com',
+        allowSelfSigned: false,
+      );
+
+      expect(requestedUris, [
+        Uri.parse('https://homeassistant.tail73ddb1.ts.net:7277/identity/accounts/prelogin'),
+      ]);
+      expect(pre.kdf, 1);
+      expect(pre.kdfIterations, 3);
+      expect(pre.kdfMemory, 64);
+      expect(pre.kdfParallelism, 4);
+    });
+
+    test('falls back to /api/accounts/prelogin on 404', () async {
+      final requestedUris = <Uri>[];
+      final bw = BitwardenClient(
+        clientFactory: (_) => MockClient((req) async {
+          requestedUris.add(req.url);
+          if (req.url.path == '/identity/accounts/prelogin') {
+            return http.Response('{"error":"not found"}', 404);
+          }
+          return http.Response(
+            jsonEncode({'kdf': 0, 'kdfIterations': 600000}),
+            200,
+          );
+        }),
+      );
+
+      final pre = await bw.prelogin(
+        serverUrl: 'https://legacy.example.com',
+        email: 'user@example.com',
+        allowSelfSigned: false,
+      );
+
+      expect(requestedUris, [
+        Uri.parse('https://legacy.example.com/identity/accounts/prelogin'),
+        Uri.parse('https://legacy.example.com/api/accounts/prelogin'),
+      ]);
+      expect(pre.kdf, 0);
+      expect(pre.kdfIterations, 600000);
+    });
+  });
+}
