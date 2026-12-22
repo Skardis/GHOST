@@ -541,35 +541,58 @@ fn cbor_and_fido_drive_roundtrip() {
         active_slot: 0,
         board_id: 1,
         max_slot_size: 0x14_0000,
-        fw_major: 2,
-        fw_minor: 0,
-        min_app_major: 2,
-        min_app_minor: 0,
+        fw_major: 0,
+        fw_minor: 4,
+        fw_patch: 2,
+        min_app_major: 0,
+        min_app_minor: 4,
+        min_app_patch: 1,
     };
     let ota_info_bytes = encode_ota_info_response(&ota_info);
-    assert_eq!(ota_info_bytes.len(), 12);
+    assert_eq!(ota_info_bytes.len(), 14);
     assert_eq!(
         decode_response(&ota_info_bytes).unwrap(),
         Response::OtaInfo(ota_info)
     );
 
-    // Legacy 10-byte RSP_OTA_INFO still decodes with min_app = 0.0
+    // Legacy 12-byte RSP_OTA_INFO still decodes with patches = 0
     assert_eq!(
-        decode_response(&ota_info_bytes[..10]).unwrap(),
+        decode_response(&ota_info_bytes[..12]).unwrap(),
         Response::OtaInfo(OtaInfo {
-            min_app_major: 0,
-            min_app_minor: 0,
+            fw_patch: 0,
+            min_app_patch: 0,
             ..ota_info
         })
     );
 
-    // Client version negotiation & compatibility gate
-    let ver_cmd = ghost_proto::command::encode_set_client_version(2, 1);
+    // Legacy 10-byte RSP_OTA_INFO still decodes with min_app = 0.0.0 and patches = 0
+    assert_eq!(
+        decode_response(&ota_info_bytes[..10]).unwrap(),
+        Response::OtaInfo(OtaInfo {
+            fw_patch: 0,
+            min_app_major: 0,
+            min_app_minor: 0,
+            min_app_patch: 0,
+            ..ota_info
+        })
+    );
+
+    // Client version negotiation & compatibility gate (legacy 3-byte and new 4-byte)
+    let ver_cmd = ghost_proto::command::encode_set_client_version(0, 4);
     assert_eq!(
         decode_command(&ver_cmd).unwrap(),
         Command::SetClientVersion {
-            app_major: 2,
-            app_minor: 1,
+            app_major: 0,
+            app_minor: 4,
+            app_patch: 0,
+        }
+    );
+    assert_eq!(
+        decode_command(&[ghost_proto::command::CMD_SET_CLIENT_VERSION, 0, 4, 2]).unwrap(),
+        Command::SetClientVersion {
+            app_major: 0,
+            app_minor: 4,
+            app_patch: 2,
         }
     );
     assert_eq!(
@@ -579,11 +602,13 @@ fn cbor_and_fido_drive_roundtrip() {
 
     let mut srv = ServerSession::new();
     assert!(!srv.is_client_app_compatible());
-    srv.set_client_app_version(2, 0);
+    srv.set_client_app_version(0, 3, 2);
     assert!(!srv.is_client_app_compatible());
-    srv.set_client_app_version(2, 1);
+    srv.set_client_app_version(0, 4, 0);
     assert!(srv.is_client_app_compatible());
-    srv.set_client_app_version(2, 2);
+    srv.set_client_app_version(0, 4, 1);
+    assert!(srv.is_client_app_compatible());
+    srv.set_client_app_version(1, 0, 0);
     assert!(srv.is_client_app_compatible());
 
     // Mouse config command roundtrip

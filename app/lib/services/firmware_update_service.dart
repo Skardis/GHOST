@@ -16,10 +16,11 @@ class FirmwareUpdateException implements Exception {
 }
 
 class FirmwareVersion implements Comparable<FirmwareVersion> {
-  const FirmwareVersion(this.major, this.minor);
+  const FirmwareVersion(this.major, this.minor, [this.patch = 0]);
 
   final int major;
   final int minor;
+  final int patch;
 
   static final RegExp _pattern = RegExp(r'v?(\d+)\.(\d+)(?:\.(\d+))?');
 
@@ -28,28 +29,34 @@ class FirmwareVersion implements Comparable<FirmwareVersion> {
     if (m == null) return null;
     final major = int.tryParse(m.group(1)!);
     final minor = int.tryParse(m.group(2)!);
-    if (major == null || minor == null) return null;
-    return FirmwareVersion(major, minor);
+    final patch = m.group(3) != null ? int.tryParse(m.group(3)!) : 0;
+    if (major == null || minor == null || patch == null) return null;
+    return FirmwareVersion(major, minor, patch);
   }
 
   @override
   int compareTo(FirmwareVersion other) {
     final majCmp = major.compareTo(other.major);
     if (majCmp != 0) return majCmp;
-    return minor.compareTo(other.minor);
+    final minCmp = minor.compareTo(other.minor);
+    if (minCmp != 0) return minCmp;
+    return patch.compareTo(other.patch);
   }
 
   bool operator >(FirmwareVersion other) => compareTo(other) > 0;
 
   @override
   bool operator ==(Object other) =>
-      other is FirmwareVersion && other.major == major && other.minor == minor;
+      other is FirmwareVersion &&
+      other.major == major &&
+      other.minor == minor &&
+      other.patch == patch;
 
   @override
-  int get hashCode => Object.hash(major, minor);
+  int get hashCode => Object.hash(major, minor, patch);
 
   @override
-  String toString() => '$major.$minor';
+  String toString() => '$major.$minor.$patch';
 }
 
 class AppVersion implements Comparable<AppVersion> {
@@ -201,8 +208,13 @@ class GitHubFirmwareRelease {
   String expectedAssetNameForBoard(int boardId) =>
       boardId == 1 ? 'ghost-s3-zero.bin' : 'ghost-devkit.bin';
 
-  bool isNewerThan(int fwMajor, int fwMinor) =>
-      version > FirmwareVersion(fwMajor, fwMinor);
+  bool isNewerThan(int fwMajor, int fwMinor, [int fwPatch = 0]) {
+    // Allow seamless one-time OTA migration from legacy 1.x..3.x versions onto 0.4.0+.
+    if (fwMajor >= 1 && fwMajor <= 3 && version.major == 0) {
+      return true;
+    }
+    return version > FirmwareVersion(fwMajor, fwMinor, fwPatch);
+  }
 
   bool get hasAnyBinary => devkitAsset != null || s3ZeroAsset != null;
 

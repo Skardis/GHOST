@@ -190,7 +190,7 @@ class AppController extends ChangeNotifier {
   String? _githubToken;
   bool get hasGithubToken => _githubToken != null && _githubToken!.isNotEmpty;
 
-  AppVersion _appVersion = const AppVersion(3, 2, 0);
+  AppVersion _appVersion = const AppVersion(0, 4, 0);
   AppVersion get appVersion => _appVersion;
   GitHubAppRelease? _latestAppRelease;
   GitHubAppRelease? get latestAppRelease => _latestAppRelease;
@@ -202,8 +202,9 @@ class AppController extends ChangeNotifier {
   bool _noAppReleasePublished = false;
   bool get noAppReleasePublished => _noAppReleasePublished;
 
-  static const int minCompatibleFwMajor = 2;
-  static const int minCompatibleFwMinor = 0;
+  static const int minCompatibleFwMajor = 0;
+  static const int minCompatibleFwMinor = 4;
+  static const int minCompatibleFwPatch = 0;
 
   final Map<String, ({int major, int minor})> _fwVersionByDevice = {};
   Timer? _updateCheckTimer;
@@ -222,7 +223,8 @@ class AppController extends ChangeNotifier {
       final major = ota?.fwMajor ?? fw?.major;
       final minor = ota?.fwMinor ?? fw?.minor;
       if (major == null || minor == null) return false;
-      return major > 3 || (major == 3 && minor >= 2);
+      // Covers 0.4.0+, future 1.0.0+, and legacy 3.2 firmware.
+      return major > 0 || minor >= 4;
     });
   }
 
@@ -231,7 +233,7 @@ class AppController extends ChangeNotifier {
     final info = _otaInfoByDevice[deviceId];
     if (release == null || info == null) return false;
     if (release.assetForBoard(info.boardId) == null) return false;
-    return release.isNewerThan(info.fwMajor, info.fwMinor);
+    return release.isNewerThan(info.fwMajor, info.fwMinor, info.fwPatch);
   }
 
   bool get hasAnyFirmwareUpdate =>
@@ -250,24 +252,34 @@ class AppController extends ChangeNotifier {
     final fw = _fwVersionByDevice[deviceId];
     final fwMajor = ota?.fwMajor ?? fw?.major;
     final fwMinor = ota?.fwMinor ?? fw?.minor;
+    final fwPatch = ota?.fwPatch ?? 0;
     if (fwMajor != null && fwMinor != null) {
-      if (fwMajor < minCompatibleFwMajor ||
-          (fwMajor == minCompatibleFwMajor && fwMinor < minCompatibleFwMinor)) {
+      final fwTooOld = fwMajor < minCompatibleFwMajor ||
+          (fwMajor == minCompatibleFwMajor &&
+              (fwMinor < minCompatibleFwMinor ||
+                  (fwMinor == minCompatibleFwMinor &&
+                      fwPatch < minCompatibleFwPatch)));
+      if (fwTooOld) {
         return (
           status: DongleCompatibility.firmwareTooOld,
           message:
-              'Dongle firmware v$fwMajor.$fwMinor is too old (app requires >= v$minCompatibleFwMajor.$minCompatibleFwMinor). Update firmware via OTA.',
+              'Dongle firmware v$fwMajor.$fwMinor.$fwPatch is too old (app requires >= v$minCompatibleFwMajor.$minCompatibleFwMinor.$minCompatibleFwPatch). Update firmware via OTA.',
         );
       }
-      if (ota != null && (ota.minAppMajor > 0 || ota.minAppMinor > 0)) {
+      if (ota != null &&
+          (ota.minAppMajor > 0 ||
+              ota.minAppMinor > 0 ||
+              ota.minAppPatch > 0)) {
         final appTooOld = _appVersion.major < ota.minAppMajor ||
             (_appVersion.major == ota.minAppMajor &&
-                _appVersion.minor < ota.minAppMinor);
+                (_appVersion.minor < ota.minAppMinor ||
+                    (_appVersion.minor == ota.minAppMinor &&
+                        _appVersion.patch < ota.minAppPatch)));
         if (appTooOld) {
           return (
             status: DongleCompatibility.appTooOld,
             message:
-                'Dongle firmware v$fwMajor.$fwMinor requires GHOST App >= v${ota.minAppMajor}.${ota.minAppMinor} (installed v$_appVersion). Update the app.',
+                'Dongle firmware v$fwMajor.$fwMinor.$fwPatch requires GHOST App >= v${ota.minAppMajor}.${ota.minAppMinor}.${ota.minAppPatch} (installed v$_appVersion). Update the app.',
           );
         }
       }
@@ -1737,12 +1749,13 @@ class AppController extends ChangeNotifier {
     } catch (_) {
       return;
     }
-    if (info.minAppMajor > 0 || info.minAppMinor > 0) {
+    if (info.minAppMajor > 0 || info.minAppMinor > 0 || info.minAppPatch > 0) {
       try {
         await ble.setClientVersion(
           deviceId,
           _appVersion.major,
           _appVersion.minor,
+          info.fwMajor == 0 ? _appVersion.patch : null,
         );
       } catch (_) {}
     }

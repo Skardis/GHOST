@@ -8,7 +8,7 @@ use crate::{
         MSG_CLIENT_AUTH, MSG_CLIENT_DATA, MSG_CLIENT_HELLO, MSG_PAIR_COMPLETE, MSG_PAIR_HELLO,
         MSG_PAIR_REPLY, MSG_SERVER_DATA, MSG_SERVER_HELLO,
     },
-    MIN_APP_VERSION_MAJOR, MIN_APP_VERSION_MINOR,
+    MIN_APP_VERSION_MAJOR, MIN_APP_VERSION_MINOR, MIN_APP_VERSION_PATCH,
 };
 
 pub const AUTH_STATUS_OK: u8 = 0x00;
@@ -56,7 +56,7 @@ enum ServerState {
 /// Server-side (ESP32-S3) GHOST v1 session state machine.
 pub struct ServerSession {
     state: ServerState,
-    client_app_version: Option<(u8, u8)>,
+    client_app_version: Option<(u8, u8, u8)>,
 }
 
 impl Default for ServerSession {
@@ -88,20 +88,29 @@ impl ServerSession {
         }
     }
 
-    pub fn set_client_app_version(&mut self, major: u8, minor: u8) {
-        self.client_app_version = Some((major, minor));
+    pub fn set_client_app_version(&mut self, major: u8, minor: u8, patch: u8) {
+        self.client_app_version = Some((major, minor, patch));
     }
 
-    pub fn client_app_version(&self) -> Option<(u8, u8)> {
+    pub fn client_app_version(&self) -> Option<(u8, u8, u8)> {
         self.client_app_version
     }
 
     pub fn is_client_app_compatible(&self) -> bool {
-        if MIN_APP_VERSION_MAJOR == 0 && MIN_APP_VERSION_MINOR == 0 {
+        if MIN_APP_VERSION_MAJOR == 0
+            && MIN_APP_VERSION_MINOR == 0
+            && MIN_APP_VERSION_PATCH == 0
+        {
             return true;
         }
         self.client_app_version
-            .map(|v| v >= (MIN_APP_VERSION_MAJOR, MIN_APP_VERSION_MINOR))
+            .map(|v| {
+                v >= (
+                    MIN_APP_VERSION_MAJOR,
+                    MIN_APP_VERSION_MINOR,
+                    MIN_APP_VERSION_PATCH,
+                )
+            })
             .unwrap_or(false)
     }
 

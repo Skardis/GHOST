@@ -604,16 +604,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
       fwSubColor = GhostColors.warning;
     } else if (hasFwUpdate) {
       fwSubtitle =
-          'Update available: v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} → v${latestFw.version} (${primaryInfo.boardName})';
+          'Update available: v${primaryInfo.fwVersionString} → v${latestFw.version} (${primaryInfo.boardName})';
       fwSubColor = fwAccent;
     } else if (primaryInfo != null &&
         latestFw != null &&
-        !latestFw.isNewerThan(primaryInfo.fwMajor, primaryInfo.fwMinor)) {
+        !latestFw.isNewerThan(
+          primaryInfo.fwMajor,
+          primaryInfo.fwMinor,
+          primaryInfo.fwPatch,
+        )) {
       fwSubtitle =
-          'Up to date · v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} (${primaryInfo.boardName})';
+          'Up to date · v${primaryInfo.fwVersionString} (${primaryInfo.boardName})';
     } else if (primaryInfo != null) {
       fwSubtitle =
-          'Firmware v${primaryInfo.fwMajor}.${primaryInfo.fwMinor} · ${primaryInfo.boardName}';
+          'Firmware v${primaryInfo.fwVersionString} · ${primaryInfo.boardName}';
     } else if (ctrl.releaseCheckError != null) {
       fwSubtitle = ctrl.releaseCheckError!;
       fwSubColor = GhostColors.danger;

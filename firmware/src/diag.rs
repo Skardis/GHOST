@@ -3,7 +3,9 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use embassy_time::Instant;
 use esp_hal::rtc_cntl::{reset_reason, SocResetReason};
 use esp_hal::system::Cpu;
-use ghost_proto::{command::CMD_MOUSE_REPORT, FW_VERSION_MAJOR, FW_VERSION_MINOR};
+use ghost_proto::{
+    command::CMD_MOUSE_REPORT, FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_PATCH,
+};
 
 use crate::storage::KeyStore;
 use crate::usb_hid::{BLE_CONNECTED, USB_READY};
@@ -243,7 +245,11 @@ pub fn init_and_check_crash(ks: &mut KeyStore<'_>, board_name: &str) {
                 _ => "abnormal_reset",
             };
             let _ = writeln!(hdr, "=== GHOST Crash Report ===");
-            let _ = writeln!(hdr, "fw: v{}.{}", FW_VERSION_MAJOR, FW_VERSION_MINOR);
+            let _ = writeln!(
+                hdr,
+                "fw: v{}.{}.{}",
+                FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_PATCH
+            );
             let _ = writeln!(hdr, "board: {}", board_name);
             let _ = writeln!(hdr, "reset_reason: {}", reason_str);
             let _ = writeln!(hdr, "crash_kind: {}", kind_str);
@@ -291,8 +297,8 @@ pub fn init_and_check_crash(ks: &mut KeyStore<'_>, board_name: &str) {
     let mut boot_msg = FixedBuf::<96>::new();
     let _ = write!(
         boot_msg,
-        "boot fw={}.{} boot={} reset={}",
-        FW_VERSION_MAJOR, FW_VERSION_MINOR, next_boot_count, reason_str
+        "boot fw={}.{}.{} boot={} reset={}",
+        FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_PATCH, next_boot_count, reason_str
     );
     if let Ok(s) = core::str::from_utf8(boot_msg.as_bytes()) {
         record_event(s);
@@ -313,7 +319,11 @@ pub fn format_live_report(board_name: &str) -> alloc::vec::Vec<u8> {
 
         let mut hdr = FixedBuf::<512>::new();
         let _ = writeln!(hdr, "=== GHOST Live Diagnostics ===");
-        let _ = writeln!(hdr, "fw: v{}.{}", FW_VERSION_MAJOR, FW_VERSION_MINOR);
+        let _ = writeln!(
+            hdr,
+            "fw: v{}.{}.{}",
+            FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_PATCH
+        );
         let _ = writeln!(hdr, "board: {}", board_name);
         let _ = writeln!(hdr, "boot_count: {}", boot_count);
         let _ = writeln!(hdr, "uptime_ms: {}", uptime_ms);

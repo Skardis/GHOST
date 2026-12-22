@@ -220,7 +220,7 @@ cargo espflash flash --release --no-default-features --features board-devkit \\
         <h3>Touchpad, Hybrid &amp; Mouse + 12× Hi-Res Scroll</h3>
         <ul>
           <li>Three modes: <strong>Touchpad</strong> (gestures + drag-lock), <strong>Hybrid</strong> (gestures + physical Left/Scroll/Right strip), and <strong>Mouse</strong> (classic buttons + wheel strip).</li>
-          <li><strong>12× USB HID High-Resolution Wheel (v3.2+):</strong> Smooth pixel-level micro-scrolling on Windows &amp; Linux, paired with 500 Hz dongle interpolation and optional <strong>Kinetic scroll (momentum)</strong>.</li>
+          <li><strong>12× USB HID High-Resolution Wheel (v0.3.2+):</strong> Smooth pixel-level micro-scrolling on Windows &amp; Linux, paired with 500 Hz dongle interpolation and optional <strong>Kinetic scroll (momentum)</strong>.</li>
           <li><strong>Mouse Jiggler:</strong> Subtle 1 px movement every 5–120 s to prevent corporate screensavers.</li>
         </ul>
         <h3>Media &amp; Presenter Remote</h3>
@@ -242,7 +242,7 @@ cargo espflash flash --release --no-default-features --features board-devkit \\
         <h3>Touchpad, Hybrid a Mouse + 12× Hi-Res Scroll</h3>
         <ul>
           <li>Tři režimy: <strong>Touchpad</strong> (gesta + double-tap drag), <strong>Hybrid</strong> (gesta + tlačítka a scroll pásek) a <strong>Mouse</strong> (klasická tlačítka + kolečko).</li>
-          <li><strong>12× USB HID High-Resolution Wheel (v3.2+):</strong> Jemné mikro-scrolly po pixelech na Windows i Linuxu, 500 Hz interpolace na donglu a volitelný <strong>Kinetic scroll (setrvačnost)</strong>.</li>
+          <li><strong>12× USB HID High-Resolution Wheel (v0.3.2+):</strong> Jemné mikro-scrolly po pixelech na Windows i Linuxu, 500 Hz interpolace na donglu a volitelný <strong>Kinetic scroll (setrvačnost)</strong>.</li>
           <li><strong>Mouse Jiggler:</strong> Nenápadný pohyb o 1 px každých 5–120 s proti usínání PC.</li>
         </ul>
         <h3>Media a Presenter ovladač</h3>
@@ -288,7 +288,7 @@ GHOST_ACCESS_KEY="ghost_your_secret" cargo run --release -- --bind 0.0.0.0:8787<
           <tbody>
             <tr><td><code>ALLOW_REGISTRATION</code></td><td>Set to <code>false</code> to lock signups for private teams</td></tr>
             <tr><td><code>RESEND_API_KEY</code> / <code>EMAIL_FROM</code></td><td>Enables 6-digit email OTP verification</td></tr>
-            <tr><td><code>REQUIRED_APP_VERSION</code></td><td><code>latest</code> or explicit semver (e.g. <code>3.2.0</code>)</td></tr>
+            <tr><td><code>REQUIRED_APP_VERSION</code></td><td><code>latest</code> or explicit semver (e.g. <code>0.4.0</code>)</td></tr>
             <tr><td><code>APP_VERSION_MATCH</code></td><td><code>gte</code> (&gt;=) or <code>eq</code> (exact match)</td></tr>
             <tr><td><code>VERSION_CHECK_REPO</code></td><td>GitHub <code>owner/repo</code> queried for version gating</td></tr>
           </tbody>
@@ -313,7 +313,7 @@ GHOST_ACCESS_KEY="ghost_moje_tajne_heslo" cargo run --release -- --bind 0.0.0.0:
           <tbody>
             <tr><td><code>ALLOW_REGISTRATION</code></td><td>Nastav na <code>false</code> pro uzavřený firemní/týmový server</td></tr>
             <tr><td><code>RESEND_API_KEY</code> / <code>EMAIL_FROM</code></td><td>Zapne 6místné ověřování e-mailu při registraci</td></tr>
-            <tr><td><code>REQUIRED_APP_VERSION</code></td><td><code>latest</code> nebo konkrétní verze (např. <code>3.2.0</code>)</td></tr>
+            <tr><td><code>REQUIRED_APP_VERSION</code></td><td><code>latest</code> nebo konkrétní verze (např. <code>0.4.0</code>)</td></tr>
             <tr><td><code>APP_VERSION_MATCH</code></td><td><code>gte</code> (&gt;=) nebo <code>eq</code> (přesná shoda)</td></tr>
             <tr><td><code>VERSION_CHECK_REPO</code></td><td>GitHub <code>owner/repo</code> pro kontrolu nejnovější verze</td></tr>
           </tbody>

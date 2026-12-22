@@ -76,7 +76,7 @@ class _OtaScreenState extends State<OtaScreen> {
         _waitingForReboot = false;
         _error = null;
         _doneMessage =
-            'Updated to v${fresh.fwMajor}.${fresh.fwMinor} (active slot: ${fresh.slotName}).';
+            'Updated to v${fresh.fwVersionString} (active slot: ${fresh.slotName}).';
       });
     }
   }
@@ -391,8 +391,8 @@ class _OtaScreenState extends State<OtaScreen> {
       );
     } else {
       final asset = info != null ? release.assetForBoard(info.boardId) : null;
-      final hasNewer =
-          info != null && release.isNewerThan(info.fwMajor, info.fwMinor);
+      final hasNewer = info != null &&
+          release.isNewerThan(info.fwMajor, info.fwMinor, info.fwPatch);
       final otaReady = info?.otaSupported ?? false;
 
       bodyContent = Column(
@@ -459,7 +459,7 @@ class _OtaScreenState extends State<OtaScreen> {
             )
           else if (hasNewer) ...[
             Text(
-              'v${info.fwMajor}.${info.fwMinor} → v${release.version} · ${asset.name} (${_fmtBytes(asset.size)})',
+              'v${info.fwVersionString} → v${release.version} · ${asset.name} (${_fmtBytes(asset.size)})',
               style: const TextStyle(
                 fontSize: 12,
                 color: GhostColors.ready,
@@ -503,7 +503,7 @@ class _OtaScreenState extends State<OtaScreen> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Up to date (v${info.fwMajor}.${info.fwMinor}) · ${asset.name}',
+                    'Up to date (v${info.fwVersionString}) · ${asset.name}',
                     style: const TextStyle(
                       fontSize: 12,
                       color: GhostColors.ready,
@@ -676,7 +676,7 @@ class _OtaScreenState extends State<OtaScreen> {
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        'Firmware v${info.fwMajor}.${info.fwMinor} · ${info.boardName}',
+                                        'Firmware v${info.fwVersionString} · ${info.boardName}',
                                         style: const TextStyle(
                                           fontSize: 14,
                                           fontWeight: FontWeight.w600,

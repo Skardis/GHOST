@@ -10,15 +10,37 @@ import 'package:http/testing.dart';
 
 void main() {
   group('FirmwareVersion', () {
-    test('parses tag variants and compares major/minor cleanly', () {
-      expect(FirmwareVersion.tryParse('v1.7'), const FirmwareVersion(1, 7));
-      expect(FirmwareVersion.tryParse('1.7.0'), const FirmwareVersion(1, 7));
-      expect(FirmwareVersion.tryParse('fw-v2.0'), const FirmwareVersion(2, 0));
+    test('parses tag variants and compares major/minor/patch cleanly', () {
+      expect(FirmwareVersion.tryParse('v1.7'), const FirmwareVersion(1, 7, 0));
+      expect(FirmwareVersion.tryParse('1.7.0'), const FirmwareVersion(1, 7, 0));
+      expect(FirmwareVersion.tryParse('fw-v2.0'), const FirmwareVersion(2, 0, 0));
+      expect(FirmwareVersion.tryParse('v0.4.1'), const FirmwareVersion(0, 4, 1));
       expect(FirmwareVersion.tryParse('release-draft'), isNull);
 
       expect(const FirmwareVersion(1, 7) > const FirmwareVersion(1, 6), isTrue);
       expect(const FirmwareVersion(2, 0) > const FirmwareVersion(1, 9), isTrue);
       expect(const FirmwareVersion(1, 6) > const FirmwareVersion(1, 6), isFalse);
+      expect(
+        const FirmwareVersion(0, 4, 1) > const FirmwareVersion(0, 4, 0),
+        isTrue,
+      );
+      expect(
+        const FirmwareVersion(0, 0, 2) > const FirmwareVersion(0, 0, 1),
+        isTrue,
+      );
+      expect(const FirmwareVersion(0, 4, 0).toString(), '0.4.0');
+    });
+
+    test('treats v0.4.0 as newer than legacy v1.x..v3.x firmware for migration', () {
+      final rel040 = GitHubFirmwareRelease.fromGitHubJson({
+        'tag_name': 'v0.4.0',
+        'assets': [],
+      })!;
+      expect(rel040.version, const FirmwareVersion(0, 4, 0));
+      expect(rel040.isNewerThan(3, 2, 0), isTrue);
+      expect(rel040.isNewerThan(0, 3, 2), isTrue);
+      expect(rel040.isNewerThan(0, 4, 0), isFalse);
+      expect(rel040.isNewerThan(0, 4, 1), isFalse);
     });
   });
 

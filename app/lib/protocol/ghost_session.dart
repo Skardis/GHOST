@@ -617,15 +617,18 @@ class GhostSessionClient {
       maxSlotSize: bd.getUint32(4, Endian.little),
       fwMajor: rsp[8],
       fwMinor: rsp[9],
+      fwPatch: rsp.length >= 14 ? rsp[12] : 0,
       minAppMajor: rsp.length >= 12 ? rsp[10] : 0,
       minAppMinor: rsp.length >= 12 ? rsp[11] : 0,
+      minAppPatch: rsp.length >= 14 ? rsp[13] : 0,
     );
   }
 
-  Future<GhostAck> setClientVersion(int appMajor, int appMinor) {
-    return _sendEncryptedCommand(
-      Uint8List.fromList([0x20, appMajor & 0xFF, appMinor & 0xFF]),
-    );
+  Future<GhostAck> setClientVersion(int appMajor, int appMinor, [int? appPatch]) {
+    final bytes = appPatch != null
+        ? [0x20, appMajor & 0xFF, appMinor & 0xFF, appPatch & 0xFF]
+        : [0x20, appMajor & 0xFF, appMinor & 0xFF];
+    return _sendEncryptedCommand(Uint8List.fromList(bytes));
   }
 
   Future<GhostAck> otaBegin(int totalSize, Uint8List sha256) {

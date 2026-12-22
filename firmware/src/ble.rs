@@ -21,7 +21,8 @@ use ghost_proto::{
     crypto::{MSG_CLIENT_AUTH, MSG_CLIENT_DATA, MSG_CLIENT_HELLO, MSG_PAIR_HELLO},
     framing::{ChunkReassembler, FLAG_END, FLAG_START, MAX_MSG_LEN},
     session::{ServerSession, SessionError, AUTH_STATUS_FAILED, AUTH_STATUS_NOT_PAIRED},
-    FW_VERSION_MAJOR, FW_VERSION_MINOR, MIN_APP_VERSION_MAJOR, MIN_APP_VERSION_MINOR,
+    FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_PATCH, MIN_APP_VERSION_MAJOR,
+    MIN_APP_VERSION_MINOR, MIN_APP_VERSION_PATCH,
 };
 use heapless::{String as HeaplessString, Vec};
 use sha2::{Digest, Sha256};
@@ -656,8 +657,9 @@ async fn process_protocol_message<P: PacketPool>(
                 Ok(Command::SetClientVersion {
                     app_major,
                     app_minor,
+                    app_patch,
                 }) => {
-                    session.set_client_app_version(app_major, app_minor);
+                    session.set_client_app_version(app_major, app_minor, app_patch);
                     let st = if session.is_client_app_compatible() {
                         AckStatus::Ok
                     } else {
@@ -1164,8 +1166,10 @@ async fn process_protocol_message<P: PacketPool>(
                             max_slot_size: 0,
                             fw_major: FW_VERSION_MAJOR,
                             fw_minor: FW_VERSION_MINOR,
+                            fw_patch: FW_VERSION_PATCH,
                             min_app_major: MIN_APP_VERSION_MAJOR,
                             min_app_minor: MIN_APP_VERSION_MINOR,
+                            min_app_patch: MIN_APP_VERSION_PATCH,
                         })
                     };
                     rsp_bytes.extend_from_slice(&encode_ota_info_response(&info));

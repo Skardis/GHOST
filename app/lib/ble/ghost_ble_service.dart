@@ -907,10 +907,11 @@ class GhostBleService {
   Future<GhostAck> setClientVersion(
     String deviceId,
     int appMajor,
-    int appMinor,
-  ) async {
+    int appMinor, [
+    int? appPatch,
+  ]) async {
     final s = await _ensureSession(deviceId);
-    return s.setClientVersion(appMajor, appMinor);
+    return s.setClientVersion(appMajor, appMinor, appPatch);
   }
 
   Future<GhostAck> otaBegin(String deviceId, int totalSize, Uint8List sha256) async {

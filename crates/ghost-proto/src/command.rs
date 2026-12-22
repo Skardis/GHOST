@@ -129,8 +129,10 @@ pub struct OtaInfo {
     pub max_slot_size: u32,
     pub fw_major: u8,
     pub fw_minor: u8,
+    pub fw_patch: u8,
     pub min_app_major: u8,
     pub min_app_minor: u8,
+    pub min_app_patch: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -421,6 +423,7 @@ pub enum Command<'a> {
     SetClientVersion {
         app_major: u8,
         app_minor: u8,
+        app_patch: u8,
     },
     SetMouseConfig {
         smoothing: bool,
@@ -757,12 +760,13 @@ pub fn decode_command(data: &[u8]) -> Result<Command<'_>, CodecError> {
             Ok(Command::OtaAbort)
         }
         CMD_SET_CLIENT_VERSION => {
-            if data.len() != 3 {
+            if data.len() != 3 && data.len() != 4 {
                 return Err(CodecError::InvalidLength);
             }
             Ok(Command::SetClientVersion {
                 app_major: data[1],
                 app_minor: data[2],
+                app_patch: if data.len() == 4 { data[3] } else { 0 },
             })
         }
         CMD_SET_MOUSE_CONFIG => {
@@ -909,7 +913,7 @@ pub fn encode_fido_info_response(info: &FidoInfo) -> [u8; 10] {
     ]
 }
 
-pub fn encode_ota_info_response(info: &OtaInfo) -> [u8; 12] {
+pub fn encode_ota_info_response(info: &OtaInfo) -> [u8; 14] {
     let sz = info.max_slot_size.to_le_bytes();
     [
         RSP_OTA_INFO,
@@ -924,6 +928,8 @@ pub fn encode_ota_info_response(info: &OtaInfo) -> [u8; 12] {
         info.fw_minor,
         info.min_app_major,
         info.min_app_minor,
+        info.fw_patch,
+        info.min_app_patch,
     ]
 }
 
@@ -1183,8 +1189,10 @@ pub fn decode_response(data: &[u8]) -> Result<Response<'_>, CodecError> {
                 max_slot_size: u32::from_le_bytes([data[4], data[5], data[6], data[7]]),
                 fw_major: data[8],
                 fw_minor: data[9],
+                fw_patch: if data.len() >= 14 { data[12] } else { 0 },
                 min_app_major: if data.len() >= 12 { data[10] } else { 0 },
                 min_app_minor: if data.len() >= 12 { data[11] } else { 0 },
+                min_app_patch: if data.len() >= 14 { data[13] } else { 0 },
             }))
         }
         RSP_DIAG_LOG => {
