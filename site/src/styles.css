@@ -70,6 +70,12 @@ input {
   z-index: 0;
   pointer-events: none;
   display: block;
+  opacity: 1;
+  transition: opacity 0.35s ease;
+}
+
+#scene-canvas.is-dimmed {
+  opacity: 0.36;
 }
 
 #callout-layer {

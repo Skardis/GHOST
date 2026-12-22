@@ -480,6 +480,7 @@ function renderApp(): void {
 
   if (route.view === 'home') {
     scene.setDimmed(false);
+    scene.setLedColor(null);
     scene.setInspectMode('scroll');
     appRoot.innerHTML = renderNavbar('home', '') + renderHome() + renderDownloadModal();
     syncScrollToScene();
@@ -497,6 +498,7 @@ function renderApp(): void {
     });
   } else {
     scene.setDimmed(true);
+    scene.setLedColor(null);
     appRoot.innerHTML =
       renderNavbar('docs', route.slug) + renderDocs(route.slug) + renderDownloadModal();
     bindDocsEvents();

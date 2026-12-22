@@ -185,12 +185,17 @@ export class DongleScene {
 
   // Materials to animate dynamically
   private readonly lidMat: THREE.MeshStandardMaterial;
-  private readonly lidDepthMat = new THREE.MeshBasicMaterial({
+  private readonly depthPrepassMat = new THREE.MeshBasicMaterial({
     colorWrite: false,
     depthWrite: true,
     transparent: true,
+    polygonOffset: true,
+    polygonOffsetFactor: 0.5,
+    polygonOffsetUnits: 1,
   });
+  private bottomDepthPrepassMesh: THREE.Mesh | null = null;
   private lidDepthPrepassMesh: THREE.Mesh | null = null;
+  private capDepthPrepassMesh: THREE.Mesh | null = null;
   private readonly bottomMat: THREE.MeshStandardMaterial;
   private readonly capMat: THREE.MeshStandardMaterial;
   private readonly ledMat: THREE.MeshStandardMaterial;
@@ -621,8 +626,14 @@ export class DongleScene {
 
     loader.load('/models/case-bottom.stl', (geo) => {
       geo.computeVertexNormals();
+      const depthMesh = new THREE.Mesh(geo, this.depthPrepassMat);
+      depthMesh.renderOrder = 7;
+      depthMesh.visible = false;
+      this.bottomGroup.add(depthMesh);
+      this.bottomDepthPrepassMesh = depthMesh;
+
       const mesh = new THREE.Mesh(geo, this.bottomMat);
-      mesh.renderOrder = 1;
+      mesh.renderOrder = 8;
       this.bottomGroup.add(mesh);
     });
 
@@ -630,7 +641,7 @@ export class DongleScene {
       geo.computeVertexNormals();
       // Depth-only pre-pass rendered before the visible translucent lid so internal
       // ribs, screw bosses and back faces are depth-culled instead of double-blending.
-      const depthMesh = new THREE.Mesh(geo, this.lidDepthMat);
+      const depthMesh = new THREE.Mesh(geo, this.depthPrepassMat);
       depthMesh.rotation.y = Math.PI;
       depthMesh.position.z = TOTAL_H;
       depthMesh.renderOrder = 9;
@@ -648,11 +659,19 @@ export class DongleScene {
 
     loader.load('/models/case-cap.stl', (geo) => {
       geo.computeVertexNormals();
+      const depthMesh = new THREE.Mesh(geo, this.depthPrepassMat);
+      depthMesh.rotation.x = Math.PI / 2;
+      depthMesh.position.set(0, NECK_Y0 + CAP_L, TOTAL_H / 2);
+      depthMesh.renderOrder = 11;
+      depthMesh.visible = false;
+      this.capGroup.add(depthMesh);
+      this.capDepthPrepassMesh = depthMesh;
+
       const mesh = new THREE.Mesh(geo, this.capMat);
       // Exact assembled cap pose from case.scad lines 412-414
       mesh.rotation.x = Math.PI / 2;
       mesh.position.set(0, NECK_Y0 + CAP_L, TOTAL_H / 2);
-      mesh.renderOrder = 10;
+      mesh.renderOrder = 12;
       this.capGroup.add(mesh);
     });
   }
@@ -684,6 +703,7 @@ export class DongleScene {
 
   public setDimmed(dimmed: boolean): void {
     this.dimmed = dimmed;
+    this.canvas.classList.toggle('is-dimmed', dimmed);
   }
 
   private getTargetPose(): {
@@ -705,9 +725,9 @@ export class DongleScene {
         scale: mobile ? 0.65 : 0.85,
         explode: 0.0,
         capSlide: 0.4,
-        lidOpacity: 0.72,
+        lidOpacity: 1.0,
         ledHex: 0x38bdf8,
-        shellOpacity: 0.32,
+        shellOpacity: 1.0,
       };
     }
 
@@ -845,7 +865,7 @@ export class DongleScene {
         scale: mobile ? 0.62 : 0.74,
         explode: 0.0,
         capSlide: 0.25,
-        lidOpacity: 0.94,
+        lidOpacity: 1.0,
         ledHex: 0x38bdf8,
       },
     ];
@@ -888,7 +908,7 @@ export class DongleScene {
     } else if (this.inspectMode === 'exploded') {
       explode = 1;
       capSlide = 1;
-      lidOpacity = 0.96;
+      lidOpacity = 1.0;
       pos.set(0, mobile ? 0.15 : 0.05, 0);
       rot.set(0.56, -0.68, 0.16);
       scale = mobile ? 0.66 : 1.0;
@@ -961,31 +981,33 @@ export class DongleScene {
     this.capGroup.position.set(0, this.curCapSlide * 11.0 + this.curExplode * 20.5, 0);
     this.screwsGroup.position.set(0, 0, this.curExplode * 28.0);
 
-    // Materials opacity / X-ray (flip transparent flag only on threshold change to avoid depth popping)
-    const setMatOpacity = (mat: THREE.MeshStandardMaterial, op: number) => {
+    // Materials opacity / X-ray with 2-pass depth pre-pass for all enclosure shells
+    // so internal ribs, bosses and back faces never double-blend during transitions.
+    const applyTranslucentMat = (
+      mat: THREE.MeshStandardMaterial,
+      depthMesh: THREE.Mesh | null,
+      op: number,
+    ) => {
       const clamped = Math.max(0, Math.min(1, op));
       const wantTransparent = clamped < 0.99;
+      if (depthMesh) {
+        depthMesh.visible = wantTransparent && clamped > 0.001;
+      }
       if (mat.transparent !== wantTransparent) {
         mat.transparent = wantTransparent;
         mat.depthWrite = !wantTransparent;
+        mat.depthFunc = THREE.LessEqualDepth;
         mat.needsUpdate = true;
       }
-      mat.opacity = clamped;
+      mat.opacity = wantTransparent ? clamped : 1;
     };
-    const lidOp = Math.max(0, Math.min(1, this.curLidOpacity * this.curShellOpacity));
-    const wantLidTransparent = lidOp < 0.99;
-    if (this.lidDepthPrepassMesh) {
-      this.lidDepthPrepassMesh.visible = wantLidTransparent && lidOp > 0.001;
-    }
-    if (this.lidMat.transparent !== wantLidTransparent) {
-      this.lidMat.transparent = wantLidTransparent;
-      this.lidMat.depthWrite = !wantLidTransparent;
-      this.lidMat.depthFunc = THREE.LessEqualDepth;
-      this.lidMat.needsUpdate = true;
-    }
-    this.lidMat.opacity = wantLidTransparent ? lidOp : 1;
-    setMatOpacity(this.bottomMat, this.curShellOpacity);
-    setMatOpacity(this.capMat, this.curShellOpacity);
+    applyTranslucentMat(this.bottomMat, this.bottomDepthPrepassMesh, this.curShellOpacity);
+    applyTranslucentMat(
+      this.lidMat,
+      this.lidDepthPrepassMesh,
+      this.curLidOpacity * this.curShellOpacity,
+    );
+    applyTranslucentMat(this.capMat, this.capDepthPrepassMesh, this.curShellOpacity);
 
     // LED color & breathing pulse
     this.targetLedColor.setHex(target.ledHex);
@@ -1038,7 +1060,7 @@ export class DongleScene {
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.handleResize);
     this.controls.dispose();
-    this.lidDepthMat.dispose();
+    this.depthPrepassMat.dispose();
     this.pmrem.dispose();
     this.renderer.dispose();
   }
