@@ -31,6 +31,7 @@ html {
   background-attachment: fixed;
   background-repeat: no-repeat;
   color-scheme: dark;
+  overflow-x: clip;
 }
 
 body {
@@ -42,7 +43,7 @@ body {
   font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 body::before {
@@ -95,6 +96,17 @@ input {
   z-index: 2;
   pointer-events: none;
   overflow: hidden;
+}
+
+#footer-overscroll {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0;
+  z-index: 4;
+  pointer-events: none;
+  background: #090a0d;
 }
 
 .callout-svg {
@@ -1213,10 +1225,8 @@ input {
   position: relative;
   padding: 32px 6vw 40px;
   border-top: 1px solid var(--border);
-  background: linear-gradient(to bottom, rgba(9, 10, 13, 0.76) 0%, rgba(9, 10, 13, 0.95) 100%);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  box-shadow: 0 calc(50vh + 2px) 0 50vh rgba(9, 10, 13, 0.95);
+  background: #090a0d;
+  box-shadow: 0 calc(50vh + 2px) 0 50vh #090a0d;
   display: flex;
   justify-content: space-between;
   align-items: center;

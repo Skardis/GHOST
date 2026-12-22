@@ -26,6 +26,26 @@ let catalog: DownloadCatalog | null = null;
 const appRoot = document.getElementById('app')!;
 const sceneCanvas = document.getElementById('scene-canvas') as HTMLCanvasElement;
 const calloutLayer = document.getElementById('callout-layer')!;
+const footerOverscroll = document.getElementById('footer-overscroll')!;
+
+let cachedFooterEl: HTMLElement | null = null;
+let lastFooterCoverPx = -1;
+
+function updateFooterOverscroll(): void {
+  if (!cachedFooterEl) {
+    if (lastFooterCoverPx !== 0) {
+      footerOverscroll.style.height = '0px';
+      lastFooterCoverPx = 0;
+    }
+    return;
+  }
+  const rect = cachedFooterEl.getBoundingClientRect();
+  const cover = Math.max(0, Math.ceil(window.innerHeight - rect.top - 1));
+  if (cover !== lastFooterCoverPx) {
+    footerOverscroll.style.height = cover > 0 ? `${cover}px` : '0px';
+    lastFooterCoverPx = cover;
+  }
+}
 
 const CALLOUT_COLORS: Record<ProjectedCallout['id'], string> = {
   enclosure: '#38bdf8',
@@ -119,6 +139,7 @@ function parseRoute(): { view: 'home' | 'guide' | 'docs'; slug: string } {
 }
 
 function updateCalloutPositions(callouts: ProjectedCallout[], explodeAmount: number): void {
+  updateFooterOverscroll();
   const route = parseRoute();
   const nearExplodeChapter = currentScrollU >= 0.64 && currentScrollU <= 0.87;
   const showCallouts =
@@ -208,6 +229,7 @@ function navigate(path: string): void {
 }
 
 function syncScrollToScene(): void {
+  updateFooterOverscroll();
   const route = parseRoute();
   if (route.view !== 'home') return;
   const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
@@ -504,6 +526,8 @@ function renderApp(): void {
     bindDocsEvents();
   }
 
+  cachedFooterEl = appRoot.querySelector('.site-footer');
+  updateFooterOverscroll();
   bindGlobalEvents();
 }
 
