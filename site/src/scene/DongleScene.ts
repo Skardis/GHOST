@@ -185,6 +185,12 @@ export class DongleScene {
 
   // Materials to animate dynamically
   private readonly lidMat: THREE.MeshStandardMaterial;
+  private readonly lidDepthMat = new THREE.MeshBasicMaterial({
+    colorWrite: false,
+    depthWrite: true,
+    transparent: true,
+  });
+  private lidDepthPrepassMesh: THREE.Mesh | null = null;
   private readonly bottomMat: THREE.MeshStandardMaterial;
   private readonly capMat: THREE.MeshStandardMaterial;
   private readonly ledMat: THREE.MeshStandardMaterial;
@@ -622,6 +628,16 @@ export class DongleScene {
 
     loader.load('/models/case-lid.stl', (geo) => {
       geo.computeVertexNormals();
+      // Depth-only pre-pass rendered before the visible translucent lid so internal
+      // ribs, screw bosses and back faces are depth-culled instead of double-blending.
+      const depthMesh = new THREE.Mesh(geo, this.lidDepthMat);
+      depthMesh.rotation.y = Math.PI;
+      depthMesh.position.z = TOTAL_H;
+      depthMesh.renderOrder = 9;
+      depthMesh.visible = false;
+      this.lidGroup.add(depthMesh);
+      this.lidDepthPrepassMesh = depthMesh;
+
       const mesh = new THREE.Mesh(geo, this.lidMat);
       // Undo case.scad print orientation: rotate([0, 180, 0]) translated to z = total_h
       mesh.rotation.y = Math.PI;
@@ -956,7 +972,18 @@ export class DongleScene {
       }
       mat.opacity = clamped;
     };
-    setMatOpacity(this.lidMat, this.curLidOpacity * this.curShellOpacity);
+    const lidOp = Math.max(0, Math.min(1, this.curLidOpacity * this.curShellOpacity));
+    const wantLidTransparent = lidOp < 0.99;
+    if (this.lidDepthPrepassMesh) {
+      this.lidDepthPrepassMesh.visible = wantLidTransparent && lidOp > 0.001;
+    }
+    if (this.lidMat.transparent !== wantLidTransparent) {
+      this.lidMat.transparent = wantLidTransparent;
+      this.lidMat.depthWrite = !wantLidTransparent;
+      this.lidMat.depthFunc = THREE.LessEqualDepth;
+      this.lidMat.needsUpdate = true;
+    }
+    this.lidMat.opacity = wantLidTransparent ? lidOp : 1;
     setMatOpacity(this.bottomMat, this.curShellOpacity);
     setMatOpacity(this.capMat, this.curShellOpacity);
 
@@ -1011,6 +1038,7 @@ export class DongleScene {
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.handleResize);
     this.controls.dispose();
+    this.lidDepthMat.dispose();
     this.pmrem.dispose();
     this.renderer.dispose();
   }
