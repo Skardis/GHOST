@@ -154,6 +154,91 @@ function makePcbSilkscreenTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(0.0001, edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+function makeSoftCircleTexture(size: number, power: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const half = size / 2;
+  const img = ctx.createImageData(size, size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (x + 0.5 - half) / half;
+      const dy = (y + 0.5 - half) / half;
+      const r = Math.min(1, Math.hypot(dx, dy));
+      const a = Math.pow(1 - r, power);
+      const idx = (y * size + x) * 4;
+      img.data[idx] = 255;
+      img.data[idx + 1] = 255;
+      img.data[idx + 2] = 255;
+      img.data[idx + 3] = Math.round(a * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeCadLabelTexture(text: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 256, 64);
+  ctx.font = '600 30px "JetBrains Mono", ui-monospace, SFMono-Regular, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = 'rgba(9, 10, 13, 0.78)';
+  ctx.strokeText(text, 128, 32);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillText(text, 128, 32);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function buildDashedLinePositions(
+  x0: number,
+  y0: number,
+  z0: number,
+  x1: number,
+  y1: number,
+  z1: number,
+  dashLen: number,
+  gapLen: number,
+): number[] {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const dz = z1 - z0;
+  const len = Math.hypot(dx, dy, dz);
+  if (len <= 0.0001) return [];
+  const ux = dx / len;
+  const uy = dy / len;
+  const uz = dz / len;
+  const out: number[] = [];
+  let s = 0;
+  while (s < len) {
+    const e = Math.min(len, s + dashLen);
+    out.push(
+      x0 + ux * s,
+      y0 + uy * s,
+      z0 + uz * s,
+      x0 + ux * e,
+      y0 + uy * e,
+      z0 + uz * e,
+    );
+    s += dashLen + gapLen;
+  }
+  return out;
+}
+
 export class DongleScene {
   private readonly canvas: HTMLCanvasElement;
   private readonly renderer: THREE.WebGLRenderer;
@@ -223,6 +308,34 @@ export class DongleScene {
   private disposed = false;
   private onFrame?: (callouts: ProjectedCallout[], explodeAmount: number) => void;
   private tempVec = new THREE.Vector3();
+
+  // Minimalist 3D environment & technical CAD overlays
+  private readonly disposables: Array<{ dispose(): void }> = [];
+  private readonly backdropGroup = new THREE.Group();
+  private floorGlowMesh: THREE.Mesh | null = null;
+  private floorGlowMat: THREE.MeshBasicMaterial | null = null;
+  private dustPoints: THREE.Points | null = null;
+  private readonly bleRingsGroup = new THREE.Group();
+  private readonly bleRings: Array<{ line: THREE.LineLoop; mat: THREE.LineBasicMaterial }> = [];
+  private readonly xrayRingGroup = new THREE.Group();
+  private xrayOuterRing: THREE.LineSegments | null = null;
+  private xrayInnerRing: THREE.LineSegments | null = null;
+  private xrayOuterMat: THREE.LineBasicMaterial | null = null;
+  private xrayInnerMat: THREE.LineBasicMaterial | null = null;
+  private readonly guideLinesGroup = new THREE.Group();
+  private screwAxesGroup: THREE.Group | null = null;
+  private usbAxisLine: THREE.LineSegments | null = null;
+  private guideLinesMat: THREE.LineBasicMaterial | null = null;
+  private readonly cadDimsGroup = new THREE.Group();
+  private cadLinesMat: THREE.LineBasicMaterial | null = null;
+  private readonly cadLabelMats: THREE.SpriteMaterial[] = [];
+
+  // Pointer parallax state
+  private targetPointerX = 0;
+  private targetPointerY = 0;
+  private curPointerX = 0;
+  private curPointerY = 0;
+  private readonly camTargetPos = new THREE.Vector3(0, 1.35, 9.2);
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -332,10 +445,13 @@ export class DongleScene {
     this.scene.add(this.worldRoot);
 
     this.buildProceduralHardware();
+    this.buildEnvironmentElements();
     this.loadEnclosureStls();
     this.handleResize();
 
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('pointermove', this.handlePointerMove, { passive: true });
+    document.addEventListener('mouseleave', this.handlePointerLeave);
     this.clock.start();
     this.tick();
   }
@@ -619,6 +735,355 @@ export class DongleScene {
     this.screwsGroup.traverse((o) => {
       if (o instanceof THREE.Mesh) o.renderOrder = 3;
     });
+  }
+
+  private buildEnvironmentElements(): void {
+    const dotTex = makeSoftCircleTexture(32, 2.2);
+    const glowTex = makeSoftCircleTexture(256, 3.0);
+    this.disposables.push(dotTex, glowTex);
+
+    // ── 1. Perspective CAD Dot Grid & Registration Crosshairs ──
+    this.backdropGroup.position.set(0, -2.35, -0.8);
+    const gridCount = 41;
+    const halfGrid = Math.floor(gridCount / 2);
+    const spacing = 0.65;
+    const maxR = 12.8;
+    const dotPositions: number[] = [];
+    const dotColors: number[] = [];
+    const crossPositions: number[] = [];
+    const crossColors: number[] = [];
+
+    for (let iz = -halfGrid; iz <= halfGrid; iz++) {
+      for (let ix = -halfGrid; ix <= halfGrid; ix++) {
+        const x = ix * spacing;
+        const z = iz * spacing;
+        const r = Math.hypot(x, z);
+        if (r >= maxR) continue;
+        const fade = Math.pow(1 - r / maxR, 1.8);
+        dotPositions.push(x, 0, z);
+        dotColors.push(0.58 * fade, 0.72 * fade, 0.88 * fade);
+
+        if (ix % 5 === 0 && iz % 5 === 0) {
+          const arm = 0.11;
+          const cr = 0.7 * fade;
+          const cg = 0.84 * fade;
+          const cb = 1.0 * fade;
+          crossPositions.push(x - arm, 0.005, z, x + arm, 0.005, z);
+          crossColors.push(cr, cg, cb, cr, cg, cb);
+          crossPositions.push(x, 0.005, z - arm, x, 0.005, z + arm);
+          crossColors.push(cr, cg, cb, cr, cg, cb);
+        }
+      }
+    }
+
+    const dotGeo = new THREE.BufferGeometry();
+    dotGeo.setAttribute('position', new THREE.Float32BufferAttribute(dotPositions, 3));
+    dotGeo.setAttribute('color', new THREE.Float32BufferAttribute(dotColors, 3));
+    const dotMat = new THREE.PointsMaterial({
+      size: 0.085,
+      map: dotTex,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.62,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    const dotPoints = new THREE.Points(dotGeo, dotMat);
+    dotPoints.renderOrder = 0;
+    this.backdropGroup.add(dotPoints);
+    this.disposables.push(dotGeo, dotMat);
+
+    const crossGeo = new THREE.BufferGeometry();
+    crossGeo.setAttribute('position', new THREE.Float32BufferAttribute(crossPositions, 3));
+    crossGeo.setAttribute('color', new THREE.Float32BufferAttribute(crossColors, 3));
+    const crossMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.22,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const crossLines = new THREE.LineSegments(crossGeo, crossMat);
+    crossLines.renderOrder = 0;
+    this.backdropGroup.add(crossLines);
+    this.disposables.push(crossGeo, crossMat);
+
+    // ── 3a. Soft Ambient Floor Glow Anchored Under Dongle ──
+    const glowGeo = new THREE.PlaneGeometry(9.5, 9.5);
+    glowGeo.rotateX(-Math.PI / 2);
+    this.floorGlowMat = new THREE.MeshBasicMaterial({
+      map: glowTex,
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.22,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.floorGlowMesh = new THREE.Mesh(glowGeo, this.floorGlowMat);
+    this.floorGlowMesh.position.set(0, 0.02, 0);
+    this.floorGlowMesh.renderOrder = 0;
+    this.backdropGroup.add(this.floorGlowMesh);
+    this.disposables.push(glowGeo, this.floorGlowMat);
+
+    this.scene.add(this.backdropGroup);
+
+    // ── 3b. Subtle Depth Micro-Particles (Deterministic Seed) ──
+    const particleCount = 56;
+    const pPos = new Float32Array(particleCount * 3);
+    let seed = 0x51a7c3d9;
+    const nextRand = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 0xffffffff;
+    };
+    for (let i = 0; i < particleCount; i++) {
+      pPos[i * 3] = (nextRand() * 2 - 1) * 8.5;
+      pPos[i * 3 + 1] = (nextRand() * 2 - 1) * 4.2;
+      pPos[i * 3 + 2] = -6.5 + nextRand() * 9.3;
+    }
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+    const dustMat = new THREE.PointsMaterial({
+      size: 0.065,
+      map: dotTex,
+      color: 0xcbd5e1,
+      transparent: true,
+      opacity: 0.28,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    this.dustPoints = new THREE.Points(dustGeo, dustMat);
+    this.dustPoints.renderOrder = 0;
+    this.scene.add(this.dustPoints);
+    this.disposables.push(dustGeo, dustMat);
+
+    // ── 2a. Concentric BLE Pulse Rings (Hero / Wireless HID) ──
+    const ringSegs = 96;
+    const ringVerts: number[] = [];
+    for (let i = 0; i < ringSegs; i++) {
+      const a = (i / ringSegs) * Math.PI * 2;
+      ringVerts.push(Math.cos(a), Math.sin(a), 0);
+    }
+    const bleGeo = new THREE.BufferGeometry();
+    bleGeo.setAttribute('position', new THREE.Float32BufferAttribute(ringVerts, 3));
+    this.disposables.push(bleGeo);
+
+    this.bleRingsGroup.rotation.x = Math.PI / 2;
+    this.bleRingsGroup.position.y = -0.18;
+    for (let i = 0; i < 3; i++) {
+      const mat = new THREE.LineBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const line = new THREE.LineLoop(bleGeo, mat);
+      line.renderOrder = 4;
+      this.bleRingsGroup.add(line);
+      this.bleRings.push({ line, mat });
+      this.disposables.push(mat);
+    }
+    this.worldRoot.add(this.bleRingsGroup);
+
+    // ── 2b. Security / X-Ray Segmented Chip Ring ──
+    this.xrayRingGroup.position.set(0, (ESP_Y0 + ESP_Y1) / 2, ESP_FLOOR_Z + 2.6);
+    this.xrayRingGroup.visible = false;
+
+    const outerSegs = 24;
+    const outerR = 13.5;
+    const outerPos: number[] = [];
+    for (let i = 0; i < outerSegs; i++) {
+      const a0 = (i / outerSegs) * Math.PI * 2;
+      const a1 = a0 + ((Math.PI * 2) / outerSegs) * 0.58;
+      outerPos.push(
+        Math.cos(a0) * outerR,
+        Math.sin(a0) * outerR,
+        0,
+        Math.cos(a1) * outerR,
+        Math.sin(a1) * outerR,
+        0,
+      );
+    }
+    const xrayOuterGeo = new THREE.BufferGeometry();
+    xrayOuterGeo.setAttribute('position', new THREE.Float32BufferAttribute(outerPos, 3));
+    this.xrayOuterMat = new THREE.LineBasicMaterial({
+      color: 0xa78bfa,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.xrayOuterRing = new THREE.LineSegments(xrayOuterGeo, this.xrayOuterMat);
+    this.xrayOuterRing.renderOrder = 4;
+
+    const innerR = 10.2;
+    const innerPos: number[] = [];
+    for (let q = 0; q < 4; q++) {
+      const base = q * (Math.PI / 2) + 0.25;
+      const span = Math.PI / 2 - 0.5;
+      const subSteps = 8;
+      for (let s = 0; s < subSteps; s++) {
+        const a0 = base + (s / subSteps) * span;
+        const a1 = base + ((s + 1) / subSteps) * span;
+        innerPos.push(
+          Math.cos(a0) * innerR,
+          Math.sin(a0) * innerR,
+          0,
+          Math.cos(a1) * innerR,
+          Math.sin(a1) * innerR,
+          0,
+        );
+      }
+      // Cardinal tick
+      const ca = q * (Math.PI / 2);
+      innerPos.push(
+        Math.cos(ca) * 8.9,
+        Math.sin(ca) * 8.9,
+        0,
+        Math.cos(ca) * 11.5,
+        Math.sin(ca) * 11.5,
+        0,
+      );
+    }
+    const xrayInnerGeo = new THREE.BufferGeometry();
+    xrayInnerGeo.setAttribute('position', new THREE.Float32BufferAttribute(innerPos, 3));
+    this.xrayInnerMat = new THREE.LineBasicMaterial({
+      color: 0xa78bfa,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.xrayInnerRing = new THREE.LineSegments(xrayInnerGeo, this.xrayInnerMat);
+    this.xrayInnerRing.renderOrder = 4;
+
+    this.xrayRingGroup.add(this.xrayOuterRing, this.xrayInnerRing);
+    this.centerRoot.add(this.xrayRingGroup);
+    this.disposables.push(xrayOuterGeo, xrayInnerGeo, this.xrayOuterMat, this.xrayInnerMat);
+
+    // ── 2c. Exploded View Assembly Guide Axes ──
+    this.guideLinesMat = new THREE.LineBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.disposables.push(this.guideLinesMat);
+
+    const screwAxisPos: number[] = [];
+    const screwCoords: [number, number][] = [
+      [-SCREW_X, REAR_SCREW_Y],
+      [SCREW_X, REAR_SCREW_Y],
+      [-SCREW_X, FRONT_SCREW_Y],
+      [SCREW_X, FRONT_SCREW_Y],
+    ];
+    for (const [sx, sy] of screwCoords) {
+      screwAxisPos.push(...buildDashedLinePositions(sx, sy, 0, sx, sy, 1, 0.06, 0.045));
+    }
+    const screwAxisGeo = new THREE.BufferGeometry();
+    screwAxisGeo.setAttribute('position', new THREE.Float32BufferAttribute(screwAxisPos, 3));
+    const screwAxisLines = new THREE.LineSegments(screwAxisGeo, this.guideLinesMat);
+    screwAxisLines.renderOrder = 4;
+    this.screwAxesGroup = new THREE.Group();
+    this.screwAxesGroup.position.set(0, 0, 2.0);
+    this.screwAxesGroup.add(screwAxisLines);
+    this.disposables.push(screwAxisGeo);
+
+    const usbAxisPos = buildDashedLinePositions(0, 0, 0, 0, 1, 0, 0.06, 0.045);
+    const usbAxisGeo = new THREE.BufferGeometry();
+    usbAxisGeo.setAttribute('position', new THREE.Float32BufferAttribute(usbAxisPos, 3));
+    this.usbAxisLine = new THREE.LineSegments(usbAxisGeo, this.guideLinesMat);
+    this.usbAxisLine.position.set(0, ESP_Y1, USB_CENTER_Z);
+    this.usbAxisLine.renderOrder = 4;
+    this.disposables.push(usbAxisGeo);
+
+    this.guideLinesGroup.add(this.screwAxesGroup, this.usbAxisLine);
+    this.guideLinesGroup.visible = false;
+    this.centerRoot.add(this.guideLinesGroup);
+
+    // ── 5. Technical CAD Dimension Bars & Labels (Exploded View) ──
+    const hw = OUTER_W / 2;
+    const dimPos: number[] = [];
+    const pushSeg = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
+      dimPos.push(x0, y0, z0, x1, y1, z1);
+    };
+
+    // Length bar (right side)
+    const lx = hw + 5.8;
+    pushSeg(lx, 0, 0, lx, OUTER_L, 0);
+    pushSeg(lx - 1.8, 0, 0, lx + 1.8, 0, 0);
+    pushSeg(lx - 1.8, OUTER_L, 0, lx + 1.8, OUTER_L, 0);
+    pushSeg(hw + 1.5, 0, 0, lx, 0, 0);
+    pushSeg(hw + 1.5, OUTER_L, 0, lx, OUTER_L, 0);
+
+    // Width bar (rear side)
+    const wy = -6.2;
+    pushSeg(-hw, wy, 0, hw, wy, 0);
+    pushSeg(-hw, wy - 1.8, 0, -hw, wy + 1.8, 0);
+    pushSeg(hw, wy - 1.8, 0, hw, wy + 1.8, 0);
+    pushSeg(-hw, -1.5, 0, -hw, wy, 0);
+    pushSeg(hw, -1.5, 0, hw, wy, 0);
+
+    // Height bar (rear-left vertical corner)
+    const hx = -hw - 5.8;
+    pushSeg(hx, 0, 0, hx, 0, TOTAL_H);
+    pushSeg(hx - 1.8, 0, 0, hx + 1.8, 0, 0);
+    pushSeg(hx - 1.8, 0, TOTAL_H, hx + 1.8, 0, TOTAL_H);
+    pushSeg(-hw - 1.5, 0, 0, hx, 0, 0);
+    pushSeg(-hw - 1.5, 0, TOTAL_H, hx, 0, TOTAL_H);
+
+    // 4 L-shaped footprint corner brackets
+    const bx = hw + 2.2;
+    const by0 = -2.2;
+    const by1 = OUTER_L + 2.2;
+    const bz = -0.3;
+    const leg = 3.2;
+    pushSeg(-bx, by0, bz, -bx + leg, by0, bz);
+    pushSeg(-bx, by0, bz, -bx, by0 + leg, bz);
+    pushSeg(bx, by0, bz, bx - leg, by0, bz);
+    pushSeg(bx, by0, bz, bx, by0 + leg, bz);
+    pushSeg(-bx, by1, bz, -bx + leg, by1, bz);
+    pushSeg(-bx, by1, bz, -bx, by1 - leg, bz);
+    pushSeg(bx, by1, bz, bx - leg, by1, bz);
+    pushSeg(bx, by1, bz, bx, by1 - leg, bz);
+
+    const cadGeo = new THREE.BufferGeometry();
+    cadGeo.setAttribute('position', new THREE.Float32BufferAttribute(dimPos, 3));
+    this.cadLinesMat = new THREE.LineBasicMaterial({
+      color: 0x94a3b8,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    const cadLines = new THREE.LineSegments(cadGeo, this.cadLinesMat);
+    cadLines.renderOrder = 4;
+    this.cadDimsGroup.add(cadLines);
+    this.disposables.push(cadGeo, this.cadLinesMat);
+
+    const addCadLabel = (text: string, x: number, y: number, z: number) => {
+      const tex = makeCadLabelTexture(text);
+      const mat = new THREE.SpriteMaterial({
+        map: tex,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.position.set(x, y, z);
+      sprite.scale.set(13.5, 3.4, 1);
+      sprite.renderOrder = 5;
+      this.cadDimsGroup.add(sprite);
+      this.cadLabelMats.push(mat);
+      this.disposables.push(tex, mat);
+    };
+    addCadLabel(`${OUTER_L.toFixed(1)} mm`, lx + 6.4, OUTER_L / 2, 0);
+    addCadLabel(`${OUTER_W.toFixed(1)} mm`, 0, wy - 3.6, 0);
+    addCadLabel(`${TOTAL_H.toFixed(1)} mm`, hx - 6.4, 0, TOTAL_H / 2);
+
+    this.cadDimsGroup.visible = false;
+    this.centerRoot.add(this.cadDimsGroup);
   }
 
   private loadEnclosureStls(): void {
@@ -959,6 +1424,19 @@ export class DongleScene {
     this.renderer.setSize(w, h, false);
   };
 
+  private readonly handlePointerMove = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') return;
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    this.targetPointerX = Math.max(-1, Math.min(1, (e.clientX / w) * 2 - 1));
+    this.targetPointerY = Math.max(-1, Math.min(1, (e.clientY / h) * 2 - 1));
+  };
+
+  private readonly handlePointerLeave = (): void => {
+    this.targetPointerX = 0;
+    this.targetPointerY = 0;
+  };
+
   private readonly tick = (): void => {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.tick);
@@ -1021,31 +1499,107 @@ export class DongleScene {
     this.ledLight.intensity = 1.4 + Math.sin(t * 2.8) * 0.45;
     this.rimLight.color.copy(this.curLedColor);
 
+    // ── Animate minimalist 3D backdrop & contextual CAD overlays ──
+    this.backdropGroup.position.z = -0.8 + this.scrollU * 1.35;
+    if (this.floorGlowMesh && this.floorGlowMat) {
+      this.floorGlowMesh.position.set(
+        this.curPos.x,
+        0.02,
+        this.curPos.z - this.backdropGroup.position.z,
+      );
+      this.floorGlowMat.color.copy(this.curLedColor);
+    }
+
+    let bleStrength = 1 - smoothstep(0.34, 0.44, this.scrollU);
+    if (this.dimmed) bleStrength *= 0.35;
+    if (this.inspectMode === 'exploded' || this.inspectMode === 'xray') bleStrength = 0;
+    this.bleRingsGroup.visible = bleStrength > 0.01;
+    if (this.bleRingsGroup.visible) {
+      for (let i = 0; i < this.bleRings.length; i++) {
+        const phase = (t * 0.28 + i / this.bleRings.length) % 1;
+        const rScale = 1.35 + phase * 3.15;
+        this.bleRings[i].line.scale.setScalar(rScale);
+        this.bleRings[i].mat.color.copy(this.curLedColor);
+        this.bleRings[i].mat.opacity =
+          Math.sin(phase * Math.PI) * (1 - phase) * bleStrength * 0.34;
+      }
+    }
+
+    const xrayStrength = smoothstep(0.08, 0.55, 1 - this.curLidOpacity);
+    this.xrayRingGroup.visible = xrayStrength > 0.01;
+    if (this.xrayRingGroup.visible && this.xrayOuterRing && this.xrayInnerRing) {
+      this.xrayOuterRing.rotation.z = t * 0.25;
+      this.xrayInnerRing.rotation.z = -t * 0.18;
+      if (this.xrayOuterMat) {
+        this.xrayOuterMat.color.copy(this.curLedColor);
+        this.xrayOuterMat.opacity = xrayStrength * 0.48;
+      }
+      if (this.xrayInnerMat) {
+        this.xrayInnerMat.color.copy(this.curLedColor);
+        this.xrayInnerMat.opacity = xrayStrength * 0.42;
+      }
+    }
+
+    const explodeStrength = smoothstep(0.18, 0.72, this.curExplode);
+    this.guideLinesGroup.visible = explodeStrength > 0.01;
+    if (this.guideLinesGroup.visible && this.guideLinesMat) {
+      this.guideLinesMat.opacity = explodeStrength * 0.36;
+      if (this.screwAxesGroup) {
+        this.screwAxesGroup.scale.set(1, 1, TOTAL_H - 1.5 + this.curExplode * 26.5);
+      }
+      if (this.usbAxisLine) {
+        this.usbAxisLine.scale.set(
+          1,
+          OUTER_L - ESP_Y1 + this.curCapSlide * 11.0 + this.curExplode * 20.5,
+          1,
+        );
+      }
+    }
+
+    const cadAlpha = smoothstep(0.32, 0.82, this.curExplode);
+    this.cadDimsGroup.visible = cadAlpha > 0.01;
+    if (this.cadDimsGroup.visible) {
+      if (this.cadLinesMat) this.cadLinesMat.opacity = cadAlpha * 0.42;
+      for (const m of this.cadLabelMats) {
+        m.opacity = cadAlpha * 0.82;
+      }
+    }
+
     if (!this.orbitEnabled) {
+      this.curPointerX = THREE.MathUtils.lerp(this.curPointerX, this.targetPointerX, damp * 0.65);
+      this.curPointerY = THREE.MathUtils.lerp(this.curPointerY, this.targetPointerY, damp * 0.65);
+
       this.curPos.lerp(target.pos, damp);
       this.curScale = THREE.MathUtils.lerp(this.curScale, target.scale, damp);
       this.curRot.x = THREE.MathUtils.lerp(this.curRot.x, target.rot.x, damp);
       this.curRot.y = THREE.MathUtils.lerp(this.curRot.y, target.rot.y, damp);
       this.curRot.z = THREE.MathUtils.lerp(this.curRot.z, target.rot.z, damp);
 
-      // Gentle ambient float
+      // Gentle ambient float + subtle pointer parallax tilt
       this.worldRoot.position.set(
         this.curPos.x,
         this.curPos.y + Math.sin(t * 1.15) * 0.09,
         this.curPos.z,
       );
       this.worldRoot.rotation.set(
-        this.curRot.x + Math.cos(t * 0.7) * 0.03,
-        this.curRot.y + Math.sin(t * 0.55) * 0.05,
+        this.curRot.x + Math.cos(t * 0.7) * 0.03 + this.curPointerY * 0.045,
+        this.curRot.y + Math.sin(t * 0.55) * 0.05 + this.curPointerX * 0.065,
         this.curRot.z,
       );
       this.worldRoot.scale.setScalar(this.curScale);
 
-      // Smoothly return camera to default framing
-      this.camera.position.lerp(new THREE.Vector3(0, 1.35, 9.2), damp);
+      // Smoothly return camera with subtle pointer offset
+      this.camTargetPos.set(this.curPointerX * 0.42, 1.35 - this.curPointerY * 0.24, 9.2);
+      this.camera.position.lerp(this.camTargetPos, damp);
       this.camera.lookAt(0, 0, 0);
     } else {
       this.controls.update();
+    }
+
+    if (this.dustPoints) {
+      this.dustPoints.rotation.y = t * 0.015;
+      this.dustPoints.position.x = -this.curPointerX * 0.25;
+      this.dustPoints.position.y = this.scrollU * 0.9 + Math.sin(t * 0.35) * 0.08;
     }
 
     this.renderer.render(this.scene, this.camera);
@@ -1059,6 +1613,11 @@ export class DongleScene {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('pointermove', this.handlePointerMove);
+    document.removeEventListener('mouseleave', this.handlePointerLeave);
+    for (const item of this.disposables) {
+      item.dispose();
+    }
     this.controls.dispose();
     this.depthPrepassMat.dispose();
     this.pmrem.dispose();
