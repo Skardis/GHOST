@@ -109,4 +109,74 @@ void main() {
       expect(pre.kdfIterations, 600000);
     });
   });
+
+  group('BitwardenClient.loginAndSync error handling', () {
+    test('surfaces ErrorModel.Message when error_description is empty string', () async {
+      final bw = BitwardenClient(
+        clientFactory: (_) => MockClient((req) async {
+          if (req.url.path == '/identity/accounts/prelogin') {
+            return http.Response(jsonEncode({'Kdf': 0, 'KdfIterations': 1}), 200);
+          }
+          return http.Response(
+            jsonEncode({
+              'error': '',
+              'error_description': '',
+              'ErrorModel': {
+                'Message': 'Username or password is incorrect. Try again.',
+              },
+            }),
+            400,
+          );
+        }),
+      );
+
+      await expectLater(
+        bw.loginAndSync(
+          serverUrl: 'https://vault.example.com',
+          email: 'user@example.com',
+          masterPassword: 'wrong',
+          allowSelfSigned: false,
+        ),
+        throwsA(
+          predicate(
+            (e) => e.toString().contains('Username or password is incorrect. Try again.'),
+          ),
+        ),
+      );
+    });
+
+    test('triggers TwoFactorRequiredException from TwoFactorProviders2 map', () async {
+      final bw = BitwardenClient(
+        clientFactory: (_) => MockClient((req) async {
+          if (req.url.path == '/identity/accounts/prelogin') {
+            return http.Response(jsonEncode({'Kdf': 0, 'KdfIterations': 1}), 200);
+          }
+          return http.Response(
+            jsonEncode({
+              'error': 'invalid_grant',
+              'error_description': 'Two factor required.',
+              'TwoFactorProviders2': {'0': null, '7': {}},
+            }),
+            400,
+          );
+        }),
+      );
+
+      await expectLater(
+        bw.loginAndSync(
+          serverUrl: 'https://vault.example.com',
+          email: 'user@example.com',
+          masterPassword: 'secret',
+          allowSelfSigned: false,
+        ),
+        throwsA(
+          isA<TwoFactorRequiredException>().having(
+            (e) => e.providers,
+            'providers',
+            [0, 7],
+          ),
+        ),
+      );
+    });
+  });
 }

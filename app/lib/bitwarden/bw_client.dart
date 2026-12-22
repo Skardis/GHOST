@@ -201,16 +201,40 @@ class BitwardenClient {
         throw HttpException('Login failed (${resp.statusCode}): ${resp.body}');
       }
 
-      final rawProviders = bodyJson['TwoFactorProviders'] ?? bodyJson['twoFactorProviders'];
-      if (resp.statusCode == 400 && rawProviders is List<dynamic>) {
-        final providers = rawProviders.map((e) => int.tryParse(e.toString()) ?? 0).toList();
-        throw TwoFactorRequiredException(providers);
+      if (resp.statusCode == 400) {
+        final rawProviders = bodyJson['TwoFactorProviders'] ?? bodyJson['twoFactorProviders'];
+        if (rawProviders is List<dynamic> && rawProviders.isNotEmpty) {
+          final providers = rawProviders.map((e) => int.tryParse(e.toString()) ?? 0).toList();
+          throw TwoFactorRequiredException(providers);
+        }
+        final rawProviders2 = bodyJson['TwoFactorProviders2'] ?? bodyJson['twoFactorProviders2'];
+        if (rawProviders2 is Map<String, dynamic> && rawProviders2.isNotEmpty) {
+          final providers = rawProviders2.keys.map((e) => int.tryParse(e) ?? 0).toList();
+          throw TwoFactorRequiredException(providers);
+        }
       }
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        final errDesc = bodyJson['error_description'] ??
-            bodyJson['ErrorModel']?['Message'] ??
-            bodyJson['errorModel']?['message'] ??
-            resp.body;
+        final errModel = bodyJson['ErrorModel'] ?? bodyJson['errorModel'];
+        final errModelMap = errModel is Map<String, dynamic> ? errModel : null;
+        final candidates = [
+          errModelMap?['Message'],
+          errModelMap?['message'],
+          bodyJson['error_description'],
+          bodyJson['error'],
+          resp.body,
+        ];
+        String errDesc = '';
+        for (final c in candidates) {
+          final s = c?.toString().trim() ?? '';
+          if (s.isNotEmpty) {
+            errDesc = s;
+            break;
+          }
+        }
+        final valErrors = errModelMap?['ValidationErrors'] ?? errModelMap?['validationErrors'];
+        if (valErrors is Map<String, dynamic> && valErrors.isNotEmpty) {
+          errDesc = '$errDesc (${jsonEncode(valErrors)})'.trim();
+        }
         throw HttpException('Login failed (${resp.statusCode}): $errDesc');
       }
 
