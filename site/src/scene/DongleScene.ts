@@ -272,21 +272,24 @@ export class DongleScene {
       color: 0x1a1c22,
       roughness: 0.62,
       metalness: 0.1,
-      transparent: true,
+      transparent: false,
+      depthWrite: true,
       opacity: 1,
     });
     this.lidMat = new THREE.MeshStandardMaterial({
       color: 0x20232b,
       roughness: 0.55,
       metalness: 0.14,
-      transparent: true,
+      transparent: false,
+      depthWrite: true,
       opacity: 1,
     });
     this.capMat = new THREE.MeshStandardMaterial({
       color: 0x262a34,
       roughness: 0.52,
       metalness: 0.16,
-      transparent: true,
+      transparent: false,
+      depthWrite: true,
       opacity: 1,
     });
 
@@ -490,14 +493,14 @@ export class DongleScene {
       this.espGroup.add(plunger);
     }
 
-    // Callout anchors on ESP32
-    this.anchors.esp32.position.set(-2.5, ESP_Y0 + 8.5, ESP_FLOOR_Z + DIM.espPcbH + 1.1);
+    // Callout anchors positioned for non-crossing quadrant leader lines
+    this.anchors.esp32.position.set(0.0, ESP_Y0 + 7.5, ESP_FLOOR_Z + DIM.espPcbH + 1.0);
     this.espGroup.add(this.anchors.esp32);
 
     this.anchors.ledButtons.position.set(
-      DIM.ledX + 1.2,
+      DIM.resetX,
       ESP_Y0 + DIM.ledYFromRear,
-      ESP_FLOOR_Z + DIM.espPcbH + 1.2,
+      ESP_FLOOR_Z + DIM.espPcbH + 1.3,
     );
     this.espGroup.add(this.anchors.ledButtons);
 
@@ -558,7 +561,7 @@ export class DongleScene {
     tongue.position.set(0, OUTER_L + DIM.usbPlugL - 0.15, USB_CENTER_Z);
     this.couplerGroup.add(tongue);
 
-    this.anchors.coupler.position.set(0, OUTER_L - 6.0, USB_CENTER_Z + 1.5);
+    this.anchors.coupler.position.set(0, OUTER_L - 7.0, USB_CENTER_Z + 2.2);
     this.couplerGroup.add(this.anchors.coupler);
 
     // ── 4x M2 Stainless Hex-Socket Screws ──
@@ -591,9 +594,20 @@ export class DongleScene {
       this.screwsGroup.add(s);
     }
 
-    // Anchor on bottom shell side wall
-    this.anchors.enclosure.position.set(-OUTER_W / 2, OUTER_L * 0.42, 3.0);
-    this.bottomGroup.add(this.anchors.enclosure);
+    // Anchor on lifted top-left shell edge (zero crossing with bottom-left PCB anchor)
+    this.anchors.enclosure.position.set(-OUTER_W * 0.4, OUTER_L * 0.28, TOTAL_H - 1.2);
+    this.lidGroup.add(this.anchors.enclosure);
+
+    // Explicit draw order so translucent X-Ray lid always composites cleanly after opaque internals
+    this.espGroup.traverse((o) => {
+      if (o instanceof THREE.Mesh) o.renderOrder = 2;
+    });
+    this.couplerGroup.traverse((o) => {
+      if (o instanceof THREE.Mesh) o.renderOrder = 2;
+    });
+    this.screwsGroup.traverse((o) => {
+      if (o instanceof THREE.Mesh) o.renderOrder = 3;
+    });
   }
 
   private loadEnclosureStls(): void {
@@ -602,6 +616,7 @@ export class DongleScene {
     loader.load('/models/case-bottom.stl', (geo) => {
       geo.computeVertexNormals();
       const mesh = new THREE.Mesh(geo, this.bottomMat);
+      mesh.renderOrder = 1;
       this.bottomGroup.add(mesh);
     });
 
@@ -611,6 +626,7 @@ export class DongleScene {
       // Undo case.scad print orientation: rotate([0, 180, 0]) translated to z = total_h
       mesh.rotation.y = Math.PI;
       mesh.position.z = TOTAL_H;
+      mesh.renderOrder = 10;
       this.lidGroup.add(mesh);
     });
 
@@ -620,6 +636,7 @@ export class DongleScene {
       // Exact assembled cap pose from case.scad lines 412-414
       mesh.rotation.x = Math.PI / 2;
       mesh.position.set(0, NECK_Y0 + CAP_L, TOTAL_H / 2);
+      mesh.renderOrder = 10;
       this.capGroup.add(mesh);
     });
   }
@@ -725,9 +742,24 @@ export class DongleScene {
         lidOpacity: 1,
         ledHex: 0x34d399,
       },
-      // 0.50: Security — shifts right, translucent X-Ray lid
+      // 0.41: Arriving at Security — lid stays fully solid until snapped into position
       {
-        u: 0.5,
+        u: 0.41,
+        px: mobile ? 0 : 1.85,
+        py: mobile ? 1.05 : 0.0,
+        pz: 0,
+        rx: 0.88,
+        ry: -0.32,
+        rz: 0.12,
+        scale: mobile ? 0.8 : 1.08,
+        explode: 0.02,
+        capSlide: 1,
+        lidOpacity: 1.0,
+        ledHex: 0xa78bfa,
+      },
+      // 0.47: Security X-Ray plateau start
+      {
+        u: 0.47,
         px: mobile ? 0 : 1.85,
         py: mobile ? 1.05 : 0.0,
         pz: 0,
@@ -737,22 +769,52 @@ export class DongleScene {
         scale: mobile ? 0.8 : 1.1,
         explode: 0.06,
         capSlide: 1,
-        lidOpacity: 0.24,
+        lidOpacity: 0.26,
         ledHex: 0xa78bfa,
+      },
+      // 0.56: Security X-Ray plateau end
+      {
+        u: 0.56,
+        px: mobile ? 0 : 1.85,
+        py: mobile ? 1.05 : 0.0,
+        pz: 0,
+        rx: 0.86,
+        ry: -0.36,
+        rz: 0.12,
+        scale: mobile ? 0.8 : 1.08,
+        explode: 0.08,
+        capSlide: 1,
+        lidOpacity: 0.26,
+        ledHex: 0xa78bfa,
+      },
+      // 0.62: Lid returns solid before exploding into parts
+      {
+        u: 0.62,
+        px: mobile ? 0 : 0.95,
+        py: mobile ? 0.7 : 0.0,
+        pz: 0,
+        rx: 0.72,
+        ry: -0.48,
+        rz: 0.13,
+        scale: mobile ? 0.7 : 0.96,
+        explode: 0.25,
+        capSlide: 1,
+        lidOpacity: 1.0,
+        ledHex: 0x38bdf8,
       },
       // 0.75: Build Your Own — Centered Exploded View (fits cleanly between outer callouts)
       {
         u: 0.75,
         px: 0,
-        py: mobile ? 0.28 : 0.08,
+        py: mobile ? 0.24 : -0.1,
         pz: 0,
         rx: 0.54,
         ry: -0.62,
         rz: 0.14,
-        scale: mobile ? 0.62 : 0.86,
+        scale: mobile ? 0.62 : 0.84,
         explode: 1.0,
         capSlide: 1.0,
-        lidOpacity: 0.96,
+        lidOpacity: 1.0,
         ledHex: 0x38bdf8,
       },
       // 1.00: Final Hub — calmly re-assembled low-center/right (clamped end pose)
@@ -877,20 +939,26 @@ export class DongleScene {
     this.curShellOpacity = THREE.MathUtils.lerp(this.curShellOpacity, target.shellOpacity, damp);
 
     // Apply multi-part exploded displacements along exact OpenSCAD axes
-    this.lidGroup.position.set(0, 0, this.curExplode * 16.5);
-    this.espGroup.position.set(0, 0, this.curExplode * 7.8);
-    this.couplerGroup.position.set(0, this.curExplode * 11.5, this.curExplode * 3.0);
-    this.capGroup.position.set(0, this.curCapSlide * 11.0 + this.curExplode * 19.0, 0);
-    this.screwsGroup.position.set(0, 0, this.curExplode * 25.0);
+    this.lidGroup.position.set(0, 0, this.curExplode * 19.5);
+    this.espGroup.position.set(0, 0, this.curExplode * 7.2);
+    this.couplerGroup.position.set(0, this.curExplode * 13.5, this.curExplode * 3.0);
+    this.capGroup.position.set(0, this.curCapSlide * 11.0 + this.curExplode * 20.5, 0);
+    this.screwsGroup.position.set(0, 0, this.curExplode * 28.0);
 
-    // Materials opacity / X-ray
-    const effectiveLidOp = this.curLidOpacity * this.curShellOpacity;
-    this.lidMat.opacity = effectiveLidOp;
-    this.lidMat.depthWrite = effectiveLidOp > 0.85;
-    this.bottomMat.opacity = this.curShellOpacity;
-    this.bottomMat.depthWrite = this.curShellOpacity > 0.85;
-    this.capMat.opacity = this.curShellOpacity;
-    this.capMat.depthWrite = this.curShellOpacity > 0.85;
+    // Materials opacity / X-ray (flip transparent flag only on threshold change to avoid depth popping)
+    const setMatOpacity = (mat: THREE.MeshStandardMaterial, op: number) => {
+      const clamped = Math.max(0, Math.min(1, op));
+      const wantTransparent = clamped < 0.99;
+      if (mat.transparent !== wantTransparent) {
+        mat.transparent = wantTransparent;
+        mat.depthWrite = !wantTransparent;
+        mat.needsUpdate = true;
+      }
+      mat.opacity = clamped;
+    };
+    setMatOpacity(this.lidMat, this.curLidOpacity * this.curShellOpacity);
+    setMatOpacity(this.bottomMat, this.curShellOpacity);
+    setMatOpacity(this.capMat, this.curShellOpacity);
 
     // LED color & breathing pulse
     this.targetLedColor.setHex(target.ledHex);

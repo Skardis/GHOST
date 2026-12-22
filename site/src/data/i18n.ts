@@ -84,6 +84,8 @@ export interface SiteStrings {
       docsTitle: string;
       docsDesc: string;
       docsBtn: string;
+      caseTitle: string;
+      caseDesc: string;
     };
   };
   callouts: {
@@ -177,13 +179,15 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       next: {
         eyebrow: 'Explore',
         title: 'Hands-on simulator & full engineering docs.',
-        body: 'Test every GHOST feature right in your browser before picking up a soldering iron, or dive into the binary protocol, flashing instructions, and self-hosting guides.',
+        body: 'Test every GHOST feature right in your browser before building, or dive into the firmware, protocol, and 3D case files.',
         guideTitle: 'Playable Interactive Guide',
-        guideDesc: '5 hands-on missions: Flash, SAS Pairing, Blind-Type, High-Res Scroll comparison, and live E2EE GHOST Link.',
+        guideDesc: '4 hands-on missions: Flash & Boot, SAS Pairing, Blind-Type, and live E2EE GHOST Link.',
         guideBtn: 'Launch Simulator',
         docsTitle: 'Technical Documentation',
-        docsDesc: 'BOM, 3D print tolerances, espflash commands, custom XKB layouts, ghost-proto, and Cloudflare/Rust relay deploy.',
+        docsDesc: 'BOM, 3D print tolerances, espflash commands, custom XKB layouts, ghost-proto, and relay deploy.',
         docsBtn: 'Browse Docs',
+        caseTitle: '3D Enclosure Files',
+        caseDesc: 'Download the calibrated STL ready for slicing or customize tolerances in OpenSCAD.',
       },
     },
     callouts: {
@@ -290,14 +294,16 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       },
       next: {
         eyebrow: 'Další krok',
-        title: 'Hraný simulátor i kompletní technická dokumentace.',
-        body: 'Projdi si všechny funkce GHOST přímo v prohlížeči dřív, než vezmeš do ruky šroubovák, nebo se ponoř do binárního protokolu, flashování a self-hostingu.',
+        title: 'Hraný simulátor i kompletní dokumentace.',
+        body: 'Projdi si funkce GHOST přímo v prohlížeči dřív, než začneš stavět, nebo si stáhni podklady pro 3D tisk a vlastní úpravy.',
         guideTitle: 'Interaktivní průvodce',
-        guideDesc: '5 praktických misí: Flash, SAS párování, slepé psaní, porovnání High-Res scrollu a živý E2EE GHOST Link.',
+        guideDesc: '4 praktické mise: Flash & Boot, SAS párování, slepé psaní a živý E2EE GHOST Link.',
         guideBtn: 'Spustit simulátor',
         docsTitle: 'Technická dokumentace',
         docsDesc: 'BOM, tolerance 3D tisku, příkazy espflash, vlastní layouty, ghost-proto a nasazení relay serveru.',
         docsBtn: 'Procházet dokumentaci',
+        caseTitle: '3D krabička ke stažení',
+        caseDesc: 'Hotové STL připravené do sliceru nebo úprava rozměrů a tolerancí v OpenSCADu.',
       },
     },
     callouts: {

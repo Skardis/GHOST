@@ -27,43 +27,67 @@ const appRoot = document.getElementById('app')!;
 const sceneCanvas = document.getElementById('scene-canvas') as HTMLCanvasElement;
 const calloutLayer = document.getElementById('callout-layer')!;
 
+const CALLOUT_COLORS: Record<ProjectedCallout['id'], string> = {
+  enclosure: '#38bdf8',
+  esp32: '#34d399',
+  coupler: '#f59e0b',
+  ledButtons: '#a78bfa',
+};
+
 // Build callout SVG + DOM once
 const calloutSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
 calloutSvg.classList.add('callout-svg');
 calloutLayer.appendChild(calloutSvg);
 
-const calloutIds: ProjectedCallout['id'][] = ['esp32', 'ledButtons', 'coupler', 'enclosure'];
+const calloutIds: ProjectedCallout['id'][] = ['enclosure', 'esp32', 'coupler', 'ledButtons'];
 const calloutEls: Record<ProjectedCallout['id'], HTMLDivElement> = {
-  esp32: document.createElement('div'),
-  ledButtons: document.createElement('div'),
-  coupler: document.createElement('div'),
   enclosure: document.createElement('div'),
+  esp32: document.createElement('div'),
+  coupler: document.createElement('div'),
+  ledButtons: document.createElement('div'),
 };
-const calloutLines: Record<ProjectedCallout['id'], SVGLineElement> = {
-  esp32: document.createElementNS('http://www.w3.org/2000/svg', 'line'),
-  ledButtons: document.createElementNS('http://www.w3.org/2000/svg', 'line'),
-  coupler: document.createElementNS('http://www.w3.org/2000/svg', 'line'),
-  enclosure: document.createElementNS('http://www.w3.org/2000/svg', 'line'),
+const calloutLines: Record<ProjectedCallout['id'], SVGPolylineElement> = {
+  enclosure: document.createElementNS('http://www.w3.org/2000/svg', 'polyline'),
+  esp32: document.createElementNS('http://www.w3.org/2000/svg', 'polyline'),
+  coupler: document.createElementNS('http://www.w3.org/2000/svg', 'polyline'),
+  ledButtons: document.createElementNS('http://www.w3.org/2000/svg', 'polyline'),
+};
+const calloutHalos: Record<ProjectedCallout['id'], SVGCircleElement> = {
+  enclosure: document.createElementNS('http://www.w3.org/2000/svg', 'circle'),
+  esp32: document.createElementNS('http://www.w3.org/2000/svg', 'circle'),
+  coupler: document.createElementNS('http://www.w3.org/2000/svg', 'circle'),
+  ledButtons: document.createElementNS('http://www.w3.org/2000/svg', 'circle'),
 };
 const calloutDots: Record<ProjectedCallout['id'], SVGCircleElement> = {
-  esp32: document.createElementNS('http://www.w3.org/2000/svg', 'circle'),
-  ledButtons: document.createElementNS('http://www.w3.org/2000/svg', 'circle'),
-  coupler: document.createElementNS('http://www.w3.org/2000/svg', 'circle'),
   enclosure: document.createElementNS('http://www.w3.org/2000/svg', 'circle'),
+  esp32: document.createElementNS('http://www.w3.org/2000/svg', 'circle'),
+  coupler: document.createElementNS('http://www.w3.org/2000/svg', 'circle'),
+  ledButtons: document.createElementNS('http://www.w3.org/2000/svg', 'circle'),
 };
 
 for (const id of calloutIds) {
-  calloutEls[id].className = 'callout-card';
+  const accent = CALLOUT_COLORS[id];
+  const isLeft = id === 'enclosure' || id === 'esp32';
+  calloutEls[id].className = `callout-card ${isLeft ? 'callout-left' : 'callout-right'}`;
+  calloutEls[id].style.setProperty('--callout-accent', accent);
   calloutEls[id].style.opacity = '0';
   calloutLayer.appendChild(calloutEls[id]);
 
-  calloutLines[id].setAttribute('stroke', 'rgba(56, 189, 248, 0.72)');
-  calloutLines[id].setAttribute('stroke-width', '1.5');
-  calloutLines[id].setAttribute('stroke-dasharray', '4 3');
+  calloutLines[id].setAttribute('fill', 'none');
+  calloutLines[id].setAttribute('stroke', accent);
+  calloutLines[id].setAttribute('stroke-width', '1.6');
+  calloutLines[id].setAttribute('stroke-opacity', '0.85');
   calloutSvg.appendChild(calloutLines[id]);
 
-  calloutDots[id].setAttribute('r', '4');
-  calloutDots[id].setAttribute('fill', '#38bdf8');
+  calloutHalos[id].setAttribute('r', '8.5');
+  calloutHalos[id].setAttribute('fill', accent);
+  calloutHalos[id].setAttribute('fill-opacity', '0.22');
+  calloutHalos[id].setAttribute('stroke', accent);
+  calloutHalos[id].setAttribute('stroke-width', '1.2');
+  calloutSvg.appendChild(calloutHalos[id]);
+
+  calloutDots[id].setAttribute('r', '3.5');
+  calloutDots[id].setAttribute('fill', accent);
   calloutSvg.appendChild(calloutDots[id]);
 }
 
@@ -71,8 +95,11 @@ function updateCalloutCopy(): void {
   const c = STRINGS[lang].callouts;
   for (const id of calloutIds) {
     calloutEls[id].innerHTML = `
-      <h4>${c[id].title}</h4>
-      <div class="callout-spec">${c[id].spec}</div>
+      <div class="callout-title-row">
+        <span class="callout-swatch" style="background:${CALLOUT_COLORS[id]}"></span>
+        <h4>${c[id].title}</h4>
+      </div>
+      <div class="callout-spec" style="color:${CALLOUT_COLORS[id]}">${c[id].spec}</div>
       <p>${c[id].desc}</p>
     `;
   }
@@ -93,33 +120,35 @@ function parseRoute(): { view: 'home' | 'guide' | 'docs'; slug: string } {
 
 function updateCalloutPositions(callouts: ProjectedCallout[], explodeAmount: number): void {
   const route = parseRoute();
-  const nearExplodeChapter = currentScrollU >= 0.62 && currentScrollU <= 0.88;
+  const nearExplodeChapter = currentScrollU >= 0.64 && currentScrollU <= 0.87;
   const showCallouts =
     route.view === 'home' &&
     !downloadModalOpen &&
     nearExplodeChapter &&
-    explodeAmount > 0.55 &&
+    explodeAmount > 0.58 &&
     window.innerWidth >= 1024;
 
-  const alpha = showCallouts ? Math.min(1, (explodeAmount - 0.55) / 0.35) : 0;
+  const alpha = showCallouts ? Math.min(1, (explodeAmount - 0.58) / 0.32) : 0;
   calloutLayer.style.display = alpha > 0.02 ? 'block' : 'none';
   if (alpha <= 0.02) return;
 
   const w = window.innerWidth;
   const h = window.innerHeight;
-  const cardW = 224;
-  const railX = Math.max(20, Math.min(44, w * 0.03));
+  const cardW = 228;
+  const railX = Math.max(20, Math.min(44, w * 0.032));
 
+  // Non-crossing quadrant mapping matching exact 3D layer heights
   const cardTargets: Record<ProjectedCallout['id'], { cx: number; cy: number; left: boolean }> = {
-    esp32: { cx: railX, cy: Math.max(130, h * 0.24), left: true },
-    enclosure: { cx: railX, cy: Math.min(h - 230, h * 0.56), left: true },
-    ledButtons: { cx: w - railX - cardW, cy: Math.max(130, h * 0.24), left: false },
-    coupler: { cx: w - railX - cardW, cy: Math.min(h - 230, h * 0.56), left: false },
+    enclosure: { cx: railX, cy: Math.max(158, h * 0.25), left: true },
+    esp32: { cx: railX, cy: Math.min(h - 210, h * 0.6), left: true },
+    coupler: { cx: w - railX - cardW, cy: Math.max(158, h * 0.25), left: false },
+    ledButtons: { cx: w - railX - cardW, cy: Math.min(h - 210, h * 0.6), left: false },
   };
 
   for (const pt of callouts) {
     const card = calloutEls[pt.id];
     const line = calloutLines[pt.id];
+    const halo = calloutHalos[pt.id];
     const dot = calloutDots[pt.id];
     const t = cardTargets[pt.id];
 
@@ -127,13 +156,17 @@ function updateCalloutPositions(callouts: ProjectedCallout[], explodeAmount: num
     card.style.top = `${t.cy}px`;
     card.style.opacity = `${pt.visible ? alpha : 0}`;
 
-    const lineX2 = t.left ? t.cx + cardW : t.cx;
-    const lineY2 = t.cy + 40;
-    line.setAttribute('x1', `${pt.x}`);
-    line.setAttribute('y1', `${pt.y}`);
-    line.setAttribute('x2', `${lineX2}`);
-    line.setAttribute('y2', `${lineY2}`);
+    // Crisp 2-segment elbow polyline: card edge -> horizontal stub -> target dot
+    const startX = t.left ? t.cx + cardW : t.cx;
+    const startY = t.cy + 42;
+    const elbowX = t.left ? startX + 30 : startX - 30;
+    const elbowY = startY;
+    line.setAttribute('points', `${startX},${startY} ${elbowX},${elbowY} ${pt.x},${pt.y}`);
     line.setAttribute('opacity', `${pt.visible ? alpha : 0}`);
+
+    halo.setAttribute('cx', `${pt.x}`);
+    halo.setAttribute('cy', `${pt.y}`);
+    halo.setAttribute('opacity', `${pt.visible ? alpha : 0}`);
 
     dot.setAttribute('cx', `${pt.x}`);
     dot.setAttribute('cy', `${pt.y}`);
@@ -178,7 +211,6 @@ function syncScrollToScene(): void {
   const route = parseRoute();
   if (route.view !== 'home') return;
   const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-  // Strictly clamp scrollY so rubber-band overscroll never pushes the 3D model off-pose
   const clampedY = Math.max(0, Math.min(maxScroll, window.scrollY));
   currentScrollU = clampedY / maxScroll;
   scene.setScrollTimeline(currentScrollU);
@@ -333,37 +365,40 @@ function renderHome(): string {
         </div>
       </section>
 
-      <!-- Chapter 3: Exploded Build View (open center for 3D dongle & outer callouts) -->
+      <!-- Chapter 3: Exploded Build View (anchored top title, clean open canvas, zero floating bar) -->
       <section class="chapter chapter-explode" data-chapter="3">
-        <div class="explode-header">
+        <div class="explode-header glass-panel">
           <div class="eyebrow">${s.chapters.build.eyebrow}</div>
           <h2>${s.chapters.build.title}</h2>
           <p>${s.chapters.build.body}</p>
         </div>
-        <div class="explode-actions glass-panel">
-          <a class="btn btn-primary btn-sm" href="/downloads/ghost-case.stl" download>${s.chapters.build.dlStl}</a>
-          <a class="btn btn-ghost btn-sm" href="/downloads/ghost-case.scad" download>${s.chapters.build.dlScad}</a>
-          <a class="btn btn-accent btn-sm" href="/docs/hardware" data-nav="/docs/hardware">${s.chapters.build.openDocs}</a>
-        </div>
       </section>
 
-      <!-- Chapter 4: Guide & Docs Hub -->
+      <!-- Chapter 4: Action Hub (Guide, Docs, 3D Case) -->
       <section class="chapter chapter-center" data-chapter="4">
-        <div style="max-width:680px">
+        <div class="hub-intro glass-panel">
           <div class="eyebrow">${s.chapters.next.eyebrow}</div>
-          <h2 style="font-size:clamp(26px,3.4vw,40px);margin:0 0 12px">${s.chapters.next.title}</h2>
-          <p style="color:var(--muted);margin:0">${s.chapters.next.body}</p>
+          <h2>${s.chapters.next.title}</h2>
+          <p>${s.chapters.next.body}</p>
         </div>
-        <div class="next-cards">
+        <div class="next-cards next-cards-3">
           <div class="next-card glass-panel">
             <h3>${s.chapters.next.guideTitle}</h3>
             <p>${s.chapters.next.guideDesc}</p>
-            <a class="btn btn-primary" href="/guide" data-nav="/guide">${s.chapters.next.guideBtn}</a>
+            <a class="btn btn-primary btn-sm" href="/guide" data-nav="/guide">${s.chapters.next.guideBtn}</a>
           </div>
           <div class="next-card glass-panel">
             <h3>${s.chapters.next.docsTitle}</h3>
             <p>${s.chapters.next.docsDesc}</p>
-            <a class="btn btn-ghost" href="/docs" data-nav="/docs">${s.chapters.next.docsBtn}</a>
+            <a class="btn btn-ghost btn-sm" href="/docs" data-nav="/docs">${s.chapters.next.docsBtn}</a>
+          </div>
+          <div class="next-card glass-panel">
+            <h3>${s.chapters.next.caseTitle}</h3>
+            <p>${s.chapters.next.caseDesc}</p>
+            <div class="btn-row">
+              <a class="btn btn-ghost btn-sm" href="/downloads/ghost-case.stl" download>${s.chapters.build.dlStl}</a>
+              <a class="btn btn-accent btn-sm" href="/docs/hardware" data-nav="/docs/hardware">${s.chapters.build.openDocs}</a>
+            </div>
           </div>
         </div>
       </section>

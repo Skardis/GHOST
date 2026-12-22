@@ -22,17 +22,13 @@ interface MissionState {
   layout: 'cz_qwertz' | 'us';
   typedText: string;
   pcBuffer: string;
-  // Mission 4: Scroll
-  scrollMode: 'hires' | 'classic';
-  scrollPos: number;
-  scrollEvents: number;
-  // Mission 5: GHOST Link E2EE
+  // Mission 4: GHOST Link E2EE
   linkSecret: string;
   linkCipher: string;
   linkDelivered: string;
 }
 
-const TOTAL_MISSIONS = 5;
+const TOTAL_MISSIONS = 4;
 
 function toFakeHex(text: string): string {
   const bytes = new TextEncoder().encode(text || 'secret');
@@ -69,9 +65,6 @@ export class InteractiveGuide {
     layout: 'cz_qwertz',
     typedText: '',
     pcBuffer: '',
-    scrollMode: 'hires',
-    scrollPos: 0,
-    scrollEvents: 0,
     linkSecret: 'Hunter2!2026',
     linkCipher: '',
     linkDelivered: '',
@@ -109,9 +102,6 @@ export class InteractiveGuide {
     } else if (idx === 2) {
       this.callbacks.onModeHint?.('assembled');
       this.callbacks.onLedColorChange?.(0x34d399);
-    } else if (idx === 3) {
-      this.callbacks.onModeHint?.('assembled');
-      this.callbacks.onLedColorChange?.(0x22d3ee);
     } else {
       this.callbacks.onModeHint?.('xray');
       this.callbacks.onLedColorChange?.(0xa78bfa);
@@ -123,8 +113,8 @@ export class InteractiveGuide {
     const cz = this.lang === 'cz';
     const pct = Math.round((this.state.completed.size / TOTAL_MISSIONS) * 100);
     const titles = cz
-      ? ['1. Flash & Boot', '2. BLE & SAS', '3. Slepé psaní', '4. 12× Scroll', '5. GHOST Link']
-      : ['1. Flash & Boot', '2. BLE & SAS', '3. Blind-Type', '4. 12× Scroll', '5. GHOST Link'];
+      ? ['1. Flash & Boot', '2. BLE & SAS', '3. Slepé psaní', '4. GHOST Link']
+      : ['1. Flash & Boot', '2. BLE & SAS', '3. Blind-Type', '4. GHOST Link'];
 
     this.root.innerHTML = `
       <div class="guide-shell">
@@ -171,8 +161,8 @@ export class InteractiveGuide {
             ${
               this.state.completed.size === TOTAL_MISSIONS
                 ? cz
-                  ? 'Všech 5 misí dokončeno. Můžeš pokračovat do Dokumentace nebo stáhnout aplikaci.'
-                  : 'All 5 missions completed. Ready for Docs or Downloads.'
+                  ? 'Všech 4 misí dokončeno. Můžeš pokračovat do Dokumentace nebo stáhnout aplikaci.'
+                  : 'All 4 missions completed. Ready for Docs or Downloads.'
                 : cz
                   ? 'Tip: sleduj barvu LED na 3D donglu v pozadí.'
                   : 'Tip: watch the 3D dongle LED react in the background.'
@@ -305,41 +295,10 @@ export class InteractiveGuide {
       `;
     }
 
-    if (s.active === 3) {
-      const modeName = s.scrollMode === 'hires'
-        ? (cz ? 'High-Res (12x)' : 'High-Res (12x)')
-        : (cz ? 'Klasické kolečko' : 'Classic Wheel');
-      const lines = Array.from({ length: 24 }, (_, i) =>
-        `<div class="scroll-row"><span>${String(i + 1).padStart(2, '0')}</span><span>${cz ? `Ukázkový řádek dokumentu — režim ${modeName}` : `Sample document line — ${modeName} mode`}</span></div>`,
-      ).join('');
-      return `
-        <div class="mission-grid">
-          <div>
-            <h2>${cz ? 'Mise 4: Porovnej klasické kolečko vs. High-Res scroll' : 'Mission 4: Compare Classic Wheel vs. High-Res Scroll'}</h2>
-            <p class="muted">${cz ? 'Scrolluj nebo táhni v ploše vpravo a přepínej režim. Klasické kolečko skáče po celých zubech, High-Res posouvá plynule po zlomcích.' : 'Scroll or drag inside the pad on the right and switch modes. Classic wheels jump in coarse notches; High-Res glides smoothly.'}</p>
-            <div class="btn-row">
-              <button class="chip ${s.scrollMode === 'hires' ? 'active' : ''}" data-scroll="hires">${cz ? 'High-Res (12x)' : 'High-Res (12x)'}</button>
-              <button class="chip ${s.scrollMode === 'classic' ? 'active' : ''}" data-scroll="classic">${cz ? 'Klasické kolečko' : 'Classic Wheel'}</button>
-            </div>
-            <div class="scroll-stats">
-              <div><small>${cz ? 'Pozice' : 'Offset'}</small><strong>${Math.round(s.scrollPos)} px</strong></div>
-              <div><small>${cz ? 'Události' : 'Events'}</small><strong>${s.scrollEvents}</strong></div>
-            </div>
-          </div>
-          <div class="sim-scroll-box" id="sim-scroll-pad">
-            <div class="sim-scroll-inner" style="transform: translateY(${-s.scrollPos}px); transition: transform ${s.scrollMode === 'hires' ? '0.04s linear' : '0.0s'};">
-              ${lines}
-            </div>
-            <div class="sim-scroll-hint">${cz ? 'Scrolluj kolečkem nebo tahem prstu' : 'Use mouse wheel or drag vertically'}</div>
-          </div>
-        </div>
-      `;
-    }
-
     return `
       <div class="mission-grid">
         <div>
-          <h2>${cz ? 'Mise 5: GHOST Link E2EE vzdálený tunel' : 'Mission 5: GHOST Link E2EE remote tunnel'}</h2>
+          <h2>${cz ? 'Mise 4: GHOST Link E2EE vzdálený tunel' : 'Mission 4: GHOST Link E2EE remote tunnel'}</h2>
           <p class="muted">${cz ? 'Napiš tajný údaj u Alice a pošli ho Bobovi. Relay server přeposílá pouze nečitelné bajty — rozšifruje je až Bobův telefon a odešle přes USB dongle.' : 'Send a secret from Alice to Bob. The relay server only sees opaque ciphertext — Bob’s phone decrypts it and blind-types through his USB dongle.'}</p>
           <div class="input-inline">
             <input id="sim-link-input" type="text" value="${escapeHtml(s.linkSecret)}" />
@@ -451,65 +410,7 @@ export class InteractiveGuide {
       this.render();
     });
 
-    // Mission 4
-    this.root.querySelectorAll<HTMLButtonElement>('[data-scroll]').forEach((b) => {
-      b.addEventListener('click', () => {
-        this.state.scrollMode = b.dataset.scroll === 'classic' ? 'classic' : 'hires';
-        this.render();
-      });
-    });
-    const scrollPad = this.root.querySelector<HTMLElement>('#sim-scroll-pad');
-    if (scrollPad) {
-      let dragging = false;
-      let lastY = 0;
-      const applyScroll = (deltaY: number) => {
-        const step =
-          this.state.scrollMode === 'hires'
-            ? deltaY * 0.65
-            : Math.sign(deltaY) * Math.max(1, Math.round(Math.abs(deltaY) / 48)) * 84;
-        const prevPos = this.state.scrollPos;
-        this.state.scrollPos = Math.max(0, Math.min(540, this.state.scrollPos + step));
-        if (this.state.scrollPos !== prevPos) {
-          this.state.scrollEvents += 1;
-        }
-        if (this.state.scrollEvents >= 3) {
-          this.completeMission(3);
-        }
-        const inner = scrollPad.querySelector<HTMLElement>('.sim-scroll-inner');
-        if (inner) inner.style.transform = `translateY(${-this.state.scrollPos}px)`;
-        const stats = this.root.querySelectorAll('.scroll-stats strong');
-        if (stats[0]) stats[0].textContent = `${Math.round(this.state.scrollPos)} px`;
-        if (stats[1]) stats[1].textContent = `${this.state.scrollEvents}`;
-      };
-      scrollPad.addEventListener(
-        'wheel',
-        (e) => {
-          e.preventDefault();
-          applyScroll(e.deltaY);
-        },
-        { passive: false },
-      );
-      scrollPad.addEventListener('pointerdown', (e) => {
-        dragging = true;
-        lastY = e.clientY;
-      });
-      scrollPad.addEventListener('pointermove', (e) => {
-        if (!dragging) return;
-        const dy = lastY - e.clientY;
-        lastY = e.clientY;
-        if (Math.abs(dy) >= (this.state.scrollMode === 'hires' ? 2 : 18)) {
-          applyScroll(dy);
-        }
-      });
-      scrollPad.addEventListener('pointerup', () => {
-        dragging = false;
-      });
-      scrollPad.addEventListener('pointerleave', () => {
-        dragging = false;
-      });
-    }
-
-    // Mission 5
+    // Mission 4 (GHOST Link)
     const linkInput = this.root.querySelector<HTMLInputElement>('#sim-link-input');
     linkInput?.addEventListener('input', () => {
       this.state.linkSecret = linkInput.value;
@@ -518,7 +419,7 @@ export class InteractiveGuide {
       const secret = this.state.linkSecret || 'Hunter2!2026';
       this.state.linkCipher = toFakeHex(secret);
       this.state.linkDelivered = secret;
-      this.completeMission(4);
+      this.completeMission(3);
       this.callbacks.onLedColorChange?.(0xa78bfa);
       this.render();
     });
