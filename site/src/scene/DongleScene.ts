@@ -870,7 +870,7 @@ export class DongleScene {
     this.disposables.push(bleGeo);
 
     this.bleRingsGroup.rotation.x = Math.PI / 2;
-    this.bleRingsGroup.position.y = -0.18;
+    this.bleRingsGroup.position.set(0, 0.03, 0);
     for (let i = 0; i < 3; i++) {
       const mat = new THREE.LineBasicMaterial({
         color: 0x38bdf8,
@@ -880,12 +880,12 @@ export class DongleScene {
         depthWrite: false,
       });
       const line = new THREE.LineLoop(bleGeo, mat);
-      line.renderOrder = 4;
+      line.renderOrder = 0;
       this.bleRingsGroup.add(line);
       this.bleRings.push({ line, mat });
       this.disposables.push(mat);
     }
-    this.worldRoot.add(this.bleRingsGroup);
+    this.backdropGroup.add(this.bleRingsGroup);
 
     // ── 2b. Security / X-Ray Segmented Chip Ring ──
     this.xrayRingGroup.position.set(0, (ESP_Y0 + ESP_Y1) / 2, ESP_FLOOR_Z + 2.6);
@@ -1515,9 +1515,14 @@ export class DongleScene {
     if (this.inspectMode === 'exploded' || this.inspectMode === 'xray') bleStrength = 0;
     this.bleRingsGroup.visible = bleStrength > 0.01;
     if (this.bleRingsGroup.visible) {
+      this.bleRingsGroup.position.set(
+        this.curPos.x,
+        0.03,
+        this.curPos.z - this.backdropGroup.position.z,
+      );
       for (let i = 0; i < this.bleRings.length; i++) {
         const phase = (t * 0.28 + i / this.bleRings.length) % 1;
-        const rScale = 1.35 + phase * 3.15;
+        const rScale = 0.75 + phase * 3.6;
         this.bleRings[i].line.scale.setScalar(rScale);
         this.bleRings[i].mat.color.copy(this.curLedColor);
         this.bleRings[i].mat.opacity =
