@@ -4,6 +4,16 @@ Open-source ESP32-S3 USB dongle written in `no_std` Rust with a Flutter companio
 
 Docs, 3D case view, and browser Web Flasher: [ghost.martinskarda.cz](https://ghost.martinskarda.cz) | [ghost.martinskarda.com](https://ghost.martinskarda.com)
 
+## Screenshots
+
+<p align="center">
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1_type.png" width="180" alt="Type tab with presets" />
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2_touchpad.png" width="180" alt="Touchpad and Hybrid mode" />
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3_media.png" width="180" alt="Media remote" />
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/5_vault.png" width="180" alt="Bitwarden / Vaultwarden Vault" />
+  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/7_updates.png" width="180" alt="OTA updates and settings" />
+</p>
+
 ## Features (v0.4.2)
 
 - **Keyboard (Batch & Live):** Types passwords and text using XKB layouts (`US`, `CZ`, `SK`, `DE`, `UK`, or custom JSON). Supports sticky modifiers (`Ctrl`, `Alt`, `Win`, `Shift`), arrows, nav keys, `F1-F12`, and Android Share Target (Share -> Type via GHOST).
