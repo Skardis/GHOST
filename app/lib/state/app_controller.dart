@@ -11,12 +11,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../bitwarden/bw_client.dart';
 import '../ble/ghost_ble_service.dart';
 import '../hid/keymap.dart';
+import '../keepass/kdbx_reader.dart';
+import '../keepass/keepass_client.dart';
 import '../link/link_controller.dart';
 import '../link/link_crypto.dart';
 import '../models/app_settings.dart';
 import '../models/fido_drive.dart';
 import '../models/ghost_device.dart';
 import '../models/led_config.dart';
+import '../models/macro_deck.dart';
 import '../models/macro_preset.dart';
 import '../models/vault_item.dart';
 import '../protocol/fido_backup.dart';
@@ -84,6 +87,11 @@ class AppController extends ChangeNotifier {
   static const _prefBwSelfSigned = 'bw_self_signed';
   static const _prefBwBiometric = 'ghost_bw_biometric';
   static const _prefBwEmail = 'ghost_bw_email';
+  static const _prefKpEnabled = 'ghost_kp_enabled';
+  static const _prefKpBiometric = 'ghost_kp_biometric';
+  static const _prefVaultSource = 'ghost_vault_source';
+  static const _prefKpFileName = 'ghost_kp_file_name';
+  static const _prefKpFilePath = 'ghost_kp_file_path';
   static const _prefLayoutId = 'default_layout';
   static const _prefEnabledLayouts = 'enabled_layout_ids';
   static const _prefCustomLayouts = 'custom_layouts_json';
@@ -117,6 +125,11 @@ class AppController extends ChangeNotifier {
   static const _prefProxUnlockConfirm = 'ghost_prox_unlock_confirm';
   static const _prefProxUnlockExpiryMins = 'ghost_prox_unlock_expiry_mins';
   static const _prefProxWakeBeforeUnlock = 'ghost_prox_wake_before_unlock';
+  static const _prefQuickTilePresetId = 'ghost_qs_preset_id';
+  static const _prefAirMouseSens = 'ghost_air_mouse_sens';
+  static const _prefDeckProfiles = 'ghost_deck_profiles_v1';
+  static const _prefActiveDeckProfileId = 'ghost_deck_active_profile_v1';
+  static const _prefAppLocale = 'ghost_app_locale';
   static const _securePresetsKey = 'ghost_macro_presets_v1';
   static const _secureGithubTokenKey = 'ghost_github_pat';
   static const _secureBwVaultKey = 'ghost_bw_vault_key_v1';
@@ -124,6 +137,7 @@ class AppController extends ChangeNotifier {
   static const _secureBwRefreshToken = 'ghost_bw_refresh_token_v1';
   static const _secureBwServerUrl = 'ghost_bw_server_url_v1';
   static const _secureBwSyncCache = 'ghost_bw_sync_cache_v1';
+  static const _secureKpCompositeKey = 'ghost_kp_composite_key_v1';
 
   String _savedBwEmail = '';
   String get savedBitwardenEmail => _savedBwEmail;
@@ -132,6 +146,30 @@ class AppController extends ChangeNotifier {
       _settings.bitwardenBiometricEnabled && _hasBiometricVaultSession;
   bool _vaultOfflineMode = false;
   bool get vaultOfflineMode => _vaultOfflineMode;
+
+  String _keepassFileName = '';
+  String get keepassFileName => _keepassFileName;
+  String? _keepassFilePath;
+  bool get hasKeepassFile =>
+      _keepassFilePath != null && _keepassFilePath!.isNotEmpty;
+  bool _hasBiometricKeepassSession = false;
+  bool get hasBiometricKeepassSession =>
+      _settings.keepassBiometricEnabled &&
+      hasKeepassFile &&
+      _hasBiometricKeepassSession;
+
+  List<DeckProfile> _deckProfiles = DeckDefaults.defaultProfiles();
+  List<DeckProfile> get deckProfiles => _deckProfiles;
+  String _activeDeckProfileId = 'default_general';
+  String get activeDeckProfileId => _activeDeckProfileId;
+  DeckProfile get activeDeckProfile {
+    return _deckProfiles.firstWhere(
+      (p) => p.id == _activeDeckProfileId,
+      orElse: () => _deckProfiles.first,
+    );
+  }
+
+  bool _airMouseActive = false;
 
   final ProximityEngine _proximityEngine = ProximityEngine();
   Timer? _proximityTimer;
@@ -155,6 +193,7 @@ class AppController extends ChangeNotifier {
 
   final GhostBleService ble;
   final BitwardenClient vault;
+  final KeepassClient keepass = KeepassClient();
   final FirmwareUpdateService firmwareUpdates;
   final WifiBridgeClient wifiBridge = WifiBridgeClient();
   late final LinkController link;
@@ -206,7 +245,7 @@ class AppController extends ChangeNotifier {
   String? _githubToken;
   bool get hasGithubToken => _githubToken != null && _githubToken!.isNotEmpty;
 
-  AppVersion _appVersion = const AppVersion(0, 4, 3);
+  AppVersion _appVersion = const AppVersion(0, 4, 4);
   AppVersion get appVersion => _appVersion;
   GitHubAppRelease? _latestAppRelease;
   GitHubAppRelease? get latestAppRelease => _latestAppRelease;
@@ -482,6 +521,11 @@ class AppController extends ChangeNotifier {
           prefs.getString(_prefBwUrl) ?? 'https://vault.bitwarden.com',
       allowSelfSignedCerts: prefs.getBool(_prefBwSelfSigned) ?? false,
       bitwardenBiometricEnabled: prefs.getBool(_prefBwBiometric) ?? false,
+      keepassEnabled: prefs.getBool(_prefKpEnabled) ?? false,
+      keepassBiometricEnabled: prefs.getBool(_prefKpBiometric) ?? false,
+      activeVaultSource: AppSettings.normalizeVaultSource(
+        prefs.getString(_prefVaultSource),
+      ),
       defaultLayoutId: defaultId,
       enabledLayoutIds: enabled,
       pressEnterAfterTyping: prefs.getBool(_prefPressEnter) ?? true,
@@ -530,7 +574,14 @@ class AppController extends ChangeNotifier {
           (prefs.getInt(_prefProxUnlockExpiryMins) ?? 30).clamp(0, 240),
       proximityWakeBeforeUnlock:
           prefs.getBool(_prefProxWakeBeforeUnlock) ?? true,
+      quickTilePresetId: prefs.getString(_prefQuickTilePresetId),
+      airMouseSensitivity:
+          (prefs.getDouble(_prefAirMouseSens) ?? 1.5).clamp(0.5, 4.0),
+      appLocaleCode: AppSettings.normalizeLocaleCode(
+        prefs.getString(_prefAppLocale),
+      ),
     );
+    _loadDeckProfiles(prefs);
     ProximityBridge.instance.onStopRequested = () {
       unawaited(updateSettings(_settings.copyWith(proximityEnabled: false)));
     };
@@ -567,6 +618,26 @@ class AppController extends ChangeNotifier {
           BitwardenClient.normalizeServerUrl(storedUrl) == currentUrl;
     } catch (_) {
       _hasBiometricVaultSession = false;
+    }
+    final kpPath = prefs.getString(_prefKpFilePath);
+    if (kpPath != null && kpPath.isNotEmpty && File(kpPath).existsSync()) {
+      _keepassFilePath = kpPath;
+      _keepassFileName = prefs.getString(_prefKpFileName) ?? 'database.kdbx';
+      try {
+        final storedKpKey = await _secureStorage.read(key: _secureKpCompositeKey);
+        _hasBiometricKeepassSession =
+            storedKpKey != null && storedKpKey.isNotEmpty;
+      } catch (_) {
+        _hasBiometricKeepassSession = false;
+      }
+    } else {
+      _keepassFilePath = null;
+      _keepassFileName = '';
+      _hasBiometricKeepassSession = false;
+      if (kpPath != null) {
+        await prefs.remove(_prefKpFilePath);
+        await prefs.remove(_prefKpFileName);
+      }
     }
     try {
       final token = await _secureStorage.read(key: _secureGithubTokenKey);
@@ -608,6 +679,11 @@ class AppController extends ChangeNotifier {
     final bwUrlChanged =
         BitwardenClient.normalizeServerUrl(_settings.bitwardenServerUrl) !=
             BitwardenClient.normalizeServerUrl(next.bitwardenServerUrl);
+    final disabledKeepass = _settings.keepassEnabled && !next.keepassEnabled;
+    final disabledKpBiometric =
+        _settings.keepassBiometricEnabled && !next.keepassBiometricEnabled;
+    final enabledKpBiometric =
+        !_settings.keepassBiometricEnabled && next.keepassBiometricEnabled;
     final preReleaseChanged =
         _settings.includePreReleases != next.includePreReleases;
     final mousePerfChanged =
@@ -639,6 +715,14 @@ class AppController extends ChangeNotifier {
       vault.lock();
       _vaultOfflineMode = false;
     }
+    if (disabledKeepass || disabledKpBiometric) {
+      unawaited(clearBiometricKeepassSession());
+    } else if (enabledKpBiometric && keepass.isUnlocked) {
+      unawaited(_saveBiometricKeepassSession());
+    }
+    if (disabledKeepass) {
+      keepass.lock();
+    }
     notifyListeners();
 
     final prefs = await SharedPreferences.getInstance();
@@ -646,6 +730,9 @@ class AppController extends ChangeNotifier {
     await prefs.setString(_prefBwUrl, _settings.bitwardenServerUrl);
     await prefs.setBool(_prefBwSelfSigned, _settings.allowSelfSignedCerts);
     await prefs.setBool(_prefBwBiometric, _settings.bitwardenBiometricEnabled);
+    await prefs.setBool(_prefKpEnabled, _settings.keepassEnabled);
+    await prefs.setBool(_prefKpBiometric, _settings.keepassBiometricEnabled);
+    await prefs.setString(_prefVaultSource, _settings.activeVaultSource);
     await prefs.setString(_prefLayoutId, _settings.defaultLayoutId);
     await prefs.setStringList(_prefEnabledLayouts, _settings.enabledLayoutIds);
     await prefs.setBool(_prefPressEnter, _settings.pressEnterAfterTyping);
@@ -698,6 +785,18 @@ class AppController extends ChangeNotifier {
       _prefProxWakeBeforeUnlock,
       _settings.proximityWakeBeforeUnlock,
     );
+    if (_settings.quickTilePresetId != null &&
+        _settings.quickTilePresetId!.isNotEmpty) {
+      await prefs.setString(
+        _prefQuickTilePresetId,
+        _settings.quickTilePresetId!,
+      );
+    } else {
+      await prefs.remove(_prefQuickTilePresetId);
+    }
+    await prefs.setDouble(_prefAirMouseSens, _settings.airMouseSensitivity);
+    await prefs.setString(_prefAppLocale, _settings.appLocaleCode);
+    unawaited(_syncQuickTilePreset());
 
     if (proximityChanged) {
       if (_settings.proximityEnabled) {
@@ -1432,22 +1531,23 @@ class AppController extends ChangeNotifier {
   }
 
   void onTouchpadForegroundChanged(bool foregroundActive) {
-    if (!_touchpadTabActive) return;
+    if (!_touchpadTabActive && !_airMouseActive) return;
     unawaited(_syncMousePerformance(forceLowLatency: foregroundActive));
   }
 
-  void syncTouchpadTabActive(bool active) {
-    _touchpadTabActive = active;
-    if (!active) {
+  void setAirMouseActive(bool active) {
+    if (_airMouseActive == active) return;
+    _airMouseActive = active;
+    final wantMouse = _touchpadTabActive || _airMouseActive;
+    if (!wantMouse) {
       unawaited(_syncMousePerformance(forceLowLatency: false));
     } else if (ble.isAnyAuthenticated) {
       unawaited(_syncMousePerformance(forceLowLatency: true));
     }
-
     _mouseSyncTimer?.cancel();
-    _mouseSyncTimer = Timer(const Duration(milliseconds: 250), () {
+    _mouseSyncTimer = Timer(const Duration(milliseconds: 120), () {
       _mouseSyncTimer = null;
-      if (active) {
+      if (_touchpadTabActive || _airMouseActive) {
         if (ble.isAnyAuthenticated) {
           unawaited(setUsbMouseEnabled(true));
         }
@@ -1457,6 +1557,190 @@ class AppController extends ChangeNotifier {
         }
       }
     });
+  }
+
+  void syncTouchpadTabActive(bool active) {
+    _touchpadTabActive = active;
+    final wantMouse = _touchpadTabActive || _airMouseActive;
+    if (!wantMouse) {
+      unawaited(_syncMousePerformance(forceLowLatency: false));
+    } else if (ble.isAnyAuthenticated) {
+      unawaited(_syncMousePerformance(forceLowLatency: true));
+    }
+
+    _mouseSyncTimer?.cancel();
+    _mouseSyncTimer = Timer(const Duration(milliseconds: 250), () {
+      _mouseSyncTimer = null;
+      if (_touchpadTabActive || _airMouseActive) {
+        if (ble.isAnyAuthenticated) {
+          unawaited(setUsbMouseEnabled(true));
+        }
+      } else {
+        if (!_jigglerEnabled && _usbMouseEnabled) {
+          unawaited(setUsbMouseEnabled(false));
+        }
+      }
+    });
+  }
+
+  Future<void> _syncQuickTilePreset() async {
+    final targetId = _settings.quickTilePresetId;
+    if (targetId == null || targetId.isEmpty) {
+      await WidgetBridge.instance.syncQuickTilePreset(null);
+      return;
+    }
+    final match = _presets.where((p) => p.id == targetId);
+    if (match.isEmpty) {
+      _settings = _settings.copyWith(clearQuickTilePresetId: true);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_prefQuickTilePresetId);
+      await WidgetBridge.instance.syncQuickTilePreset(null);
+      return;
+    }
+    await WidgetBridge.instance.syncQuickTilePreset(match.first);
+  }
+
+  Future<bool> requestAddQuickTile() {
+    final targetId = _settings.quickTilePresetId;
+    MacroPreset? match;
+    if (targetId != null && targetId.isNotEmpty) {
+      final list = _presets.where((p) => p.id == targetId);
+      if (list.isNotEmpty) match = list.first;
+    }
+    return WidgetBridge.instance.requestAddQuickTile(match);
+  }
+
+  void _loadDeckProfiles(SharedPreferences prefs) {
+    try {
+      final raw = prefs.getString(_prefDeckProfiles);
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw) as List<dynamic>;
+        final parsed = decoded
+            .whereType<Map<String, dynamic>>()
+            .map(DeckProfile.fromJson)
+            .toList();
+        if (parsed.isNotEmpty) {
+          _deckProfiles = parsed;
+        }
+      }
+    } catch (_) {
+      _deckProfiles = DeckDefaults.defaultProfiles();
+    }
+    final savedActive = prefs.getString(_prefActiveDeckProfileId);
+    if (savedActive != null && _deckProfiles.any((p) => p.id == savedActive)) {
+      _activeDeckProfileId = savedActive;
+    } else {
+      _activeDeckProfileId = _deckProfiles.first.id;
+    }
+  }
+
+  Future<void> _saveDeckProfiles() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _prefDeckProfiles,
+      jsonEncode(_deckProfiles.map((p) => p.toJson()).toList()),
+    );
+    await prefs.setString(_prefActiveDeckProfileId, _activeDeckProfileId);
+    notifyListeners();
+  }
+
+  Future<void> selectDeckProfile(String id) async {
+    if (!_deckProfiles.any((p) => p.id == id)) return;
+    _activeDeckProfileId = id;
+    await _saveDeckProfiles();
+  }
+
+  Future<void> addDeckProfile(String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return;
+    final id = 'deck_${DateTime.now().microsecondsSinceEpoch}';
+    _deckProfiles = [
+      ..._deckProfiles,
+      DeckProfile(id: id, name: trimmed, tiles: const []),
+    ];
+    _activeDeckProfileId = id;
+    await _saveDeckProfiles();
+  }
+
+  Future<void> renameDeckProfile(String id, String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return;
+    _deckProfiles = _deckProfiles
+        .map((p) => p.id == id ? p.copyWith(name: trimmed) : p)
+        .toList();
+    await _saveDeckProfiles();
+  }
+
+  Future<void> deleteDeckProfile(String id) async {
+    if (_deckProfiles.length <= 1) return;
+    _deckProfiles = _deckProfiles.where((p) => p.id != id).toList();
+    if (!_deckProfiles.any((p) => p.id == _activeDeckProfileId)) {
+      _activeDeckProfileId = _deckProfiles.first.id;
+    }
+    await _saveDeckProfiles();
+  }
+
+  Future<void> addOrUpdateDeckTile(String profileId, DeckTile tile) async {
+    _deckProfiles = _deckProfiles.map((p) {
+      if (p.id != profileId) return p;
+      final idx = p.tiles.indexWhere((t) => t.id == tile.id);
+      final nextTiles = List<DeckTile>.from(p.tiles);
+      if (idx >= 0) {
+        nextTiles[idx] = tile;
+      } else {
+        nextTiles.add(tile);
+      }
+      return p.copyWith(tiles: nextTiles);
+    }).toList();
+    await _saveDeckProfiles();
+  }
+
+  Future<void> deleteDeckTile(String profileId, String tileId) async {
+    _deckProfiles = _deckProfiles.map((p) {
+      if (p.id != profileId) return p;
+      return p.copyWith(
+        tiles: p.tiles.where((t) => t.id != tileId).toList(),
+      );
+    }).toList();
+    await _saveDeckProfiles();
+  }
+
+  Future<void> moveDeckTile(String profileId, int oldIndex, int newIndex) async {
+    _deckProfiles = _deckProfiles.map((p) {
+      if (p.id != profileId) return p;
+      if (oldIndex < 0 ||
+          newIndex < 0 ||
+          oldIndex >= p.tiles.length ||
+          newIndex >= p.tiles.length) {
+        return p;
+      }
+      final nextTiles = List<DeckTile>.from(p.tiles);
+      final item = nextTiles.removeAt(oldIndex);
+      nextTiles.insert(newIndex, item);
+      return p.copyWith(tiles: nextTiles);
+    }).toList();
+    await _saveDeckProfiles();
+  }
+
+  Future<String> executeDeckTile(DeckTile tile) async {
+    switch (tile.actionType) {
+      case DeckActionType.preset:
+        final pid = tile.presetId;
+        if (pid == null || pid.isEmpty) {
+          return '${tile.name}: No preset assigned';
+        }
+        return runPresetById(pid);
+      case DeckActionType.shortcut:
+        await sendRawKeystroke(tile.modifier, tile.keycode);
+        return tile.name;
+      case DeckActionType.consumer:
+        final res = await sendConsumerKey(tile.consumerUsage);
+        final failed = res.where((r) => !r.ok).toList();
+        if (failed.isNotEmpty) {
+          return failed.first.error ?? 'USB HID not ready';
+        }
+        return tile.name;
+    }
   }
 
   Future<void> loadPresets() async {
@@ -1474,6 +1758,7 @@ class AppController extends ChangeNotifier {
       _presets = const [];
     }
     await WidgetBridge.instance.syncPresets(_presets);
+    await _syncQuickTilePreset();
   }
 
   Future<void> _savePresetsAndSyncWidget() async {
@@ -1482,6 +1767,7 @@ class AppController extends ChangeNotifier {
       value: jsonEncode(_presets.map((p) => p.toJson()).toList()),
     );
     await WidgetBridge.instance.syncPresets(_presets);
+    await _syncQuickTilePreset();
     notifyListeners();
   }
 
@@ -1830,6 +2116,51 @@ class AppController extends ChangeNotifier {
   Future<GhostAck> clearDiagLog([String? deviceId]) {
     final id = deviceId ?? _primaryTargetId();
     return ble.clearDiagLog(id);
+  }
+
+  UsbIdentityConfig? _lastUsbIdentity;
+  UsbIdentityConfig? get lastUsbIdentity => _lastUsbIdentity;
+
+  Future<({List<DonglePairedPhone> phones, int maxSlots})>
+      listDonglePairedPhones([String? deviceId]) {
+    final id = deviceId ?? _primaryTargetId();
+    return ble.listDonglePairedPhones(id);
+  }
+
+  Future<GhostAck> renameDonglePairedPhone(
+    Uint8List keyId,
+    String name, [
+    String? deviceId,
+  ]) {
+    final id = deviceId ?? _primaryTargetId();
+    return ble.renameDonglePairedPhone(id, keyId, name);
+  }
+
+  Future<GhostAck> deleteDonglePairedPhone(
+    Uint8List keyId, [
+    String? deviceId,
+  ]) {
+    final id = deviceId ?? _primaryTargetId();
+    return ble.deleteDonglePairedPhone(id, keyId);
+  }
+
+  Future<UsbIdentityConfig> getUsbIdentity([String? deviceId]) async {
+    final id = deviceId ?? _primaryTargetId();
+    final cfg = await ble.getUsbIdentity(id);
+    _lastUsbIdentity = cfg;
+    notifyListeners();
+    return cfg;
+  }
+
+  Future<UsbIdentityConfig> setUsbIdentity(
+    UsbIdentityConfig cfg, [
+    String? deviceId,
+  ]) async {
+    final id = deviceId ?? _primaryTargetId();
+    final updated = await ble.setUsbIdentity(id, cfg);
+    _lastUsbIdentity = updated;
+    notifyListeners();
+    return updated;
   }
 
   Future<void> uploadFirmwareOta(
@@ -2356,6 +2687,148 @@ class AppController extends ChangeNotifier {
     }
     notifyListeners();
     return items;
+  }
+
+  Future<void> _saveBiometricKeepassSession() async {
+    final keyB64 = keepass.exportCompositeKeyBase64();
+    if (keyB64 == null || keyB64.isEmpty || !hasKeepassFile) return;
+    try {
+      await _secureStorage.write(key: _secureKpCompositeKey, value: keyB64);
+      _hasBiometricKeepassSession = true;
+    } catch (_) {
+      // Keep running in RAM even if Keystore write fails.
+    }
+  }
+
+  Future<void> clearBiometricKeepassSession() async {
+    _hasBiometricKeepassSession = false;
+    try {
+      await _secureStorage.delete(key: _secureKpCompositeKey);
+    } catch (_) {
+      // Ignore secure storage cleanup errors.
+    }
+    notifyListeners();
+  }
+
+  Future<bool> importKeepassFile() async {
+    final picked = await NativeBridge.pickFile();
+    if (picked == null) return false;
+    if (!KdbxReader.isValidKdbxHeader(picked.bytes)) {
+      throw const FormatException(
+        'Selected file is not a valid KeePass (.kdbx) v3/v4 database.',
+      );
+    }
+    final filesDir = await NativeBridge.getAppFilesDir();
+    if (filesDir == null || filesDir.isEmpty) {
+      throw StateError('App storage directory is unavailable.');
+    }
+    final dest = File('$filesDir/keepass_vault.kdbx');
+    await dest.writeAsBytes(picked.bytes, flush: true);
+
+    keepass.lock();
+    await clearBiometricKeepassSession();
+    _keepassFilePath = dest.path;
+    _keepassFileName = picked.name.trim().isNotEmpty ? picked.name.trim() : 'database.kdbx';
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefKpFilePath, dest.path);
+    await prefs.setString(_prefKpFileName, _keepassFileName);
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> removeKeepassFile() async {
+    final path = _keepassFilePath;
+    if (path != null && path.isNotEmpty) {
+      try {
+        final f = File(path);
+        if (await f.exists()) await f.delete();
+      } catch (_) {
+        // Ignore deletion error.
+      }
+    }
+    keepass.lock();
+    await clearBiometricKeepassSession();
+    _keepassFilePath = null;
+    _keepassFileName = '';
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_prefKpFilePath);
+    await prefs.remove(_prefKpFileName);
+    notifyListeners();
+  }
+
+  Future<void> unlockKeepass({
+    required String password,
+    Uint8List? keyFileBytes,
+    bool? enableBiometric,
+  }) async {
+    final path = _keepassFilePath;
+    if (path == null || path.isEmpty) {
+      throw StateError('No KeePass database imported yet.');
+    }
+    final bytes = await File(path).readAsBytes();
+    await keepass.unlockWithCredentials(
+      kdbxBytes: bytes,
+      password: password,
+      keyFileBytes: keyFileBytes,
+    );
+    if (enableBiometric == true && !_settings.keepassBiometricEnabled) {
+      _settings = _settings.copyWith(keepassBiometricEnabled: true);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefKpBiometric, true);
+    }
+    if (_settings.keepassBiometricEnabled) {
+      await _saveBiometricKeepassSession();
+    }
+    notifyListeners();
+  }
+
+  Future<bool> unlockKeepassWithBiometrics() async {
+    if (!hasBiometricKeepassSession) return false;
+    final path = _keepassFilePath;
+    if (path == null || path.isEmpty) {
+      await clearBiometricKeepassSession();
+      return false;
+    }
+    final ok = await BiometricService.instance.authenticate(
+      reason: 'Unlock KeePass Vault',
+    );
+    if (!ok) return false;
+
+    String? keyB64;
+    try {
+      keyB64 = await _secureStorage.read(key: _secureKpCompositeKey);
+    } catch (_) {
+      keyB64 = null;
+    }
+    if (keyB64 == null || keyB64.isEmpty) {
+      await clearBiometricKeepassSession();
+      throw KdbxInvalidCredentialsException(
+        'Biometric key is missing. Please unlock with your Master Password.',
+      );
+    }
+
+    final bytes = await File(path).readAsBytes();
+    try {
+      await keepass.unlockWithCompositeKey(
+        kdbxBytes: bytes,
+        compositeKeyBase64: keyB64,
+      );
+      notifyListeners();
+      return true;
+    } on KdbxInvalidCredentialsException {
+      await clearBiometricKeepassSession();
+      rethrow;
+    }
+  }
+
+  void lockKeepass() {
+    keepass.lock();
+    notifyListeners();
+  }
+
+  Future<void> signOutKeepass() async {
+    keepass.lock();
+    await clearBiometricKeepassSession();
   }
 
   ({

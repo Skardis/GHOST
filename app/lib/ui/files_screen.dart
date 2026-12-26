@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n/ghost_l10n.dart';
 import '../main.dart';
 import '../models/fido_drive.dart';
 import '../services/native_bridge.dart';
@@ -171,9 +172,9 @@ class _FilesScreenState extends State<FilesScreen> {
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
-            const Text(
-              'USB Drive Mode',
-              style: TextStyle(
+            Text(
+              context.l10n.t('files_title'),
+              style: const TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
                 color: GhostColors.textSecondary,
@@ -191,19 +192,19 @@ class _FilesScreenState extends State<FilesScreen> {
               child: Row(
                 children: [
                   _DriveModeButton(
-                    label: 'Off',
+                    label: context.l10n.t('files_mode_off'),
                     selected: currentMode == DriveMode.off,
                     onTap: busy ? null : () => _switchMode(DriveMode.off),
                   ),
                   _DriveModeButton(
-                    label: 'Internal 1.25MB',
+                    label: '${context.l10n.t('files_mode_internal')} 1.25MB',
                     selected: currentMode == DriveMode.internalFlash,
                     onTap: busy
                         ? null
                         : () => _switchMode(DriveMode.internalFlash),
                   ),
                   _DriveModeButton(
-                    label: 'Wi-Fi [BETA]',
+                    label: '${context.l10n.t('files_mode_wifi')} [BETA]',
                     selected: false,
                     disabled: true,
                     onTap: () {
@@ -357,7 +358,7 @@ class _FilesScreenState extends State<FilesScreen> {
                   ),
                   const Spacer(),
                   IconButton(
-                    tooltip: 'Refresh',
+                    tooltip: context.l10n.t('action_refresh'),
                     onPressed: busy ? null : _refreshFiles,
                     icon: const Icon(Icons.refresh_rounded, size: 19),
                   ),
@@ -435,7 +436,7 @@ class _FilesScreenState extends State<FilesScreen> {
                                 onPressed: () => _downloadToPhone(entry),
                               ),
                             IconButton(
-                              tooltip: 'Delete',
+                              tooltip: context.l10n.t('action_delete'),
                               icon: const Icon(
                                 Icons.delete_outline_rounded,
                                 color: GhostColors.danger,

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/material.dart';
 
+import '../l10n/ghost_l10n.dart';
 import '../main.dart';
 import '../models/fido_drive.dart';
 import '../services/firmware_update_service.dart';
@@ -588,7 +589,7 @@ class _OtaScreenState extends State<OtaScreen> {
 
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Firmware Update (OTA)'),
+            title: Text(context.l10n.t('ota_title')),
             actions: [
               IconButton(
                 tooltip: 'Refresh',

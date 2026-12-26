@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../hid/keymap.dart';
+import '../l10n/ghost_l10n.dart';
 import '../main.dart';
 import '../models/ghost_device.dart';
 import '../state/app_controller.dart';
@@ -384,13 +385,13 @@ class _SendScreenState extends State<SendScreen> {
           child: Row(
             children: [
               _TypeModeTab(
-                label: 'Batch',
+                label: context.l10n.t('type_mode_batch'),
                 icon: Icons.text_fields_rounded,
                 selected: _mode == _TypeMode.batch,
                 onTap: () => setState(() => _mode = _TypeMode.batch),
               ),
               _TypeModeTab(
-                label: 'Live',
+                label: context.l10n.t('type_mode_live'),
                 icon: Icons.keyboard_rounded,
                 selected: _mode == _TypeMode.live,
                 onTap: () {
@@ -417,7 +418,7 @@ class _SendScreenState extends State<SendScreen> {
             maxLines: 1,
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
-              labelText: 'Password or text',
+              labelText: context.l10n.t('type_field_label'),
               hintText: 'Paste, type, or use OS Autofill',
               suffixIcon: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -434,7 +435,7 @@ class _SendScreenState extends State<SendScreen> {
                   ),
                   if (_textCtrl.text.isNotEmpty)
                     IconButton(
-                      tooltip: 'Clear',
+                      tooltip: context.l10n.t('action_clear'),
                       icon: const Icon(Icons.close_rounded, size: 20),
                       onPressed: () => setState(() => _textCtrl.clear()),
                     ),
@@ -483,7 +484,7 @@ class _SendScreenState extends State<SendScreen> {
               side: const BorderSide(color: GhostColors.danger),
             ),
             icon: const Icon(Icons.stop_rounded, size: 18),
-            label: const Text('Abort'),
+            label: Text(context.l10n.t('action_abort')),
           ),
         ],
         if (ctrl.lastStatusMessage != null) ...[
@@ -500,9 +501,9 @@ class _SendScreenState extends State<SendScreen> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
-              'Quick Presets',
-              style: TextStyle(
+            Text(
+              context.l10n.t('type_btn_presets'),
+              style: const TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
                 color: GhostColors.textSecondary,
@@ -661,7 +662,7 @@ class _SendScreenState extends State<SendScreen> {
         decoration: InputDecoration(
           labelText: 'Live Keyboard',
           hintText: hasTargets
-              ? 'Each keystroke is sent immediately'
+              ? context.l10n.t('type_live_hint')
               : 'Connect a dongle first',
           helperText: 'Tap modifier once to latch, twice to lock',
           suffixIcon: IconButton(

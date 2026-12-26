@@ -88,6 +88,17 @@ pub fn derive_pairing_material(
     (sas_code, SecretKey32(psk))
 }
 
+/// Computes a deterministic 8-byte key identifier for Multi-Phone slot lookup.
+pub fn compute_key_id(pairing_key: &[u8; 32]) -> [u8; 8] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"GHOST-KEYID-v1");
+    hasher.update(pairing_key);
+    let digest: [u8; 32] = hasher.finalize().into();
+    let mut id = [0u8; 8];
+    id.copy_from_slice(&digest[..8]);
+    id
+}
+
 /// Computes handshake transcript hash:
 /// SHA256("GHOST-v1" || c_pk || c_nonce || s_pk || s_nonce)
 pub fn compute_transcript(

@@ -2,11 +2,17 @@ package dev.ghost.ghost_app
 
 import android.Manifest
 import android.app.Activity
+import android.app.StatusBarManager
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -24,6 +30,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -37,6 +44,8 @@ class MainActivity : FlutterFragmentActivity() {
         private const val NETWORK_CHANNEL = "dev.ghost.ghost_app/network"
         private const val PROXIMITY_CHANNEL = "dev.ghost.ghost_app/proximity"
         private const val LINK_CHANNEL = "dev.ghost.ghost_app/link"
+        private const val GYRO_CTRL_CHANNEL = "dev.ghost.ghost_app/gyro_ctrl"
+        private const val GYRO_STREAM_CHANNEL = "dev.ghost.ghost_app/gyro_stream"
         private const val REQ_PICK_FILE = 4101
         private const val REQ_SAVE_FILE = 4102
         private const val REQ_POST_NOTIFICATIONS = 4103
@@ -69,6 +78,9 @@ class MainActivity : FlutterFragmentActivity() {
     private var pendingWifiReplied: AtomicBoolean? = null
     private var pendingFileResult: MethodChannel.Result? = null
     private var pendingSaveBytes: ByteArray? = null
+    private var gyroSensorManager: SensorManager? = null
+    private var gyroListener: SensorEventListener? = null
+    private var lastGyroTimestampNs: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -126,6 +138,7 @@ class MainActivity : FlutterFragmentActivity() {
         }
         internetNetworkCallback = null
         networkMethodChannel = null
+        stopGyroStream()
         disconnectWifiInternal()
         super.onDestroy()
     }
@@ -162,6 +175,55 @@ class MainActivity : FlutterFragmentActivity() {
                             val provider = ComponentName(this, GhostWidgetProvider::class.java)
                             val ok = manager.requestPinAppWidget(provider, null, null)
                             result.success(ok)
+                            return@setMethodCallHandler
+                        }
+                    }
+                    result.success(false)
+                }
+
+                "setQuickTilePreset" -> {
+                    val presetId = call.argument<String>("presetId")?.trim()
+                    val presetName = call.argument<String>("presetName")?.trim()
+                    val iconKey = call.argument<String>("iconKey")?.trim() ?: "bolt"
+                    val prefs = getSharedPreferences(
+                        GhostWidgetProvider.PREFS_NAME,
+                        Context.MODE_PRIVATE
+                    )
+                    val editor = prefs.edit()
+                    if (presetId.isNullOrEmpty()) {
+                        editor.remove(GhostQuickTileService.KEY_QS_PRESET_ID)
+                        editor.remove(GhostQuickTileService.KEY_QS_PRESET_NAME)
+                        editor.remove(GhostQuickTileService.KEY_QS_PRESET_ICON)
+                    } else {
+                        editor.putString(GhostQuickTileService.KEY_QS_PRESET_ID, presetId)
+                        editor.putString(
+                            GhostQuickTileService.KEY_QS_PRESET_NAME,
+                            if (!presetName.isNullOrEmpty()) presetName else "GHOST Preset"
+                        )
+                        editor.putString(GhostQuickTileService.KEY_QS_PRESET_ICON, iconKey)
+                    }
+                    editor.apply()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        GhostQuickTileService.requestTileRefresh(this)
+                    }
+                    result.success(null)
+                }
+
+                "requestAddQuickTile" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val label = call.argument<String>("presetName")?.trim()
+                            ?.takeIf { it.isNotEmpty() } ?: "GHOST Preset"
+                        val iconKey = call.argument<String>("iconKey")?.trim() ?: "bolt"
+                        val iconRes = GhostWidgetProvider.iconResForKey(iconKey)
+                        val sbm = getSystemService(StatusBarManager::class.java)
+                        if (sbm != null) {
+                            sbm.requestAddTileService(
+                                ComponentName(this, GhostQuickTileService::class.java),
+                                label,
+                                Icon.createWithResource(this, iconRes),
+                                mainExecutor
+                            ) { _ -> }
+                            result.success(true)
                             return@setMethodCallHandler
                         }
                     }
@@ -498,6 +560,73 @@ class MainActivity : FlutterFragmentActivity() {
         }
         linkMethodChannel = lChannel
         activeLinkChannel = lChannel
+
+        // 8. Gyroscope Air Mouse channels
+        MethodChannel(messenger, GYRO_CTRL_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "hasGyroscope" -> {
+                    val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+                    val sensor = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+                        ?: sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED)
+                    result.success(sensor != null)
+                }
+
+                else -> result.notImplemented()
+            }
+        }
+
+        EventChannel(messenger, GYRO_STREAM_CHANNEL).setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    startGyroStream(events)
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    stopGyroStream()
+                }
+            }
+        )
+    }
+
+    private fun startGyroStream(events: EventChannel.EventSink?) {
+        stopGyroStream()
+        if (events == null) return
+        val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+        val sensor = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+            ?: sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED)
+            ?: return
+        gyroSensorManager = sm
+        lastGyroTimestampNs = 0L
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val ts = event.timestamp
+                val prev = lastGyroTimestampNs
+                lastGyroTimestampNs = ts
+                val dt = if (prev == 0L) {
+                    0.02
+                } else {
+                    ((ts - prev) / 1_000_000_000.0).coerceIn(0.001, 0.1)
+                }
+                val gx = event.values.getOrNull(0)?.toDouble() ?: 0.0
+                val gy = event.values.getOrNull(1)?.toDouble() ?: 0.0
+                val gz = event.values.getOrNull(2)?.toDouble() ?: 0.0
+                events.success(listOf(gx, gy, gz, dt))
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        gyroListener = listener
+        sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
+    }
+
+    private fun stopGyroStream() {
+        val listener = gyroListener
+        if (listener != null) {
+            gyroSensorManager?.unregisterListener(listener)
+        }
+        gyroListener = null
+        gyroSensorManager = null
+        lastGyroTimestampNs = 0L
     }
 
     override fun onRequestPermissionsResult(

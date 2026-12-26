@@ -10,14 +10,16 @@ use embassy_sync::{
 use embassy_time::{with_timeout, Duration, Timer};
 use embassy_usb::{
     class::hid::{
-        Config as HidConfig, HidBootProtocol, HidReaderWriter, HidSubclass, HidWriter, ReportId,
-        RequestHandler, State as HidState,
+        Config as HidConfig, HidBootProtocol, HidReader, HidReaderWriter, HidSubclass, HidWriter,
+        ReportId, RequestHandler, State as HidState,
     },
     control::OutResponse,
     Builder, Config as UsbConfig, Handler,
 };
 use esp_hal::usb::otg::{embassy_usb_device::Driver as UsbDriver, Usb};
-use ghost_proto::command::{DriveMode, MouseReport, MAX_KEYSTROKES, PAUSE_MODIFIER};
+use ghost_proto::command::{
+    DriveMode, MouseReport, UsbIdentityConfig, UsbProfile, MAX_KEYSTROKES, PAUSE_MODIFIER,
+};
 use zeroize::Zeroize;
 
 use crate::{
@@ -192,6 +194,28 @@ pub static BLE_CONNECTED: AtomicBool = AtomicBool::new(false);
 pub static JIGGLER_ENABLED: AtomicBool = AtomicBool::new(false);
 pub static JIGGLER_INTERVAL_SECS: AtomicU8 = AtomicU8::new(30);
 pub static JIGGLER_WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+pub static USB_STEALTH_PROFILE: AtomicU8 = AtomicU8::new(0);
+pub static USB_STEALTH_HIDE_FIDO: AtomicBool = AtomicBool::new(false);
+
+pub fn get_usb_identity_runtime() -> UsbIdentityConfig {
+    UsbIdentityConfig {
+        profile: UsbProfile::from_u8(USB_STEALTH_PROFILE.load(Ordering::Acquire)),
+        hide_fido_in_stealth: USB_STEALTH_HIDE_FIDO.load(Ordering::Acquire),
+    }
+}
+
+pub fn set_usb_identity_runtime(cfg: UsbIdentityConfig, reenumerate: bool) {
+    let prev_prof = USB_STEALTH_PROFILE.swap(cfg.profile as u8, Ordering::AcqRel);
+    let prev_hide = USB_STEALTH_HIDE_FIDO.swap(cfg.hide_fido_in_stealth, Ordering::AcqRel);
+    if reenumerate && (prev_prof != cfg.profile as u8 || prev_hide != cfg.hide_fido_in_stealth) {
+        log::info!(
+            "USB identity -> {:?}, hide_fido={} (re-enumerate)",
+            cfg.profile,
+            cfg.hide_fido_in_stealth
+        );
+        signal_usb_reenumerate();
+    }
+}
 
 pub fn signal_usb_reenumerate() {
     USB_REENUM_SIG.signal(());
@@ -363,10 +387,28 @@ pub async fn usb_supervisor_task(
 
         let mouse_on = USB_MOUSE_ENABLED.load(Ordering::Acquire);
         let msc_on = DRIVE_MODE.load(Ordering::Acquire) != DriveMode::Off as u8;
-        let (serial_number, device_release) = select_profile_identity(mouse_on, msc_on);
+        let stealth = USB_STEALTH_PROFILE.load(Ordering::Acquire) == UsbProfile::StealthKeyboard as u8;
+        let hide_fido = stealth && USB_STEALTH_HIDE_FIDO.load(Ordering::Acquire);
+        let (serial_number, device_release) = if stealth {
+            let ser = match (mouse_on, msc_on) {
+                (false, false) => "0001",
+                (true, false) => "0002",
+                (false, true) => "0003",
+                (true, true) => "0004",
+            };
+            let rel = 0x0100
+                | (if mouse_on { 1 } else { 0 })
+                | (if msc_on { 2 } else { 0 })
+                | (if hide_fido { 4 } else { 0 });
+            (ser, rel)
+        } else {
+            select_profile_identity(mouse_on, msc_on)
+        };
 
         log::info!(
-            "USB profile starting: serial={}, mouse={}, drive={}",
+            "USB profile starting: stealth={}, hide_fido={}, serial={}, mouse={}, drive={}",
+            stealth,
+            hide_fido,
             serial_number,
             mouse_on,
             msc_on
@@ -386,8 +428,17 @@ pub async fn usb_supervisor_task(
             let usb_driver = UsbDriver::new(usb, ep_out_buf.as_mut(), Default::default());
 
             let mut config = UsbConfig::new(USB_VID, USB_PID);
-            config.manufacturer = Some("GHOST");
-            config.product = Some("GHOST Security Suite");
+            if stealth {
+                config.manufacturer = Some("Generic");
+                config.product = Some(if mouse_on {
+                    "USB Input Device"
+                } else {
+                    "USB Keyboard"
+                });
+            } else {
+                config.manufacturer = Some("GHOST");
+                config.product = Some("GHOST Security Suite");
+            }
             config.serial_number = Some(serial_number);
             config.device_release = device_release;
             config.max_power = 250;
@@ -441,17 +492,24 @@ pub async fn usb_supervisor_task(
             };
             let aux_writer = HidWriter::<_, 8>::new(&mut builder, &mut aux_state, aux_config);
 
-            // Interface 2: FIDO2 / U2F Security Key (CTAPHID 64-byte IN + OUT)
-            let fido_config = HidConfig {
-                report_descriptor: FIDO_REPORT_DESC,
-                request_handler: None,
-                poll_ms: 5,
-                max_packet_size: 64,
-                hid_subclass: HidSubclass::No,
-                hid_boot_protocol: HidBootProtocol::None,
+            // Interface 2: FIDO2 / U2F Security Key (optionally hidden in Stealth mode)
+            let fido_rw_opt = if !hide_fido {
+                let fido_config = HidConfig {
+                    report_descriptor: FIDO_REPORT_DESC,
+                    request_handler: None,
+                    poll_ms: 5,
+                    max_packet_size: 64,
+                    hid_subclass: HidSubclass::No,
+                    hid_boot_protocol: HidBootProtocol::None,
+                };
+                Some(HidReaderWriter::<_, 64, 64>::new(
+                    &mut builder,
+                    &mut fido_state,
+                    fido_config,
+                ))
+            } else {
+                None
             };
-            let fido_rw =
-                HidReaderWriter::<_, 64, 64>::new(&mut builder, &mut fido_state, fido_config);
 
             // Interface 3: USB Mass Storage BOT (only advertised when DriveMode != Off)
             let msc_eps_opt = if msc_on {
@@ -464,7 +522,7 @@ pub async fn usb_supervisor_task(
             };
 
             let mut usb_dev = builder.build();
-            let (fido_reader, fido_writer) = fido_rw.split();
+            let fido_pair_opt = fido_rw_opt.map(|rw| rw.split());
 
             let _ = select(
                 USB_REENUM_SIG.wait(),
@@ -472,7 +530,7 @@ pub async fn usb_supervisor_task(
                     usb_dev.run(),
                     run_hid_player(kbd_writer),
                     run_aux_hid(aux_writer),
-                    run_fido(fido_reader, fido_writer),
+                    run_fido_opt(fido_pair_opt),
                     run_msc_opt(msc_eps_opt),
                 ),
             )
@@ -490,6 +548,15 @@ pub async fn usb_supervisor_task(
 
         // Wait for the host OS to tear down the previous USB instance cleanly.
         Timer::after(Duration::from_millis(400)).await;
+    }
+}
+
+async fn run_fido_opt<'d>(
+    pair: Option<(HidReader<'d, UsbDriver<'d>, 64>, HidWriter<'d, UsbDriver<'d>, 64>)>,
+) -> ! {
+    match pair {
+        Some((reader, writer)) => run_fido(reader, writer).await,
+        None => core::future::pending().await,
     }
 }
 

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../l10n/ghost_l10n.dart';
 import '../link/link_controller.dart';
 import '../link/link_crypto.dart';
 import '../link/link_models.dart';
@@ -138,7 +139,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _selectTab(0);
     widget.controller.setIncomingSharedText(text);
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Shared text loaded — tap Type to send to PC')),
+      SnackBar(content: Text(context.l10n.t('shared_text_loaded'))),
     );
   }
 
@@ -534,7 +535,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
-        final showVault = widget.controller.settings.bitwardenEnabled;
+        final showVault = widget.controller.settings.bitwardenEnabled ||
+            widget.controller.settings.keepassEnabled;
         final pages = <Widget>[
           SendScreen(controller: widget.controller),
           TouchpadScreen(controller: widget.controller),
@@ -544,32 +546,33 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         ];
         final safeIndex = _selectedIndex.clamp(0, pages.length - 1);
 
+        final l10n = context.l10n;
         final destinations = <NavigationDestination>[
-          const NavigationDestination(
-            icon: Icon(Icons.password_outlined),
-            selectedIcon: Icon(Icons.password_rounded),
-            label: 'Type',
+          NavigationDestination(
+            icon: const Icon(Icons.password_outlined),
+            selectedIcon: const Icon(Icons.password_rounded),
+            label: l10n.t('nav_type'),
           ),
-          const NavigationDestination(
-            icon: Icon(Icons.touch_app_outlined),
-            selectedIcon: Icon(Icons.touch_app_rounded),
-            label: 'Touchpad',
+          NavigationDestination(
+            icon: const Icon(Icons.touch_app_outlined),
+            selectedIcon: const Icon(Icons.touch_app_rounded),
+            label: l10n.t('nav_touchpad'),
           ),
-          const NavigationDestination(
-            icon: Icon(Icons.settings_remote_outlined),
-            selectedIcon: Icon(Icons.settings_remote_rounded),
-            label: 'Remote',
+          NavigationDestination(
+            icon: const Icon(Icons.settings_remote_outlined),
+            selectedIcon: const Icon(Icons.settings_remote_rounded),
+            label: l10n.t('nav_remote'),
           ),
-          const NavigationDestination(
-            icon: Icon(Icons.folder_outlined),
-            selectedIcon: Icon(Icons.folder_rounded),
-            label: 'Files',
+          NavigationDestination(
+            icon: const Icon(Icons.folder_outlined),
+            selectedIcon: const Icon(Icons.folder_rounded),
+            label: l10n.t('nav_files'),
           ),
           if (showVault)
-            const NavigationDestination(
-              icon: Icon(Icons.shield_outlined),
-              selectedIcon: Icon(Icons.shield_rounded),
-              label: 'Vault',
+            NavigationDestination(
+              icon: const Icon(Icons.shield_outlined),
+              selectedIcon: const Icon(Icons.shield_rounded),
+              label: l10n.t('nav_vault'),
             ),
         ];
 
@@ -601,7 +604,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                   ),
                   actions: [
                     IconButton(
-                      tooltip: 'GHOST Link (Remote)',
+                      tooltip: l10n.t('nav_link'),
                       icon: Badge(
                         isLabelVisible: widget.controller.link.isHostingLive ||
                             widget.controller.link.phase !=
@@ -613,7 +616,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                       onPressed: _openLinkHub,
                     ),
                     IconButton(
-                      tooltip: 'Settings',
+                      tooltip: l10n.t('nav_settings'),
                       icon: Badge(
                         isLabelVisible: widget.controller.hasAnyUpdate,
                         backgroundColor: widget.controller.hasStableUpdate
@@ -772,9 +775,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                               color: GhostColors.textPrimary,
                             ),
                             const SizedBox(height: 18),
-                            const Text(
-                              'GHOST Locked',
-                              style: TextStyle(
+                            Text(
+                              l10n.t('app_locked'),
+                              style: const TextStyle(
                                 fontSize: 20,
                                 fontWeight: FontWeight.w700,
                                 letterSpacing: 1.0,
@@ -793,7 +796,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                             FilledButton.icon(
                               onPressed: _unlockApp,
                               icon: const Icon(Icons.fingerprint_rounded),
-                              label: const Text('Unlock with Biometrics'),
+                              label: Text(l10n.t('app_unlock_btn')),
                             ),
                           ],
                         ),

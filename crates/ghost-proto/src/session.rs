@@ -2,11 +2,11 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
     crypto::{
-        compute_transcript, constant_time_eq_32, decrypt_frame, derive_pairing_material,
-        derive_session_material, encrypt_frame, x25519_dh, x25519_public_key, CryptoError,
-        SecretKey32, SessionKeys, DIR_CLIENT_TO_SERVER, DIR_SERVER_TO_CLIENT, MSG_AUTH_RESULT,
-        MSG_CLIENT_AUTH, MSG_CLIENT_DATA, MSG_CLIENT_HELLO, MSG_PAIR_COMPLETE, MSG_PAIR_HELLO,
-        MSG_PAIR_REPLY, MSG_SERVER_DATA, MSG_SERVER_HELLO,
+        compute_key_id, compute_transcript, constant_time_eq_32, decrypt_frame,
+        derive_pairing_material, derive_session_material, encrypt_frame, x25519_dh,
+        x25519_public_key, CryptoError, SecretKey32, SessionKeys, DIR_CLIENT_TO_SERVER,
+        DIR_SERVER_TO_CLIENT, MSG_AUTH_RESULT, MSG_CLIENT_AUTH, MSG_CLIENT_DATA, MSG_CLIENT_HELLO,
+        MSG_PAIR_COMPLETE, MSG_PAIR_HELLO, MSG_PAIR_REPLY, MSG_SERVER_DATA, MSG_SERVER_HELLO,
     },
     MIN_APP_VERSION_MAJOR, MIN_APP_VERSION_MINOR, MIN_APP_VERSION_PATCH,
 };
@@ -45,6 +45,7 @@ enum ServerState {
     AwaitingClientAuth {
         expected_client_auth: [u8; 32],
         pending_keys: SessionKeys,
+        pending_key_id: [u8; 8],
     },
     Authenticated {
         keys: SessionKeys,
@@ -57,6 +58,7 @@ enum ServerState {
 pub struct ServerSession {
     state: ServerState,
     client_app_version: Option<(u8, u8, u8)>,
+    active_key_id: Option<[u8; 8]>,
 }
 
 impl Default for ServerSession {
@@ -70,6 +72,21 @@ impl ServerSession {
         Self {
             state: ServerState::Idle,
             client_app_version: None,
+            active_key_id: None,
+        }
+    }
+
+    pub fn active_key_id(&self) -> Option<[u8; 8]> {
+        self.active_key_id
+    }
+
+    pub fn extract_client_hello_key_id(msg: &[u8]) -> Option<[u8; 8]> {
+        if msg.len() == 57 && msg[0] == MSG_CLIENT_HELLO {
+            let mut id = [0u8; 8];
+            id.copy_from_slice(&msg[49..57]);
+            Some(id)
+        } else {
+            None
         }
     }
 
@@ -118,6 +135,7 @@ impl ServerSession {
     pub fn reset(&mut self) {
         self.state = ServerState::Idle;
         self.client_app_version = None;
+        self.active_key_id = None;
     }
 
     /// Handles `0x20 PairHello` `[0x20 | phone_ephem_pk(32)]`.
@@ -170,7 +188,7 @@ impl ServerSession {
         [MSG_PAIR_COMPLETE, PAIR_STATUS_CANCELLED]
     }
 
-    /// Handles `0x01 ClientHello` `[0x01 | c_pk(32) | c_nonce(16)]`.
+    /// Handles `0x01 ClientHello` (49-byte legacy or 57-byte v2 with trailing `key_id(8)`).
     /// On success returns `Ok([0x02 | s_pk(32) | s_nonce(16) | server_auth(32)])`.
     /// If not paired, returns `Err(SessionError::NotPaired)`.
     pub fn on_client_hello(
@@ -180,7 +198,7 @@ impl ServerSession {
         s_ephem_sk: [u8; 32],
         s_nonce: [u8; 16],
     ) -> Result<[u8; 81], SessionError> {
-        if msg.len() != 49 || msg[0] != MSG_CLIENT_HELLO {
+        if (msg.len() != 49 && msg.len() != 57) || msg[0] != MSG_CLIENT_HELLO {
             return Err(SessionError::InvalidLength);
         }
         let psk = stored_psk.ok_or(SessionError::NotPaired)?;
@@ -194,11 +212,14 @@ impl ServerSession {
         let s_pk = x25519_public_key(&s_ephem_sk);
         let transcript = compute_transcript(&c_pk, &c_nonce, &s_pk, &s_nonce);
         let (keys, server_auth, client_auth) = derive_session_material(&ecdh, psk, &transcript);
+        let key_id = compute_key_id(psk);
 
         self.client_app_version = None;
+        self.active_key_id = None;
         self.state = ServerState::AwaitingClientAuth {
             expected_client_auth: client_auth,
             pending_keys: keys,
+            pending_key_id: key_id,
         };
 
         let mut reply = [0u8; 81];
@@ -225,8 +246,10 @@ impl ServerSession {
             ServerState::AwaitingClientAuth {
                 expected_client_auth,
                 pending_keys,
+                pending_key_id,
             } => {
                 if constant_time_eq_32(&received, expected_client_auth) {
+                    self.active_key_id = Some(*pending_key_id);
                     self.state = ServerState::Authenticated {
                         keys: pending_keys.clone(),
                         tx_counter: 0,
@@ -234,10 +257,14 @@ impl ServerSession {
                     };
                     Ok([MSG_AUTH_RESULT, AUTH_STATUS_OK])
                 } else {
+                    self.active_key_id = None;
                     Err(SessionError::AuthFailed)
                 }
             }
-            _ => Err(SessionError::InvalidState),
+            _ => {
+                self.active_key_id = None;
+                Err(SessionError::InvalidState)
+            }
         }
     }
 
@@ -337,6 +364,21 @@ impl ClientSession {
         out[0] = MSG_CLIENT_HELLO;
         out[1..33].copy_from_slice(&c_pk);
         out[33..49].copy_from_slice(c_nonce);
+        out
+    }
+
+    pub fn build_client_hello_v2(
+        c_ephem_sk: &[u8; 32],
+        c_nonce: &[u8; 16],
+        psk: &[u8; 32],
+    ) -> [u8; 57] {
+        let c_pk = x25519_public_key(c_ephem_sk);
+        let key_id = compute_key_id(psk);
+        let mut out = [0u8; 57];
+        out[0] = MSG_CLIENT_HELLO;
+        out[1..33].copy_from_slice(&c_pk);
+        out[33..49].copy_from_slice(c_nonce);
+        out[49..57].copy_from_slice(&key_id);
         out
     }
 

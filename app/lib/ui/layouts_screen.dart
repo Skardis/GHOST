@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../hid/xkb_parser.dart';
+import '../l10n/ghost_l10n.dart';
 import '../main.dart';
 import '../state/app_controller.dart';
 
@@ -240,7 +241,7 @@ class _LayoutsScreenState extends State<LayoutsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Keyboard Layouts')),
+      appBar: AppBar(title: Text(context.l10n.t('layouts_title'))),
       body: ListenableBuilder(
         listenable: widget.controller,
         builder: (context, _) {

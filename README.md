@@ -14,17 +14,18 @@ Docs, 3D case view, and browser Web Flasher: [ghost.martinskarda.cz](https://gho
   <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/7_updates.png" width="180" alt="OTA updates and settings" />
 </p>
 
-## Features (v0.4.3)
+## Features (v0.4.4)
 
 - **Keyboard (Batch & Live):** Types passwords and text using XKB layouts (`US`, `CZ`, `SK`, `DE`, `UK`, or custom JSON). Supports sticky modifiers (`Ctrl`, `Alt`, `Win`, `Shift`), arrows, nav keys, `F1-F12`, and Android Share Target (Share -> Type via GHOST).
-- **Bitwarden / Vaultwarden:** Direct login with PBKDF2/Argon2id, 2FA (`TwoFactorProviders` and `TwoFactorProviders2`), per-cipher keys, and optional self-signed TLS certs.
+- **Password Vaults & 2FA:** Direct Bitwarden / Vaultwarden login (PBKDF2/Argon2id, 2FA, biometric unlock, encrypted offline cache, optional self-signed TLS certs) and offline KeePass (`.kdbx` 3.1/4.x) vault with key file support and live TOTP (2FA) codes.
 - **Touchpad, Hybrid & Mouse:** Multi-touch gestures, physical Left/Scroll/Right strip, USB HID High-Resolution Wheel (`0x48`), 500 Hz interpolation on the dongle, optional momentum scroll, and Mouse Jiggler.
-- **Media & Presenter Remote:** System volume, hold-to-seek arrows, player controls, brightness, and presentation stopwatch with Next/Prev/`F5`/`B`/`Esc`.
+- **Media, Presenter, Air Mouse & Macro Deck:** System volume, hold-to-seek arrows, player controls, brightness, presentation stopwatch with Next/Prev/`F5`/`B`/`Esc`, gyroscope Air Mouse pointer, and a customizable icon-only Macro Deck (with portrait and landscape fullscreen).
 - **FIDO2 / CTAP2 Passkeys:** Up to 50 resident keys on the dongle with phone biometric approval and passphrase-encrypted backup/restore.
-- **Presets & Widgets:** Multi-step macros and `4x4`, `4x2`, or `2x2` Android home screen widgets.
+- **Presets, Widgets & Quick Settings:** Multi-step macros, `4x4`, `4x2`, or `2x2` Android home screen widgets, and an Android Quick Settings Tile for launching a preset.
+- **Multi-Phone & Stealth USB:** Pair up to 60 phones/tablets with in-app management and switch live between normal GHOST and generic USB Keyboard identity (optionally hiding FIDO2).
 - **USB Storage & Diagnostics:** On-demand virtual FAT12/32 drive over direct Wi-Fi SoftAP and `CRASH.TXT` logs (typed text is never logged).
 - **GHOST Link (optional):** Log friends into shared accounts (Netflix, HBO, etc.) or type credentials remotely through their dongle without telling them the password. End-to-end encrypted over the public relay or your own Rust / Cloudflare Worker server.
-- **Dual-slot BLE OTA:** `SHA-256` verified firmware updates from GitHub Releases with app/firmware version compatibility checks.
+- **Dual-slot BLE OTA & 15 Languages:** `SHA-256` verified firmware updates from GitHub Releases with app/firmware version compatibility checks, and an in-app language picker supporting 15 languages plus system default.
 - **Proximity Auto-Lock (experimental):** Optional BLE RSSI auto-lock/unlock under Settings -> Security -> Experimental features (off by default).
 
 ## Security

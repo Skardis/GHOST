@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../l10n/ghost_l10n.dart';
 import '../main.dart';
 import '../models/ghost_device.dart';
 import '../state/app_controller.dart';
@@ -184,7 +185,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Devices')),
+      appBar: AppBar(title: Text(context.l10n.t('devices_title'))),
       body: ListenableBuilder(
         listenable: widget.controller,
         builder: (context, _) {
@@ -195,9 +196,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
             padding: const EdgeInsets.all(16),
             children: [
               if (paired.isNotEmpty) ...[
-                const Text(
-                  'Paired Dongles',
-                  style: TextStyle(
+                Text(
+                  context.l10n.t('devices_paired'),
+                  style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                     color: GhostColors.textSecondary,
@@ -229,9 +230,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
-                    'Nearby GHOST Dongles',
-                    style: TextStyle(
+                  Text(
+                    context.l10n.t('devices_nearby'),
+                    style: const TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
                       color: GhostColors.textSecondary,
@@ -246,7 +247,11 @@ class _DevicesScreenState extends State<DevicesScreen> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.radar_rounded, size: 18),
-                    label: Text(_scanning ? 'Scanning...' : 'Scan'),
+                    label: Text(
+                      _scanning
+                          ? context.l10n.t('devices_scanning')
+                          : context.l10n.t('devices_scan'),
+                    ),
                   ),
                 ],
               ),
@@ -370,7 +375,7 @@ class _PairedTile extends StatelessWidget {
                 style: OutlinedButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                 ),
-                child: const Text('Disconnect'),
+                child: Text(context.l10n.t('action_disconnect')),
               )
             else
               FilledButton(
@@ -378,16 +383,19 @@ class _PairedTile extends StatelessWidget {
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                 ),
-                child: const Text('Connect'),
+                child: Text(context.l10n.t('action_connect')),
               ),
             PopupMenuButton<String>(
               onSelected: (v) {
                 if (v == 'rename') onRename();
                 if (v == 'forget') onForget();
               },
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'rename', child: Text('Rename')),
-                PopupMenuItem(value: 'forget', child: Text('Forget')),
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'rename',
+                  child: Text(context.l10n.t('action_rename')),
+                ),
+                const PopupMenuItem(value: 'forget', child: Text('Forget')),
               ],
             ),
           ],

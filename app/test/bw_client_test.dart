@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ghost_app/bitwarden/bw_client.dart';
 import 'package:http/http.dart' as http;
@@ -275,6 +276,64 @@ void main() {
         throwsA(isA<VaultSessionExpiredException>()),
       );
       expect(bw.isUnlocked, isFalse);
+    });
+
+    test('decrypts login.totp onto VaultLoginItem.totp', () async {
+      final encKey = List<int>.generate(32, (i) => i + 1);
+      final macKey = List<int>.generate(32, (i) => i + 33);
+      final aes = AesCbc.with256bits(macAlgorithm: MacAlgorithm.empty);
+      final hmac = Hmac.sha256();
+
+      Future<String> enc(String plain) async {
+        final iv = List<int>.generate(16, (i) => i + 9);
+        final box = await aes.encrypt(
+          utf8.encode(plain),
+          secretKey: SecretKey(encKey),
+          nonce: iv,
+        );
+        final mac = await hmac.calculateMac(
+          [...iv, ...box.cipherText],
+          secretKey: SecretKey(macKey),
+        );
+        return '2.${base64Encode(iv)}|${base64Encode(box.cipherText)}|${base64Encode(mac.bytes)}';
+      }
+
+      final syncJson = jsonEncode({
+        'ciphers': [
+          {
+            'id': 'c1',
+            'type': 1,
+            'name': await enc('GitHub'),
+            'login': {
+              'username': await enc('alice@example.com'),
+              'password': await enc('s3cr3t'),
+              'totp': await enc('otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP'),
+              'uris': [],
+            },
+          },
+        ],
+      });
+
+      final bw = BitwardenClient(
+        clientFactory: (_) => MockClient(
+          (req) async => http.Response(syncJson, 200),
+        ),
+      );
+      final fakeKey = base64Encode([...encKey, ...macKey]);
+      final res = await bw.restoreSessionAndSync(
+        serverUrl: 'https://vault.example.com',
+        allowSelfSigned: false,
+        vaultKeyBase64: fakeKey,
+        accessToken: 'tok',
+        refreshToken: 'ref',
+      );
+      expect(res.offline, isFalse);
+      expect(bw.logins.length, 1);
+      expect(bw.logins.first.hasTotp, isTrue);
+      expect(
+        bw.logins.first.totp,
+        'otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP',
+      );
     });
   });
 }

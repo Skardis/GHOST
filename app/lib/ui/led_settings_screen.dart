@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../l10n/ghost_l10n.dart';
 import '../main.dart';
 import '../models/led_config.dart';
 import '../state/app_controller.dart';
@@ -206,7 +207,7 @@ class _LedSettingsScreenState extends State<LedSettingsScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Dongle LED'),
+        title: Text(context.l10n.t('led_title')),
         actions: [
           if (hasDongle)
             IconButton(

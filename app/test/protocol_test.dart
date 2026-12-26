@@ -1,8 +1,10 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ghost_app/protocol/crypto.dart';
 import 'package:ghost_app/protocol/framing.dart';
+import 'package:ghost_app/protocol/ghost_session.dart';
 
 Uint8List _hexToBytes(String hex) {
   final out = Uint8List(hex.length ~/ 2);
@@ -115,5 +117,36 @@ void main() {
     );
     expect(rxCounter, 1);
     expect(plain, equals([0x02]));
+
+    final keyId = await GhostCrypto.computeKeyId(pairing.pairingKey);
+    expect(_bytesToHex(keyId), 'bba3d1667274d272');
+  });
+
+  test('Decodes paired devices page and USB identity responses', () {
+    final usb = GhostSessionClient.decodeUsbIdentityResponse(
+      Uint8List.fromList([0x8E, 1, 1]),
+    );
+    expect(usb.isStealth, isTrue);
+    expect(usb.hideFidoInStealth, isTrue);
+
+    final kid1 = [1, 2, 3, 4, 5, 6, 7, 8];
+    final name1 = utf8.encode('Pixel 9');
+    final rsp = Uint8List.fromList([
+      0x8D, // RSP_PAIRED_DEVICES
+      1, // total
+      60, // max slots
+      0, // offset
+      ...kid1, // current key_id
+      1, // count
+      ...kid1,
+      name1.length,
+      ...name1,
+    ]);
+    final page = GhostSessionClient.decodePairedDevicesResponse(rsp);
+    expect(page.totalCount, 1);
+    expect(page.maxSlots, 60);
+    expect(page.items.length, 1);
+    expect(page.items.first.name, 'Pixel 9');
+    expect(page.items.first.isCurrent, isTrue);
   });
 }

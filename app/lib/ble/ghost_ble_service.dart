@@ -1018,6 +1018,42 @@ class GhostBleService {
     return s.clearDiagLog();
   }
 
+  Future<({List<DonglePairedPhone> phones, int maxSlots})>
+      listDonglePairedPhones(String deviceId) async {
+    final s = await _ensureSession(deviceId);
+    return s.listAllPairedDevices();
+  }
+
+  Future<GhostAck> renameDonglePairedPhone(
+    String deviceId,
+    Uint8List keyId,
+    String name,
+  ) async {
+    final s = await _ensureSession(deviceId);
+    return s.renamePairedDevice(keyId, name);
+  }
+
+  Future<GhostAck> deleteDonglePairedPhone(
+    String deviceId,
+    Uint8List keyId,
+  ) async {
+    final s = await _ensureSession(deviceId);
+    return s.deletePairedDevice(keyId);
+  }
+
+  Future<UsbIdentityConfig> getUsbIdentity(String deviceId) async {
+    final s = await _ensureSession(deviceId);
+    return s.getUsbIdentity();
+  }
+
+  Future<UsbIdentityConfig> setUsbIdentity(
+    String deviceId,
+    UsbIdentityConfig cfg,
+  ) async {
+    final s = await _ensureSession(deviceId);
+    return s.setUsbIdentity(cfg);
+  }
+
   Future<void> disconnectDevice(String deviceId) async {
     await disablePassiveAutoConnect(deviceId, disconnect: true);
     await _disconnectActiveOnly(deviceId);

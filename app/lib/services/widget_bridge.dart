@@ -83,4 +83,35 @@ class WidgetBridge {
       return false;
     }
   }
+
+  Future<void> syncQuickTilePreset(MacroPreset? preset) async {
+    if (!_isAndroid) return;
+    try {
+      await _channel.invokeMethod<void>('setQuickTilePreset', {
+        'presetId': preset?.id,
+        'presetName': preset?.name,
+        'iconKey': preset?.iconKey ?? 'bolt',
+      });
+    } on MissingPluginException {
+      // Headless / test environment.
+    } on PlatformException {
+      // Ignore system tile errors.
+    }
+  }
+
+  Future<bool> requestAddQuickTile(MacroPreset? preset) async {
+    if (!_isAndroid) return false;
+    try {
+      final res = await _channel.invokeMethod<bool>('requestAddQuickTile', {
+        'presetId': preset?.id,
+        'presetName': preset?.name,
+        'iconKey': preset?.iconKey ?? 'bolt',
+      });
+      return res ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
 }

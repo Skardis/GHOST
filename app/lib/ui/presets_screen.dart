@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
+import '../l10n/ghost_l10n.dart';
 import '../main.dart';
 import '../models/macro_preset.dart';
 import '../state/app_controller.dart';
@@ -70,12 +71,13 @@ class PresetsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Quick Presets'),
+        title: Text(l10n.t('presets_title')),
         actions: [
           IconButton(
-            tooltip: 'Pin 4×4 Widget',
+            tooltip: l10n.t('presets_widget_title'),
             icon: const Icon(Icons.widgets_outlined),
             onPressed: () => _pinWidget(context),
           ),
@@ -87,7 +89,7 @@ class PresetsScreen extends StatelessWidget {
         backgroundColor: GhostColors.textPrimary,
         foregroundColor: GhostColors.bg,
         icon: const Icon(Icons.add_rounded),
-        label: const Text('New Preset'),
+        label: Text(l10n.t('presets_new')),
       ),
       body: ListenableBuilder(
         listenable: controller,
@@ -100,9 +102,9 @@ class PresetsScreen extends StatelessWidget {
               Card(
                 child: ListTile(
                   leading: const Icon(Icons.widgets_outlined),
-                  title: const Text(
-                    '4×4 Home Screen Widget',
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  title: Text(
+                    l10n.t('presets_widget_title'),
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                   ),
                   subtitle: const Text(
                     'Encrypted secrets stay in Android Keystore. Only preset titles appear on the home screen.',
@@ -116,7 +118,91 @@ class PresetsScreen extends StatelessWidget {
                     style: OutlinedButton.styleFrom(
                       visualDensity: VisualDensity.compact,
                     ),
-                    child: const Text('Pin'),
+                    child: Text(l10n.t('presets_widget_pin')),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.bolt_rounded, size: 20),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              l10n.t('presets_qs_title'),
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        l10n.t('presets_qs_sub'),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: GhostColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      DropdownButtonFormField<String?>(
+                        initialValue: presets.any(
+                          (p) => p.id == controller.settings.quickTilePresetId,
+                        )
+                            ? controller.settings.quickTilePresetId
+                            : null,
+                        decoration: InputDecoration(
+                          labelText: l10n.t('presets_qs_label'),
+                          isDense: true,
+                        ),
+                        items: [
+                          DropdownMenuItem<String?>(
+                            value: null,
+                            child: Text(l10n.t('action_none')),
+                          ),
+                          for (final p in presets)
+                            DropdownMenuItem<String?>(
+                              value: p.id,
+                              child: Text(p.name),
+                            ),
+                        ],
+                        onChanged: (val) => controller.updateSettings(
+                          val == null
+                              ? controller.settings
+                                  .copyWith(clearQuickTilePresetId: true)
+                              : controller.settings
+                                  .copyWith(quickTilePresetId: val),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: OutlinedButton.icon(
+                          onPressed: () async {
+                            final ok = await controller.requestAddQuickTile();
+                            if (!ok && context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    l10n.t('presets_qs_manual'),
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.add_box_outlined, size: 18),
+                          label: Text(l10n.t('presets_qs_add')),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),

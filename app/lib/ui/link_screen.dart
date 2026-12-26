@@ -7,6 +7,7 @@ import '../hid/keymap.dart';
 import '../link/link_controller.dart';
 import '../link/link_crypto.dart';
 import '../link/link_models.dart';
+import '../l10n/ghost_l10n.dart';
 import '../main.dart';
 import '../state/app_controller.dart';
 import 'settings_screen.dart';
@@ -337,7 +338,7 @@ class _LinkScreenState extends State<LinkScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('GHOST Link'),
+        title: Text(context.l10n.t('link_title')),
         actions: [
           if (widget.controller.link.phase != LinkConnectionPhase.idle)
             TextButton.icon(

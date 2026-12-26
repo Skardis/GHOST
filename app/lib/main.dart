@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'l10n/ghost_l10n.dart';
 import 'state/app_controller.dart';
 import 'ui/home_shell.dart';
 
@@ -65,10 +67,22 @@ class GhostApp extends StatelessWidget {
       onError: GhostColors.textPrimary,
     );
 
-    return MaterialApp(
-      title: 'GHOST',
-      debugShowCheckedModeBanner: false,
-      themeMode: ThemeMode.dark,
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final code = controller.settings.appLocaleCode;
+        return MaterialApp(
+          title: 'GHOST',
+          debugShowCheckedModeBanner: false,
+          locale: code == 'system' ? null : Locale(code),
+          supportedLocales: GhostL10n.supportedLocales,
+          localizationsDelegates: const [
+            GhostL10n.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          themeMode: ThemeMode.dark,
       darkTheme: ThemeData(
         useMaterial3: true,
         colorScheme: colorScheme,
@@ -149,6 +163,8 @@ class GhostApp extends StatelessWidget {
         ),
       ),
       home: HomeShell(controller: controller),
+        );
+      },
     );
   }
 }

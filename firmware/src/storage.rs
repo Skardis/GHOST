@@ -1,7 +1,13 @@
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, mutex::Mutex};
 use esp_hal::rng::Rng;
 use esp_storage::{FlashStorage, FlashStorageError};
-use ghost_proto::command::{LedConfig, LED_CONFIG_LEN};
+use ghost_proto::{
+    command::{
+        LedConfig, UsbIdentityConfig, UsbProfile, LED_CONFIG_LEN, MAX_PAIRED_DEVICES,
+        PAIRED_NAME_MAX_LEN,
+    },
+    crypto::compute_key_id,
+};
 use zeroize::Zeroize;
 
 /// Shared flash controller accessible across BLE, FIDO2, and USB MSC tasks.
@@ -47,6 +53,66 @@ const DIAG_MAGIC: [u8; 4] = *b"GHBG";
 const DIAG_VERSION: u8 = 1;
 const DIAG_HEADER_LEN: usize = 12;
 const DIAG_MAX_PAYLOAD: usize = 3584;
+
+/// 0x3F0000 (shared sector replacing legacy single-key GHST record): Multi-Phone table (60 slots).
+const PAIRED_TABLE_MAGIC: [u8; 4] = *b"GHM2";
+const PAIRED_TABLE_VERSION: u8 = 2;
+const PAIRED_SLOT_LEN: usize = 64; // valid(1) | name_len(1) | reserved(2) | key_id(8) | psk(32) | name(20)
+const PAIRED_TABLE_LEN: usize = 8 + MAX_PAIRED_DEVICES * PAIRED_SLOT_LEN + 4; // 3852 B < 4096 B
+
+/// 0x3F7000: Stealth USB identity profile.
+const USB_IDENTITY_FLASH_OFFSET: u32 = 0x003F_7000;
+const USB_ID_MAGIC: [u8; 4] = *b"GHID";
+const USB_ID_RECORD_LEN: usize = 16;
+
+#[derive(Clone)]
+pub struct PairedPhoneRecord {
+    pub key_id: [u8; 8],
+    pub pairing_key: [u8; 32],
+    pub name_len: u8,
+    pub name: [u8; PAIRED_NAME_MAX_LEN],
+}
+
+impl Zeroize for PairedPhoneRecord {
+    fn zeroize(&mut self) {
+        self.key_id.zeroize();
+        self.pairing_key.zeroize();
+        self.name_len.zeroize();
+        self.name.zeroize();
+    }
+}
+
+impl PairedPhoneRecord {
+    pub fn new(pairing_key: [u8; 32], name: &str) -> Self {
+        let mut rec = Self {
+            key_id: compute_key_id(&pairing_key),
+            pairing_key,
+            name_len: 0,
+            name: [0u8; PAIRED_NAME_MAX_LEN],
+        };
+        rec.set_name(name);
+        rec
+    }
+
+    pub fn name_str(&self) -> &str {
+        let len = (self.name_len as usize).min(PAIRED_NAME_MAX_LEN);
+        core::str::from_utf8(&self.name[..len]).unwrap_or("Phone")
+    }
+
+    pub fn set_name(&mut self, s: &str) {
+        let mut bytes = s.as_bytes();
+        if bytes.len() > PAIRED_NAME_MAX_LEN {
+            let mut end = PAIRED_NAME_MAX_LEN;
+            while end > 0 && (bytes[end] & 0xC0) == 0x80 {
+                end -= 1;
+            }
+            bytes = &bytes[..end];
+        }
+        self.name.fill(0);
+        self.name[..bytes.len()].copy_from_slice(bytes);
+        self.name_len = bytes.len() as u8;
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct FidoState {
@@ -179,6 +245,120 @@ impl<'d> KeyStore<'d> {
     pub fn erase_pairing_key(&mut self) -> Result<(), FlashStorageError> {
         let zeros = [0xFFu8; RECORD_LEN];
         self.flash.write(PAIRING_FLASH_OFFSET, &zeros)
+    }
+
+    pub fn load_paired_phones(&mut self) -> alloc::vec::Vec<PairedPhoneRecord> {
+        let mut buf = alloc::vec![0u8; PAIRED_TABLE_LEN];
+        if self.flash.read(PAIRING_FLASH_OFFSET, &mut buf).is_ok()
+            && buf[0..4] == PAIRED_TABLE_MAGIC
+            && buf[4] == PAIRED_TABLE_VERSION
+        {
+            let payload_end = PAIRED_TABLE_LEN - 4;
+            let stored_crc = u32::from_le_bytes([
+                buf[payload_end],
+                buf[payload_end + 1],
+                buf[payload_end + 2],
+                buf[payload_end + 3],
+            ]);
+            if stored_crc == crc32(&buf[0..payload_end]) {
+                let mut phones = alloc::vec::Vec::new();
+                for i in 0..MAX_PAIRED_DEVICES {
+                    let off = 8 + i * PAIRED_SLOT_LEN;
+                    if buf[off] != 1 {
+                        continue;
+                    }
+                    let name_len = buf[off + 1].min(PAIRED_NAME_MAX_LEN as u8);
+                    let mut key_id = [0u8; 8];
+                    let mut psk = [0u8; 32];
+                    let mut name = [0u8; PAIRED_NAME_MAX_LEN];
+                    key_id.copy_from_slice(&buf[off + 4..off + 12]);
+                    psk.copy_from_slice(&buf[off + 12..off + 44]);
+                    name.copy_from_slice(&buf[off + 44..off + 44 + PAIRED_NAME_MAX_LEN]);
+                    phones.push(PairedPhoneRecord {
+                        key_id,
+                        pairing_key: psk,
+                        name_len,
+                        name,
+                    });
+                }
+                buf.zeroize();
+                return phones;
+            }
+        }
+        buf.zeroize();
+
+        // Automatic migration fallback for legacy single-key GHST v1 record.
+        let mut out = alloc::vec::Vec::new();
+        if let Some(legacy_key) = self.load_pairing_key() {
+            out.push(PairedPhoneRecord::new(legacy_key, "Phone 1"));
+        }
+        out
+    }
+
+    pub fn save_paired_phones(
+        &mut self,
+        phones: &[PairedPhoneRecord],
+    ) -> Result<(), FlashStorageError> {
+        let mut buf = alloc::vec![0u8; PAIRED_TABLE_LEN];
+        buf[0..4].copy_from_slice(&PAIRED_TABLE_MAGIC);
+        buf[4] = PAIRED_TABLE_VERSION;
+        let count = phones.len().min(MAX_PAIRED_DEVICES);
+        buf[5] = count as u8;
+        for (i, phone) in phones.iter().take(count).enumerate() {
+            let off = 8 + i * PAIRED_SLOT_LEN;
+            buf[off] = 1;
+            buf[off + 1] = phone.name_len.min(PAIRED_NAME_MAX_LEN as u8);
+            buf[off + 4..off + 12].copy_from_slice(&phone.key_id);
+            buf[off + 12..off + 44].copy_from_slice(&phone.pairing_key);
+            buf[off + 44..off + 44 + PAIRED_NAME_MAX_LEN].copy_from_slice(&phone.name);
+        }
+        let payload_end = PAIRED_TABLE_LEN - 4;
+        let crc = crc32(&buf[0..payload_end]);
+        buf[payload_end..PAIRED_TABLE_LEN].copy_from_slice(&crc.to_le_bytes());
+
+        let res = self.flash.write(PAIRING_FLASH_OFFSET, &buf);
+        buf.zeroize();
+        res
+    }
+
+    pub fn erase_all_paired_phones(&mut self) -> Result<(), FlashStorageError> {
+        let erased = [0xFFu8; 64];
+        self.flash.write(PAIRING_FLASH_OFFSET, &erased)
+    }
+
+    pub fn load_usb_identity(&mut self) -> UsbIdentityConfig {
+        let mut buf = [0u8; USB_ID_RECORD_LEN];
+        if self.flash.read(USB_IDENTITY_FLASH_OFFSET, &mut buf).is_err() {
+            return UsbIdentityConfig::default();
+        }
+        if buf[0..4] != USB_ID_MAGIC || buf[4] != RECORD_VERSION || buf[5] != RECORD_FLAG_VALID {
+            return UsbIdentityConfig::default();
+        }
+        let stored_crc = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
+        if stored_crc != crc32(&buf[0..8]) {
+            return UsbIdentityConfig::default();
+        }
+        UsbIdentityConfig {
+            profile: UsbProfile::from_u8(buf[6]),
+            hide_fido_in_stealth: buf[7] != 0,
+        }
+    }
+
+    pub fn save_usb_identity(&mut self, cfg: UsbIdentityConfig) -> Result<(), FlashStorageError> {
+        let mut buf = [0u8; USB_ID_RECORD_LEN];
+        buf[0..4].copy_from_slice(&USB_ID_MAGIC);
+        buf[4] = RECORD_VERSION;
+        buf[5] = RECORD_FLAG_VALID;
+        buf[6] = cfg.profile as u8;
+        buf[7] = if cfg.hide_fido_in_stealth { 1 } else { 0 };
+        let crc = crc32(&buf[0..8]);
+        buf[8..12].copy_from_slice(&crc.to_le_bytes());
+        self.flash.write(USB_IDENTITY_FLASH_OFFSET, &buf)
+    }
+
+    pub fn erase_usb_identity(&mut self) -> Result<(), FlashStorageError> {
+        let erased = [0xFFu8; USB_ID_RECORD_LEN];
+        self.flash.write(USB_IDENTITY_FLASH_OFFSET, &erased)
     }
 
     pub fn load_led_config(&mut self) -> LedConfig {

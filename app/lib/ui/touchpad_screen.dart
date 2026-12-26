@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n/ghost_l10n.dart';
 import '../main.dart';
 import '../state/app_controller.dart';
 
@@ -453,7 +454,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                       child: Row(
                         children: [
                           _ModeTab(
-                            label: 'Touchpad',
+                            label: context.l10n.t('touch_mode_touchpad'),
                             icon: Icons.touch_app_outlined,
                             selected: s.pointerMode == 'touchpad',
                             onTap: () {
@@ -464,7 +465,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                             },
                           ),
                           _ModeTab(
-                            label: 'Hybrid',
+                            label: context.l10n.t('touch_mode_hybrid'),
                             icon: Icons.tune_rounded,
                             selected: isHybridMode,
                             onTap: () {
@@ -475,7 +476,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                             },
                           ),
                           _ModeTab(
-                            label: 'Mouse',
+                            label: context.l10n.t('touch_mode_mouse'),
                             icon: Icons.mouse_outlined,
                             selected: isMouseMode,
                             onTap: () {
@@ -514,7 +515,10 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                                   color: GhostColors.bg,
                                 ),
                               )
-                            : const Text('Connect', style: TextStyle(fontSize: 12)),
+                            : Text(
+                                context.l10n.t('action_connect'),
+                                style: const TextStyle(fontSize: 12),
+                              ),
                       ),
                     ),
                   ],
@@ -645,7 +649,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                       Expanded(
                         flex: 3,
                         child: _MouseHoldButton(
-                          label: 'Left',
+                          label: context.l10n.t('touch_left'),
                           pressed: _mouseLeftDown,
                           onPressChanged: (down) {
                             _mouseLeftDown = down;
@@ -676,7 +680,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                       Expanded(
                         flex: 3,
                         child: _MouseHoldButton(
-                          label: 'Right',
+                          label: context.l10n.t('touch_right'),
                           pressed: _mouseRightDown,
                           onPressChanged: (down) {
                             _mouseRightDown = down;
@@ -964,9 +968,9 @@ class _ScrollWheelStrip extends StatelessWidget {
               if (i < 3) const SizedBox(height: 6),
             ],
             const SizedBox(height: 6),
-            const Text(
-              'Scroll',
-              style: TextStyle(fontSize: 10, color: GhostColors.textSecondary),
+            Text(
+              context.l10n.t('touch_scroll'),
+              style: const TextStyle(fontSize: 10, color: GhostColors.textSecondary),
             ),
           ],
         ),

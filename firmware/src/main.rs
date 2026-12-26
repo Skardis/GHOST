@@ -67,6 +67,8 @@ async fn main(spawner: Spawner) {
             sync_fido_runtime_flags(st.pin_set, st.biometric_uv_enabled);
             zeroize::Zeroize::zeroize(&mut st);
         }
+        let usb_id = ks.load_usb_identity();
+        usb_hid::set_usb_identity_runtime(usb_id, false);
         let mut guard = STORAGE.lock().await;
         *guard = Some(ks);
     }

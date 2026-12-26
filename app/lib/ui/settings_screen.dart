@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n/ghost_l10n.dart';
 import '../main.dart';
 import '../models/app_settings.dart';
 import '../models/fido_drive.dart';
@@ -9,6 +10,7 @@ import '../services/proximity_engine.dart';
 import '../state/app_controller.dart';
 import 'devices_screen.dart';
 import 'diagnostics_screen.dart';
+import 'dongle_access_screen.dart';
 import 'layouts_screen.dart';
 import 'led_settings_screen.dart';
 import 'link_screen.dart';
@@ -430,12 +432,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final badgeColor =
             ctrl.hasStableUpdate ? GhostColors.ready : GhostColors.warning;
 
+        final l10n = context.l10n;
         return DefaultTabController(
           length: 5,
           initialIndex: widget.initialTabIndex.clamp(0, 4),
           child: Scaffold(
             appBar: AppBar(
-              title: const Text('Settings'),
+              title: Text(l10n.t('settings_title')),
               bottom: TabBar(
                 isScrollable: true,
                 tabAlignment: TabAlignment.start,
@@ -447,19 +450,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                 unselectedLabelStyle: const TextStyle(fontSize: 13),
                 tabs: [
-                  const Tab(text: 'Hardware'),
-                  const Tab(text: 'Input'),
-                  const Tab(text: 'Account'),
+                  Tab(text: l10n.t('settings_tab_hardware')),
+                  Tab(text: l10n.t('settings_tab_input')),
+                  Tab(text: l10n.t('settings_tab_account')),
                   Tab(
                     child: Badge(
                       isLabelVisible: ctrl.hasAnyUpdate,
                       backgroundColor: badgeColor,
                       smallSize: 7,
                       offset: const Offset(10, -2),
-                      child: const Text('Updates'),
+                      child: Text(l10n.t('settings_tab_updates')),
                     ),
                   ),
-                  const Tab(text: 'Security'),
+                  Tab(text: l10n.t('settings_tab_security')),
                 ],
               ),
             ),
@@ -508,22 +511,109 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Future<void> _openLanguagePicker(
+    BuildContext context,
+    AppController ctrl,
+  ) async {
+    final l10n = context.l10n;
+    final current = ctrl.settings.appLocaleCode;
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: GhostColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: DraggableScrollableSheet(
+          initialChildSize: 0.72,
+          minChildSize: 0.45,
+          maxChildSize: 0.92,
+          expand: false,
+          builder: (_, scrollCtrl) => Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                child: Row(
+                  children: [
+                    const Icon(Icons.translate_rounded, size: 20),
+                    const SizedBox(width: 8),
+                    Text(
+                      l10n.t('settings_language'),
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: ListView.builder(
+                  controller: scrollCtrl,
+                  itemCount: GhostL10n.localeOptions.length,
+                  itemBuilder: (_, i) {
+                    final opt = GhostL10n.localeOptions[i];
+                    final selected = opt.code == current;
+                    return ListTile(
+                      title: Text(
+                        opt.code == 'system'
+                            ? l10n.t('settings_language_system')
+                            : opt.nativeName,
+                        style: TextStyle(
+                          fontWeight:
+                              selected ? FontWeight.w700 : FontWeight.w400,
+                        ),
+                      ),
+                      subtitle: opt.code == 'system'
+                          ? null
+                          : Text(
+                              opt.englishName,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: GhostColors.textSecondary,
+                              ),
+                            ),
+                      trailing: selected
+                          ? const Icon(
+                              Icons.check_rounded,
+                              color: Color(0xFF38BDF8),
+                            )
+                          : null,
+                      onTap: () => Navigator.pop(ctx, opt.code),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked != null && picked != current) {
+      await ctrl.updateSettings(ctrl.settings.copyWith(appLocaleCode: picked));
+    }
+  }
+
   Widget _buildHardwareTab(BuildContext context, AppController ctrl) {
+    final l10n = context.l10n;
     final pairedCount = ctrl.pairedDevices.length;
     final onlineCount = ctrl.ble.authenticatedIds.length;
+    final localeCode = ctrl.settings.appLocaleCode;
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        _sectionHeader('Dongle Hardware'),
+        _sectionHeader(l10n.t('settings_section_hardware')),
         const SizedBox(height: 8),
         Card(
           child: ListTile(
             leading: const Icon(Icons.usb_rounded),
-            title: const Text('GHOST Dongles'),
+            title: Text(l10n.t('settings_dongles')),
             subtitle: Text(
               pairedCount == 0
-                  ? 'No dongles paired'
+                  ? l10n.t('settings_dongles_none')
                   : '$pairedCount paired · $onlineCount connected',
               style: const TextStyle(
                 fontSize: 12,
@@ -542,7 +632,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Card(
           child: ListTile(
             leading: const Icon(Icons.lightbulb_outline_rounded),
-            title: const Text('Dongle LED'),
+            title: Text(l10n.t('settings_led')),
             subtitle: Text(
               '${ctrl.lastLedConfig.mode.label} · ${ctrl.lastLedConfig.brightness}% brightness',
               style: const TextStyle(
@@ -562,7 +652,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Card(
           child: ListTile(
             leading: const Icon(Icons.fingerprint_rounded),
-            title: const Text('Security Key (FIDO2 / Passkeys)'),
+            title: Text(l10n.t('settings_fido')),
             subtitle: Text(
               ctrl.fidoInfo == null
                   ? 'Manage up to 50 resident passkeys & encrypted backups'
@@ -578,6 +668,70 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 builder: (_) => PasskeysScreen(controller: ctrl),
               ),
             ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.devices_rounded),
+            title: Text(l10n.t('settings_authorized_phones')),
+            subtitle: Text(
+              l10n.t('settings_authorized_phones_sub'),
+              style: const TextStyle(
+                fontSize: 12,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => PairedPhonesScreen(controller: ctrl),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.visibility_off_outlined),
+            title: Text(l10n.t('settings_stealth_usb')),
+            subtitle: Text(
+              ctrl.lastUsbIdentity == null
+                  ? l10n.t('settings_stealth_usb_sub')
+                  : (ctrl.lastUsbIdentity!.isStealth
+                      ? l10n.t('settings_stealth_usb_stealth')
+                      : l10n.t('settings_stealth_usb_normal')),
+              style: const TextStyle(
+                fontSize: 12,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => UsbIdentityScreen(controller: ctrl),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 20),
+        _sectionHeader(l10n.t('settings_section_app')),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.translate_rounded),
+            title: Text(l10n.t('settings_language')),
+            subtitle: Text(
+              localeCode == 'system'
+                  ? l10n.t('settings_language_system')
+                  : GhostL10n.labelForCode(localeCode),
+              style: const TextStyle(
+                fontSize: 12,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => _openLanguagePicker(context, ctrl),
           ),
         ),
       ],
@@ -1284,14 +1438,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         const Divider(height: 36),
-        _sectionHeader('Vault Integration (Optional)'),
+        _sectionHeader(context.l10n.t('settings_vaults_header')),
         const SizedBox(height: 4),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('Enable Bitwarden / Vaultwarden tab'),
-          subtitle: const Text(
-            'When off, GHOST stays minimal and works with manual entry or OS Google/Apple/Bitwarden Autofill.',
-            style: TextStyle(
+          title: Text(context.l10n.t('settings_bw_enable')),
+          subtitle: Text(
+            context.l10n.t('settings_bw_enable_sub'),
+            style: const TextStyle(
               fontSize: 12,
               color: GhostColors.textSecondary,
             ),
@@ -1419,6 +1573,163 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 },
                 icon: const Icon(Icons.logout_rounded, size: 18),
                 label: const Text('Sign out & clear biometric key'),
+              ),
+            ),
+          ],
+        ],
+        const SizedBox(height: 12),
+        const Divider(height: 24),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(context.l10n.t('settings_kp_enable')),
+          subtitle: Text(
+            context.l10n.t('settings_kp_enable_sub'),
+            style: const TextStyle(
+              fontSize: 12,
+              color: GhostColors.textSecondary,
+            ),
+          ),
+          value: s.keepassEnabled,
+          onChanged: (val) => ctrl.updateSettings(
+            s.copyWith(
+              keepassEnabled: val,
+              activeVaultSource: val && !s.bitwardenEnabled
+                  ? 'keepass'
+                  : (!val ? 'bitwarden' : s.activeVaultSource),
+            ),
+          ),
+        ),
+        if (s.keepassEnabled) ...[
+          const SizedBox(height: 8),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.key_rounded, size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          ctrl.hasKeepassFile
+                              ? ctrl.keepassFileName
+                              : 'No database imported yet',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: () async {
+                          try {
+                            final imported = await ctrl.importKeepassFile();
+                            if (!imported || !context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Imported ${ctrl.keepassFileName}',
+                                ),
+                              ),
+                            );
+                          } catch (e) {
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(e.toString())),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.folder_open_rounded, size: 18),
+                        label: Text(
+                          ctrl.hasKeepassFile ? 'Change .kdbx' : 'Import .kdbx',
+                        ),
+                      ),
+                      if (ctrl.hasKeepassFile)
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            await ctrl.removeKeepassFile();
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('KeePass database removed.'),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                          label: const Text('Remove'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Unlock KeePass with Biometrics'),
+            subtitle: const Text(
+              'Use Fingerprint or Face ID to unlock your local .kdbx file. Stores the derived composite key in device Keystore (never your Master Password).',
+              style: TextStyle(
+                fontSize: 12,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            value: s.keepassBiometricEnabled,
+            onChanged: (val) async {
+              if (!val) {
+                await ctrl.updateSettings(
+                  s.copyWith(keepassBiometricEnabled: false),
+                );
+                return;
+              }
+              final supported = await BiometricService.instance.isSupported();
+              if (!supported) {
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'No biometrics or device lock screen configured on this device.',
+                    ),
+                  ),
+                );
+                return;
+              }
+              final ok = await BiometricService.instance.authenticate(
+                reason: 'Enable biometric unlock for KeePass Vault',
+              );
+              if (!ok) return;
+              await ctrl.updateSettings(
+                s.copyWith(keepassBiometricEnabled: true),
+              );
+            },
+          ),
+          if (ctrl.hasBiometricKeepassSession) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: () async {
+                  await ctrl.signOutKeepass();
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Cleared KeePass biometric key.'),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.logout_rounded, size: 18),
+                label: const Text('Forget biometric key'),
               ),
             ),
           ],

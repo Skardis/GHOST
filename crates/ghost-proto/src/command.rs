@@ -40,6 +40,14 @@ pub const CMD_SET_CLIENT_VERSION: u8 = 0x20;
 pub const CMD_SET_MOUSE_CONFIG: u8 = 0x21;
 pub const CMD_GET_DIAG_LOG: u8 = 0x22;
 pub const CMD_CLEAR_DIAG_LOG: u8 = 0x23;
+pub const CMD_LIST_PAIRED_DEVICES: u8 = 0x24;
+pub const CMD_RENAME_PAIRED_DEVICE: u8 = 0x25;
+pub const CMD_DELETE_PAIRED_DEVICE: u8 = 0x26;
+pub const CMD_GET_USB_IDENTITY: u8 = 0x27;
+pub const CMD_SET_USB_IDENTITY: u8 = 0x28;
+
+pub const MAX_PAIRED_DEVICES: usize = 60;
+pub const PAIRED_NAME_MAX_LEN: usize = 20;
 
 pub const RESET_FLAG_PAIRING: u8 = 0x01;
 pub const RESET_FLAG_LED: u8 = 0x02;
@@ -58,7 +66,57 @@ pub const RSP_FIDO_SLOTS: u8 = 0x89;
 pub const RSP_FIDO_STATE: u8 = 0x8A;
 pub const RSP_OTA_INFO: u8 = 0x8B;
 pub const RSP_DIAG_LOG: u8 = 0x8C;
+pub const RSP_PAIRED_DEVICES: u8 = 0x8D;
+pub const RSP_USB_IDENTITY: u8 = 0x8E;
 pub const RSP_ERROR: u8 = 0x8F;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum UsbProfile {
+    #[default]
+    Normal = 0,
+    StealthKeyboard = 1,
+}
+
+impl UsbProfile {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::StealthKeyboard,
+            _ => Self::Normal,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UsbIdentityConfig {
+    pub profile: UsbProfile,
+    pub hide_fido_in_stealth: bool,
+}
+
+impl UsbIdentityConfig {
+    pub fn encode(&self) -> [u8; 2] {
+        [
+            self.profile as u8,
+            if self.hide_fido_in_stealth { 1 } else { 0 },
+        ]
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
+        if bytes.len() != 2 {
+            return Err(CodecError::InvalidLength);
+        }
+        Ok(Self {
+            profile: UsbProfile::from_u8(bytes[0]),
+            hide_fido_in_stealth: bytes[1] != 0,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairedDeviceSummary {
+    pub key_id: [u8; 8],
+    pub name: HeaplessString<PAIRED_NAME_MAX_LEN>,
+}
 
 pub const LED_CONFIG_LEN: usize = 20;
 pub const MOUSE_REPORT_LEN: usize = 5;
@@ -433,6 +491,18 @@ pub enum Command<'a> {
         offset: u16,
     },
     ClearDiagLog,
+    ListPairedDevices {
+        offset: u8,
+    },
+    RenamePairedDevice {
+        key_id: [u8; 8],
+        name: HeaplessString<PAIRED_NAME_MAX_LEN>,
+    },
+    DeletePairedDevice {
+        key_id: [u8; 8],
+    },
+    GetUsbIdentity,
+    SetUsbIdentity(UsbIdentityConfig),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -460,6 +530,7 @@ pub enum Response<'a> {
         offset: u16,
         data: &'a [u8],
     },
+    UsbIdentity(UsbIdentityConfig),
     Error(u8),
 }
 
@@ -792,6 +863,50 @@ pub fn decode_command(data: &[u8]) -> Result<Command<'_>, CodecError> {
             }
             Ok(Command::ClearDiagLog)
         }
+        CMD_LIST_PAIRED_DEVICES => {
+            if data.len() != 2 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::ListPairedDevices { offset: data[1] })
+        }
+        CMD_RENAME_PAIRED_DEVICE => {
+            if data.len() < 10 {
+                return Err(CodecError::InvalidLength);
+            }
+            let mut key_id = [0u8; 8];
+            key_id.copy_from_slice(&data[1..9]);
+            let name_len = (data[9] as usize).min(PAIRED_NAME_MAX_LEN);
+            if data.len() != 10 + name_len {
+                return Err(CodecError::InvalidLength);
+            }
+            let mut name: HeaplessString<PAIRED_NAME_MAX_LEN> = HeaplessString::new();
+            if let Ok(s) = core::str::from_utf8(&data[10..10 + name_len]) {
+                let _ = name.push_str(s);
+            } else {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::RenamePairedDevice { key_id, name })
+        }
+        CMD_DELETE_PAIRED_DEVICE => {
+            if data.len() != 9 {
+                return Err(CodecError::InvalidLength);
+            }
+            let mut key_id = [0u8; 8];
+            key_id.copy_from_slice(&data[1..9]);
+            Ok(Command::DeletePairedDevice { key_id })
+        }
+        CMD_GET_USB_IDENTITY => {
+            if data.len() != 1 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::GetUsbIdentity)
+        }
+        CMD_SET_USB_IDENTITY => {
+            if data.len() != 3 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Command::SetUsbIdentity(UsbIdentityConfig::decode(&data[1..3])?))
+        }
         _ => Err(CodecError::UnknownTag),
     }
 }
@@ -826,6 +941,85 @@ pub fn encode_diag_log_response<const N: usize>(
         .map_err(|_| CodecError::BufferFull)?;
     out.extend_from_slice(chunk)
         .map_err(|_| CodecError::BufferFull)?;
+    Ok(())
+}
+
+pub fn encode_list_paired_devices(offset: u8) -> [u8; 2] {
+    [CMD_LIST_PAIRED_DEVICES, offset]
+}
+
+pub fn encode_rename_paired_device<const N: usize>(
+    key_id: &[u8; 8],
+    name: &str,
+    out: &mut Vec<u8, N>,
+) -> Result<(), CodecError> {
+    let mut trunc = name.as_bytes();
+    if trunc.len() > PAIRED_NAME_MAX_LEN {
+        let mut end = PAIRED_NAME_MAX_LEN;
+        while end > 0 && (trunc[end] & 0xC0) == 0x80 {
+            end -= 1;
+        }
+        trunc = &trunc[..end];
+    }
+    out.clear();
+    out.push(CMD_RENAME_PAIRED_DEVICE)
+        .map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(key_id)
+        .map_err(|_| CodecError::BufferFull)?;
+    out.push(trunc.len() as u8)
+        .map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(trunc)
+        .map_err(|_| CodecError::BufferFull)?;
+    Ok(())
+}
+
+pub fn encode_delete_paired_device(key_id: &[u8; 8]) -> [u8; 9] {
+    let mut out = [0u8; 9];
+    out[0] = CMD_DELETE_PAIRED_DEVICE;
+    out[1..9].copy_from_slice(key_id);
+    out
+}
+
+pub fn encode_set_usb_identity(cfg: &UsbIdentityConfig) -> [u8; 3] {
+    let e = cfg.encode();
+    [CMD_SET_USB_IDENTITY, e[0], e[1]]
+}
+
+pub fn encode_usb_identity_response(cfg: &UsbIdentityConfig) -> [u8; 3] {
+    let e = cfg.encode();
+    [RSP_USB_IDENTITY, e[0], e[1]]
+}
+
+/// Wire format:
+/// `[0x8D | total_count(1) | max_slots(1) | offset(1) | current_key_id(8) | count(1) | entries...]`
+/// where each entry is `[key_id(8) | name_len(1) | name_utf8(name_len)]`.
+pub fn encode_paired_devices_response<const N: usize>(
+    total_count: u8,
+    max_slots: u8,
+    offset: u8,
+    current_key_id: &[u8; 8],
+    items: &[PairedDeviceSummary],
+    out: &mut Vec<u8, N>,
+) -> Result<(), CodecError> {
+    out.clear();
+    out.push(RSP_PAIRED_DEVICES)
+        .map_err(|_| CodecError::BufferFull)?;
+    out.push(total_count).map_err(|_| CodecError::BufferFull)?;
+    out.push(max_slots).map_err(|_| CodecError::BufferFull)?;
+    out.push(offset).map_err(|_| CodecError::BufferFull)?;
+    out.extend_from_slice(current_key_id)
+        .map_err(|_| CodecError::BufferFull)?;
+    let count = items.len().min(u8::MAX as usize);
+    out.push(count as u8).map_err(|_| CodecError::BufferFull)?;
+    for item in items.iter().take(count) {
+        let nb = item.name.as_bytes();
+        let nlen = nb.len().min(PAIRED_NAME_MAX_LEN);
+        out.extend_from_slice(&item.key_id)
+            .map_err(|_| CodecError::BufferFull)?;
+        out.push(nlen as u8).map_err(|_| CodecError::BufferFull)?;
+        out.extend_from_slice(&nb[..nlen])
+            .map_err(|_| CodecError::BufferFull)?;
+    }
     Ok(())
 }
 
@@ -1205,6 +1399,12 @@ pub fn decode_response(data: &[u8]) -> Result<Response<'_>, CodecError> {
                 offset: u16::from_le_bytes([data[4], data[5]]),
                 data: &data[6..],
             })
+        }
+        RSP_USB_IDENTITY => {
+            if data.len() != 3 {
+                return Err(CodecError::InvalidLength);
+            }
+            Ok(Response::UsbIdentity(UsbIdentityConfig::decode(&data[1..3])?))
         }
         RSP_ERROR => {
             if data.len() != 2 {

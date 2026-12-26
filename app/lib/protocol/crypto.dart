@@ -192,6 +192,15 @@ class GhostCrypto {
     return Uint8List.fromList(mac.bytes);
   }
 
+  static Future<Uint8List> computeKeyId(Uint8List pairingKey) async {
+    final input = Uint8List.fromList([
+      ...utf8.encode('GHOST-KEYID-v1'),
+      ...pairingKey,
+    ]);
+    final digest = await _sha256.hash(input);
+    return Uint8List.fromList(digest.bytes.sublist(0, 8));
+  }
+
   static bool constantTimeEquals(List<int> a, List<int> b) {
     if (a.length != b.length) return false;
     var diff = 0;

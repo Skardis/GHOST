@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../l10n/ghost_l10n.dart';
 import '../main.dart';
 import '../services/proximity_engine.dart';
 import '../state/app_controller.dart';
@@ -100,7 +101,7 @@ class _ProximityScreenState extends State<ProximityScreen> {
 
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Proximity Auto-Lock'),
+            title: Text(context.l10n.t('proximity_title')),
           ),
           body: ListView(
             padding: const EdgeInsets.all(16),

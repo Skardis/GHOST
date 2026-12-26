@@ -39,13 +39,33 @@ object GhostWidgetRunner {
         presetId: String,
         pendingResult: BroadcastReceiver.PendingResult
     ) {
+        runPresetInternal(appContext, presetId) {
+            try {
+                pendingResult.finish()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun runPresetFromService(
+        appContext: Context,
+        presetId: String,
+        onFinished: (() -> Unit)? = null
+    ) {
+        runPresetInternal(appContext, presetId) {
+            onFinished?.invoke()
+        }
+    }
+
+    private fun runPresetInternal(
+        appContext: Context,
+        presetId: String,
+        onDone: () -> Unit
+    ) {
         val finished = AtomicBoolean(false)
         fun finishOnce() {
             if (finished.compareAndSet(false, true)) {
-                try {
-                    pendingResult.finish()
-                } catch (_: Exception) {
-                }
+                onDone()
             }
         }
 

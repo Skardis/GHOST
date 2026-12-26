@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n/ghost_l10n.dart';
 import '../main.dart';
 import '../services/native_bridge.dart';
 import '../state/app_controller.dart';
@@ -151,7 +152,7 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
 
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Diagnostics & Crash Report'),
+            title: Text(context.l10n.t('diag_title')),
             actions: [
               IconButton(
                 tooltip: 'Refresh',

@@ -3,10 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n/ghost_l10n.dart';
 import '../main.dart';
+import '../services/gyro_bridge.dart';
 import '../state/app_controller.dart';
+import 'macro_deck_view.dart';
 
-enum _RemoteMode { media, presenter }
+enum _RemoteMode { media, presenter, deck }
 
 class _HidConsumer {
   static const int mute = 0x00E2;
@@ -39,11 +42,118 @@ class _RemoteScreenState extends State<RemoteScreen> {
   // Volume hold-to-repeat timer
   Timer? _repeatTimer;
 
+  // Air Mouse state
+  StreamSubscription<GyroSample>? _gyroSub;
+  bool _airToggleOn = false;
+  bool _airHolding = false;
+  int _airButtons = 0;
+  double _airAccumX = 0;
+  double _airAccumY = 0;
+  bool _airSendInFlight = false;
+
+  bool get _airStreaming => _airToggleOn || _airHolding;
+
   @override
   void dispose() {
     _tickTimer?.cancel();
     _repeatTimer?.cancel();
+    _stopAirMouse(notify: false);
     super.dispose();
+  }
+
+  Future<void> _setAirToggle(bool on) async {
+    if (on) {
+      final supported = await GyroBridge.instance.hasGyroscope();
+      if (!supported) {
+        if (mounted) _showToast(context.l10n.t('remote_no_gyro'));
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _airToggleOn = true);
+      _ensureGyroStream();
+    } else {
+      setState(() => _airToggleOn = false);
+      if (!_airHolding) _stopAirMouse();
+    }
+  }
+
+  Future<void> _setAirHolding(bool holding) async {
+    if (holding) {
+      final supported = await GyroBridge.instance.hasGyroscope();
+      if (!supported) {
+        if (mounted) _showToast(context.l10n.t('remote_no_gyro'));
+        return;
+      }
+      if (!mounted) return;
+      HapticFeedback.selectionClick();
+      setState(() => _airHolding = true);
+      _ensureGyroStream();
+    } else {
+      if (!mounted) return;
+      setState(() => _airHolding = false);
+      if (!_airToggleOn) _stopAirMouse();
+    }
+  }
+
+  void _ensureGyroStream() {
+    widget.controller.setAirMouseActive(true);
+    if (_gyroSub != null) return;
+    _airAccumX = 0;
+    _airAccumY = 0;
+    _gyroSub = GyroBridge.instance.stream.listen(_onGyroSample);
+  }
+
+  void _stopAirMouse({bool notify = true}) {
+    _gyroSub?.cancel();
+    _gyroSub = null;
+    _airAccumX = 0;
+    _airAccumY = 0;
+    _airToggleOn = false;
+    _airHolding = false;
+    if (_airButtons != 0) {
+      _airButtons = 0;
+      unawaited(widget.controller.sendMouseReport(buttons: 0));
+    }
+    widget.controller.setAirMouseActive(false);
+    if (notify && mounted) setState(() {});
+  }
+
+  void _onGyroSample(GyroSample s) {
+    if (!_airStreaming) return;
+    const deadzone = 0.035;
+    final gx = s.gx.abs() < deadzone ? 0.0 : s.gx;
+    final gz = s.gz.abs() < deadzone ? 0.0 : s.gz;
+    final scale = 520.0 * widget.controller.settings.airMouseSensitivity;
+    _airAccumX += -gz * scale * s.dt;
+    _airAccumY += -gx * scale * s.dt;
+
+    final dx = _airAccumX.truncate().clamp(-127, 127);
+    final dy = _airAccumY.truncate().clamp(-127, 127);
+    if (dx == 0 && dy == 0) return;
+    _airAccumX -= dx;
+    _airAccumY -= dy;
+
+    if (_airSendInFlight) return;
+    _airSendInFlight = true;
+    widget.controller
+        .sendMouseReport(buttons: _airButtons, dx: dx, dy: dy)
+        .whenComplete(() => _airSendInFlight = false);
+  }
+
+  void _setAirButton(int mask, bool pressed) {
+    final next = pressed ? (_airButtons | mask) : (_airButtons & ~mask);
+    if (next == _airButtons) return;
+    if (pressed) HapticFeedback.lightImpact();
+    _airButtons = next;
+    unawaited(widget.controller.sendMouseReport(buttons: _airButtons));
+  }
+
+  void _switchMode(_RemoteMode next) {
+    if (_mode == next) return;
+    if (_mode == _RemoteMode.presenter && next != _RemoteMode.presenter) {
+      _stopAirMouse(notify: false);
+    }
+    setState(() => _mode = next);
   }
 
   bool get _hasConnectedTarget {
@@ -179,17 +289,22 @@ class _RemoteScreenState extends State<RemoteScreen> {
                       child: Row(
                         children: [
                           _RemoteTab(
-                            label: 'Media',
+                            label: context.l10n.t('remote_tab_media'),
                             icon: Icons.music_note_rounded,
                             selected: _mode == _RemoteMode.media,
-                            onTap: () => setState(() => _mode = _RemoteMode.media),
+                            onTap: () => _switchMode(_RemoteMode.media),
                           ),
                           _RemoteTab(
-                            label: 'Presenter',
+                            label: context.l10n.t('remote_tab_presenter'),
                             icon: Icons.co_present_rounded,
                             selected: _mode == _RemoteMode.presenter,
-                            onTap: () =>
-                                setState(() => _mode = _RemoteMode.presenter),
+                            onTap: () => _switchMode(_RemoteMode.presenter),
+                          ),
+                          _RemoteTab(
+                            label: context.l10n.t('remote_tab_deck'),
+                            icon: Icons.grid_view_rounded,
+                            selected: _mode == _RemoteMode.deck,
+                            onTap: () => _switchMode(_RemoteMode.deck),
                           ),
                         ],
                       ),
@@ -213,7 +328,10 @@ class _RemoteScreenState extends State<RemoteScreen> {
                                   color: GhostColors.bg,
                                 ),
                               )
-                            : const Text('Connect', style: TextStyle(fontSize: 12)),
+                            : Text(
+                                context.l10n.t('action_connect'),
+                                style: const TextStyle(fontSize: 12),
+                              ),
                       ),
                     ),
                   ],
@@ -221,9 +339,11 @@ class _RemoteScreenState extends State<RemoteScreen> {
               ),
               const SizedBox(height: 16),
               Expanded(
-                child: _mode == _RemoteMode.media
-                    ? _buildMediaView()
-                    : _buildPresenterView(),
+                child: switch (_mode) {
+                  _RemoteMode.media => _buildMediaView(),
+                  _RemoteMode.presenter => _buildPresenterView(),
+                  _RemoteMode.deck => MacroDeckView(controller: widget.controller),
+                },
               ),
             ],
           ),
@@ -240,11 +360,11 @@ class _RemoteScreenState extends State<RemoteScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // System volume controls (icon-only)
-            const Padding(
-              padding: EdgeInsets.only(left: 4, bottom: 6),
+            Padding(
+              padding: const EdgeInsets.only(left: 4, bottom: 6),
               child: Text(
-                'System',
-                style: TextStyle(
+                context.l10n.t('remote_system'),
+                style: const TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
                   color: GhostColors.textSecondary,
@@ -315,11 +435,11 @@ class _RemoteScreenState extends State<RemoteScreen> {
             ),
             const SizedBox(height: 22),
             // Player controls (active window: Down / M / Up)
-            const Padding(
-              padding: EdgeInsets.only(left: 4, bottom: 6),
+            Padding(
+              padding: const EdgeInsets.only(left: 4, bottom: 6),
               child: Text(
-                'Player',
-                style: TextStyle(
+                context.l10n.t('remote_player'),
+                style: const TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
                   color: GhostColors.textSecondary,
@@ -383,11 +503,11 @@ class _RemoteScreenState extends State<RemoteScreen> {
             ),
             const SizedBox(height: 18),
             // Display brightness (HID Consumer)
-            const Padding(
-              padding: EdgeInsets.only(left: 4, bottom: 6),
+            Padding(
+              padding: const EdgeInsets.only(left: 4, bottom: 6),
               child: Text(
-                'Display',
-                style: TextStyle(
+                context.l10n.t('remote_display'),
+                style: const TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
                   color: GhostColors.textSecondary,
@@ -421,143 +541,290 @@ class _RemoteScreenState extends State<RemoteScreen> {
   }
 
   Widget _buildPresenterView() {
-    return Column(
-      children: [
-        // Presentation timer card
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.timer_outlined,
-                  size: 20,
-                  color: GhostColors.textSecondary,
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  _formatElapsed(_stopwatch.elapsed),
-                  style: const TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: [FontFeature.tabularFigures()],
+    final l10n = context.l10n;
+    final airSens = widget.controller.settings.airMouseSensitivity;
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Presentation timer card
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.timer_outlined,
+                    size: 20,
+                    color: GhostColors.textSecondary,
                   ),
-                ),
-                const Spacer(),
-                IconButton(
-                  tooltip: _stopwatch.isRunning ? 'Pause timer' : 'Start timer',
-                  icon: Icon(
-                    _stopwatch.isRunning
-                        ? Icons.pause_rounded
-                        : Icons.play_arrow_rounded,
+                  const SizedBox(width: 10),
+                  Text(
+                    _formatElapsed(_stopwatch.elapsed),
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
                   ),
-                  onPressed: _toggleStopwatch,
-                ),
-                IconButton(
-                  tooltip: 'Reset timer',
-                  icon: const Icon(Icons.refresh_rounded),
-                  onPressed: _resetStopwatch,
-                ),
-              ],
+                  const Spacer(),
+                  IconButton(
+                    tooltip: _stopwatch.isRunning
+                        ? l10n.t('remote_pause_timer')
+                        : l10n.t('remote_start_timer'),
+                    icon: Icon(
+                      _stopwatch.isRunning
+                          ? Icons.pause_rounded
+                          : Icons.play_arrow_rounded,
+                    ),
+                    onPressed: _toggleStopwatch,
+                  ),
+                  IconButton(
+                    tooltip: l10n.t('remote_reset_timer'),
+                    icon: const Icon(Icons.refresh_rounded),
+                    onPressed: _resetStopwatch,
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 14),
-        // Giant thumb-friendly Next Slide & Previous Slide buttons
-        Expanded(
-          child: Column(
-            children: [
-              Expanded(
-                flex: 3,
-                child: SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    onPressed: () => _sendKey(0x00, 0x4F), // Right Arrow
-                    style: FilledButton.styleFrom(
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(18),
+          const SizedBox(height: 12),
+          // Air Mouse (Gyroscope pointer)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.control_camera_rounded,
+                        size: 18,
+                        color: GhostColors.textSecondary,
                       ),
-                    ),
-                    child: const Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.arrow_forward_rounded, size: 42),
-                        SizedBox(height: 8),
-                        Text(
-                          'Next Slide',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Expanded(
-                flex: 2,
-                child: SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton(
-                    onPressed: () => _sendKey(0x00, 0x50), // Left Arrow
-                    style: OutlinedButton.styleFrom(
-                      backgroundColor: GhostColors.surface,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(18),
-                      ),
-                    ),
-                    child: const Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.arrow_back_rounded, size: 26),
-                        SizedBox(width: 10),
-                        Text(
-                          'Previous Slide',
-                          style: TextStyle(
-                            fontSize: 16,
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          l10n.t('remote_air_mouse'),
+                          style: const TextStyle(
+                            fontSize: 13,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                      ],
+                      ),
+                      Switch(
+                        value: _airToggleOn,
+                        onChanged: _setAirToggle,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 2,
+                        child: Listener(
+                          onPointerDown: (_) => _setAirHolding(true),
+                          onPointerUp: (_) => _setAirHolding(false),
+                          onPointerCancel: (_) => _setAirHolding(false),
+                          child: Container(
+                            height: 48,
+                            decoration: BoxDecoration(
+                              color: _airStreaming
+                                  ? const Color(0x3338BDF8)
+                                  : GhostColors.surfaceHigh,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: _airStreaming
+                                    ? const Color(0xFF38BDF8)
+                                    : GhostColors.border,
+                              ),
+                            ),
+                            child: Center(
+                              child: Text(
+                                _airStreaming
+                                    ? l10n.t('remote_aiming')
+                                    : l10n.t('remote_hold_to_aim'),
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: _airStreaming
+                                      ? const Color(0xFF38BDF8)
+                                      : GhostColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Listener(
+                          onPointerDown: (_) => _setAirButton(0x01, true),
+                          onPointerUp: (_) => _setAirButton(0x01, false),
+                          onPointerCancel: (_) => _setAirButton(0x01, false),
+                          child: Container(
+                            height: 48,
+                            decoration: BoxDecoration(
+                              color: GhostColors.surfaceHigh,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: GhostColors.border),
+                            ),
+                            child: const Center(
+                              child: Text(
+                                'L',
+                                style: TextStyle(fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Listener(
+                          onPointerDown: (_) => _setAirButton(0x02, true),
+                          onPointerUp: (_) => _setAirButton(0x02, false),
+                          onPointerCancel: (_) => _setAirButton(0x02, false),
+                          child: Container(
+                            height: 48,
+                            decoration: BoxDecoration(
+                              color: GhostColors.surfaceHigh,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: GhostColors.border),
+                            ),
+                            child: const Center(
+                              child: Text(
+                                'R',
+                                style: TextStyle(fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Text(
+                        l10n.t('remote_sens'),
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: GhostColors.textSecondary,
+                        ),
+                      ),
+                      Expanded(
+                        child: Slider(
+                          value: airSens,
+                          min: 0.5,
+                          max: 4.0,
+                          divisions: 14,
+                          onChanged: (v) => widget.controller.updateSettings(
+                            widget.controller.settings
+                                .copyWith(airMouseSensitivity: v),
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${airSens.toStringAsFixed(1)}x',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                          color: GhostColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          // Thumb-friendly Next Slide & Previous Slide buttons
+          SizedBox(
+            height: 140,
+            child: FilledButton(
+              onPressed: () => _sendKey(0x00, 0x4F), // Right Arrow
+              style: FilledButton.styleFrom(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.arrow_forward_rounded, size: 42),
+                  const SizedBox(height: 8),
+                  Text(
+                    l10n.t('remote_next_slide'),
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 76,
+            child: OutlinedButton(
+              onPressed: () => _sendKey(0x00, 0x50), // Left Arrow
+              style: OutlinedButton.styleFrom(
+                backgroundColor: GhostColors.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(Icons.arrow_back_rounded, size: 26),
+                  const SizedBox(width: 10),
+                  Text(
+                    l10n.t('remote_prev_slide'),
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          // Quick presentation keys: F5 / Black screen / Esc
+          Row(
+            children: [
+              Expanded(
+                child: _ActionCard(
+                  icon: Icons.slideshow_rounded,
+                  label: l10n.t('remote_start_f5'),
+                  onTap: () => _sendKey(0x00, 0x3E),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _ActionCard(
+                  icon: Icons.visibility_off_outlined,
+                  label: l10n.t('remote_black_b'),
+                  onTap: () => _sendKey(0x00, 0x05),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _ActionCard(
+                  icon: Icons.close_rounded,
+                  label: l10n.t('remote_exit_esc'),
+                  onTap: () => _sendKey(0x00, 0x29),
                 ),
               ),
             ],
           ),
-        ),
-        const SizedBox(height: 12),
-        // Quick presentation keys: F5 / Black screen / Esc
-        Row(
-          children: [
-            Expanded(
-              child: _ActionCard(
-                icon: Icons.slideshow_rounded,
-                label: 'Start (F5)',
-                onTap: () => _sendKey(0x00, 0x3E),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _ActionCard(
-                icon: Icons.visibility_off_outlined,
-                label: 'Black (B)',
-                onTap: () => _sendKey(0x00, 0x05),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _ActionCard(
-                icon: Icons.close_rounded,
-                label: 'Exit (Esc)',
-                onTap: () => _sendKey(0x00, 0x29),
-              ),
-            ),
-          ],
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

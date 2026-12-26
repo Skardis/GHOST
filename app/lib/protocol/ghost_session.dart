@@ -56,6 +56,73 @@ class GhostAuthException implements Exception {
   String toString() => message;
 }
 
+class DonglePairedPhone {
+  const DonglePairedPhone({
+    required this.keyId,
+    required this.keyIdHex,
+    required this.name,
+    required this.isCurrent,
+  });
+
+  final Uint8List keyId;
+  final String keyIdHex;
+  final String name;
+  final bool isCurrent;
+}
+
+class DonglePairedPhonesPage {
+  const DonglePairedPhonesPage({
+    required this.totalCount,
+    required this.maxSlots,
+    required this.offset,
+    required this.currentKeyIdHex,
+    required this.items,
+  });
+
+  final int totalCount;
+  final int maxSlots;
+  final int offset;
+  final String currentKeyIdHex;
+  final List<DonglePairedPhone> items;
+}
+
+enum UsbProfileMode {
+  normal(0),
+  stealthKeyboard(1);
+
+  const UsbProfileMode(this.code);
+  final int code;
+
+  static UsbProfileMode fromCode(int code) {
+    return code == 1 ? UsbProfileMode.stealthKeyboard : UsbProfileMode.normal;
+  }
+}
+
+class UsbIdentityConfig {
+  const UsbIdentityConfig({
+    this.profile = UsbProfileMode.normal,
+    this.hideFidoInStealth = false,
+  });
+
+  final UsbProfileMode profile;
+  final bool hideFidoInStealth;
+
+  bool get isStealth => profile == UsbProfileMode.stealthKeyboard;
+
+  UsbIdentityConfig copyWith({
+    UsbProfileMode? profile,
+    bool? hideFidoInStealth,
+  }) {
+    return UsbIdentityConfig(
+      profile: profile ?? this.profile,
+      hideFidoInStealth: hideFidoInStealth ?? this.hideFidoInStealth,
+    );
+  }
+}
+
+String _hexBytes(List<int> bytes) =>
+    bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+
 class GhostSessionClient {
   GhostSessionClient({
     required Future<void> Function(Uint8List chunk) sendChunk,
@@ -237,15 +304,31 @@ class GhostSessionClient {
     final kp = await GhostCrypto.generateX25519KeyPair();
     final cPk = await GhostCrypto.x25519PublicBytes(kp);
     final cNonce = GhostCrypto.randomBytes(16);
+    final keyId = await GhostCrypto.computeKeyId(pairingKey);
 
-    final clientHello = Uint8List(49);
-    clientHello[0] = GhostProtoConst.msgClientHello;
-    clientHello.setRange(1, 33, cPk);
-    clientHello.setRange(33, 49, cNonce);
+    final clientHelloV2 = Uint8List(57);
+    clientHelloV2[0] = GhostProtoConst.msgClientHello;
+    clientHelloV2.setRange(1, 33, cPk);
+    clientHelloV2.setRange(33, 49, cNonce);
+    clientHelloV2.setRange(49, 57, keyId);
 
-    final serverHelloFuture = _waitForHandshakeMsg(const Duration(seconds: 10));
-    await _sendMessage(clientHello);
-    final serverHello = await serverHelloFuture;
+    var serverHelloFuture = _waitForHandshakeMsg(const Duration(seconds: 10));
+    await _sendMessage(clientHelloV2);
+    var serverHello = await serverHelloFuture;
+
+    // Seamless fallback for pre-Multi-Phone firmware (v0.4.0..v0.4.3) that only accepts 49B ClientHello.
+    if (serverHello.length == 2 &&
+        serverHello[0] == GhostProtoConst.msgAuthResult &&
+        serverHello[1] == GhostProtoConst.authStatusFailed) {
+      final clientHelloLegacy = Uint8List(49);
+      clientHelloLegacy[0] = GhostProtoConst.msgClientHello;
+      clientHelloLegacy.setRange(1, 33, cPk);
+      clientHelloLegacy.setRange(33, 49, cNonce);
+
+      serverHelloFuture = _waitForHandshakeMsg(const Duration(seconds: 10));
+      await _sendMessage(clientHelloLegacy);
+      serverHello = await serverHelloFuture;
+    }
 
     if (serverHello.length == 2 &&
         serverHello[0] == GhostProtoConst.msgAuthResult) {
@@ -750,6 +833,125 @@ class GhostSessionClient {
       pass: pass,
       token: token,
     );
+  }
+
+  static DonglePairedPhonesPage decodePairedDevicesResponse(Uint8List rsp) {
+    if (rsp.length < 13 || rsp[0] != 0x8D) {
+      throw const FormatException('Invalid paired devices response');
+    }
+    final totalCount = rsp[1];
+    final maxSlots = rsp[2];
+    final offset = rsp[3];
+    final currentHex = _hexBytes(rsp.sublist(4, 12));
+    final count = rsp[12];
+    var pos = 13;
+    final items = <DonglePairedPhone>[];
+    for (var i = 0; i < count; i++) {
+      if (pos + 9 > rsp.length) break;
+      final kid = Uint8List.fromList(rsp.sublist(pos, pos + 8));
+      pos += 8;
+      final nameLen = rsp[pos++];
+      if (pos + nameLen > rsp.length) break;
+      final name = utf8.decode(
+        rsp.sublist(pos, pos + nameLen),
+        allowMalformed: true,
+      );
+      pos += nameLen;
+      final kidHex = _hexBytes(kid);
+      items.add(
+        DonglePairedPhone(
+          keyId: kid,
+          keyIdHex: kidHex,
+          name: name.isNotEmpty ? name : 'Phone',
+          isCurrent: kidHex == currentHex,
+        ),
+      );
+    }
+    return DonglePairedPhonesPage(
+      totalCount: totalCount,
+      maxSlots: maxSlots,
+      offset: offset,
+      currentKeyIdHex: currentHex,
+      items: items,
+    );
+  }
+
+  static UsbIdentityConfig decodeUsbIdentityResponse(Uint8List rsp) {
+    if (rsp.length != 3 || rsp[0] != 0x8E) {
+      throw const FormatException('Invalid USB identity response');
+    }
+    return UsbIdentityConfig(
+      profile: UsbProfileMode.fromCode(rsp[1]),
+      hideFidoInStealth: rsp[2] != 0,
+    );
+  }
+
+  Future<DonglePairedPhonesPage> listPairedDevicesPage({int offset = 0}) async {
+    final rsp = await _sendEncryptedRaw(
+      Uint8List.fromList([0x24, offset.clamp(0, 255)]),
+    );
+    return decodePairedDevicesResponse(rsp);
+  }
+
+  Future<({List<DonglePairedPhone> phones, int maxSlots})>
+      listAllPairedDevices() async {
+    final all = <DonglePairedPhone>[];
+    var maxSlots = 60;
+    var offset = 0;
+    while (true) {
+      final page = await listPairedDevicesPage(offset: offset);
+      maxSlots = page.maxSlots;
+      all.addAll(page.items);
+      if (page.items.isEmpty || all.length >= page.totalCount) break;
+      offset += page.items.length;
+    }
+    return (phones: all, maxSlots: maxSlots);
+  }
+
+  Future<GhostAck> renamePairedDevice(Uint8List keyId, String name) {
+    if (keyId.length != 8) {
+      throw ArgumentError.value(keyId.length, 'keyId', 'Must be 8 bytes');
+    }
+    var nameBytes = utf8.encode(name.trim());
+    if (nameBytes.length > 20) {
+      var end = 20;
+      while (end > 0 && (nameBytes[end] & 0xC0) == 0x80) {
+        end -= 1;
+      }
+      nameBytes = nameBytes.sublist(0, end);
+    }
+    final plain = Uint8List(10 + nameBytes.length);
+    plain[0] = 0x25;
+    plain.setRange(1, 9, keyId);
+    plain[9] = nameBytes.length;
+    plain.setRange(10, 10 + nameBytes.length, nameBytes);
+    return _sendEncryptedCommand(plain);
+  }
+
+  Future<GhostAck> deletePairedDevice(Uint8List keyId) {
+    if (keyId.length != 8) {
+      throw ArgumentError.value(keyId.length, 'keyId', 'Must be 8 bytes');
+    }
+    final plain = Uint8List(9);
+    plain[0] = 0x26;
+    plain.setRange(1, 9, keyId);
+    return _sendEncryptedCommand(plain);
+  }
+
+  Future<UsbIdentityConfig> getUsbIdentity() async {
+    final rsp = await _sendEncryptedRaw(Uint8List.fromList([0x27]));
+    return decodeUsbIdentityResponse(rsp);
+  }
+
+  Future<UsbIdentityConfig> setUsbIdentity(UsbIdentityConfig cfg) async {
+    final rsp = await _sendEncryptedRaw(
+      Uint8List.fromList([
+        0x28,
+        cfg.profile.code,
+        cfg.hideFidoInStealth ? 1 : 0,
+      ]),
+    );
+    return decodeUsbIdentityResponse(rsp);
   }
 
   Future<Uint8List> _sendEncryptedRaw(

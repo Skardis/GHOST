@@ -374,11 +374,13 @@ class BitwardenClient {
         final encName = (c['name'] ?? c['Name']) as String?;
         final encUser = (loginObj['username'] ?? loginObj['Username']) as String?;
         final encPass = (loginObj['password'] ?? loginObj['Password']) as String?;
+        final encTotp = (loginObj['totp'] ?? loginObj['Totp']) as String?;
         final rawUris = (loginObj['uris'] ?? loginObj['Uris']) as List<dynamic>? ?? const [];
 
         final name = (await BitwardenCrypto.decryptOptionalString(encName, activeKey)) ?? 'Unnamed';
         final username = await BitwardenCrypto.decryptOptionalString(encUser, activeKey);
         final password = await BitwardenCrypto.decryptOptionalString(encPass, activeKey);
+        final totp = await BitwardenCrypto.decryptOptionalString(encTotp, activeKey);
 
         final uris = <String>[];
         for (final u in rawUris) {
@@ -396,6 +398,7 @@ class BitwardenClient {
           username: username,
           password: password,
           uris: uris,
+          totp: totp,
         ));
       } catch (_) {
         // Skip unreadable organization items or unsupported cipher types without aborting sync

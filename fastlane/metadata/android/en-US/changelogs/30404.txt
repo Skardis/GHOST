@@ -1,0 +1,4 @@
+- Live TOTP (2FA) codes for Bitwarden/Vaultwarden and offline KeePass (.kdbx 3.1/4.x) vault with biometrics
+- Stream Deck-style Macro Deck (portrait/landscape fullscreen), Air Mouse pointer, and Android Quick Settings Tile
+- Multi-Phone pairing (up to 60 devices) with management UI and Stealth USB Profile
+- Added 15-language app localization with in-app language picker

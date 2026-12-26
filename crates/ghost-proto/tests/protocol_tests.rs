@@ -252,6 +252,7 @@ fn deterministic_test_vector_for_dart_cross_check() {
 
     println!("SAS={:06}", sas);
     println!("PSK={}", hex(&psk.0));
+    println!("KEY_ID={}", hex(&ghost_proto::crypto::compute_key_id(&psk.0)));
     println!("C2S={}", hex(&keys.c2s_key));
     println!("S2C={}", hex(&keys.s2c_key));
     println!("SERVER_AUTH={}", hex(&server_auth));
@@ -662,6 +663,85 @@ fn cbor_and_fido_drive_roundtrip() {
         }
         _ => panic!("expected SectorData"),
     }
+}
+
+#[test]
+fn multi_phone_client_hello_v2_and_commands_roundtrip() {
+    let psk1 = [0x11u8; 32];
+    let psk2 = [0x22u8; 32];
+    let kid1 = ghost_proto::crypto::compute_key_id(&psk1);
+    let kid2 = ghost_proto::crypto::compute_key_id(&psk2);
+    assert_ne!(kid1, kid2);
+
+    let c_sk = [0x01u8; 32];
+    let s_sk = [0x02u8; 32];
+    let c_nonce = [0x03u8; 16];
+    let s_nonce = [0x04u8; 16];
+
+    // 57-byte v2 ClientHello carries key_id
+    let ch2 = ClientSession::build_client_hello_v2(&c_sk, &c_nonce, &psk2);
+    assert_eq!(ch2.len(), 57);
+    assert_eq!(ServerSession::extract_client_hello_key_id(&ch2), Some(kid2));
+
+    let mut server = ServerSession::new();
+    let mut client = ClientSession::new();
+    let sh = server.on_client_hello(&ch2, Some(&psk2), s_sk, s_nonce).unwrap();
+    let ca = client.process_server_hello(&c_sk, &c_nonce, &psk2, &sh).unwrap();
+    assert_eq!(server.on_client_auth(&ca).unwrap(), [0x04, 0x00]);
+    assert_eq!(server.active_key_id(), Some(kid2));
+
+    // Legacy 49-byte ClientHello still works
+    let ch1 = ClientSession::build_client_hello(&c_sk, &c_nonce);
+    assert_eq!(ServerSession::extract_client_hello_key_id(&ch1), None);
+    server.reset();
+    assert_eq!(server.active_key_id(), None);
+    let sh1 = server.on_client_hello(&ch1, Some(&psk1), s_sk, s_nonce).unwrap();
+    let ca1 = client.process_server_hello(&c_sk, &c_nonce, &psk1, &sh1).unwrap();
+    assert_eq!(server.on_client_auth(&ca1).unwrap(), [0x04, 0x00]);
+    assert_eq!(server.active_key_id(), Some(kid1));
+
+    // Command roundtrips
+    let list = ghost_proto::command::encode_list_paired_devices(12);
+    assert_eq!(
+        decode_command(&list).unwrap(),
+        Command::ListPairedDevices { offset: 12 }
+    );
+
+    let mut ren_buf: Vec<u8, 64> = Vec::new();
+    ghost_proto::command::encode_rename_paired_device(&kid2, "My Tablet", &mut ren_buf).unwrap();
+    match decode_command(&ren_buf).unwrap() {
+        Command::RenamePairedDevice { key_id, name } => {
+            assert_eq!(key_id, kid2);
+            assert_eq!(name.as_str(), "My Tablet");
+        }
+        _ => panic!("expected RenamePairedDevice"),
+    }
+
+    let del = ghost_proto::command::encode_delete_paired_device(&kid1);
+    assert_eq!(
+        decode_command(&del).unwrap(),
+        Command::DeletePairedDevice { key_id: kid1 }
+    );
+
+    assert_eq!(
+        decode_command(&[ghost_proto::command::CMD_GET_USB_IDENTITY]).unwrap(),
+        Command::GetUsbIdentity
+    );
+
+    let usb_cfg = ghost_proto::command::UsbIdentityConfig {
+        profile: ghost_proto::command::UsbProfile::StealthKeyboard,
+        hide_fido_in_stealth: true,
+    };
+    let set_usb = ghost_proto::command::encode_set_usb_identity(&usb_cfg);
+    assert_eq!(
+        decode_command(&set_usb).unwrap(),
+        Command::SetUsbIdentity(usb_cfg)
+    );
+    let rsp_usb = ghost_proto::command::encode_usb_identity_response(&usb_cfg);
+    assert_eq!(
+        decode_response(&rsp_usb).unwrap(),
+        Response::UsbIdentity(usb_cfg)
+    );
 }
 
 fn hex(bytes: &[u8]) -> std::string::String {

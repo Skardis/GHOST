@@ -10,15 +10,19 @@ use ghost_proto::{
         encode_fido_cred_empty, encode_fido_cred_response, encode_fido_info_response,
         encode_fido_prompt, encode_fido_slots_response, encode_fido_state_response,
         encode_jiggler_state_response, encode_led_config_response, encode_ota_info_response,
+        encode_paired_devices_response, encode_usb_identity_response,
         AckResponse, AckStatus, Command, DriveMode, DriveState, FidoInfo, JigglerConfig, LedConfig,
-        CMD_ABORT, CMD_CLEAR_DIAG_LOG, CMD_CONSUMER_KEY, CMD_FIDO_DELETE_CRED, CMD_FIDO_RESPONSE,
-        CMD_FIDO_SET_PIN, CMD_FIDO_SET_UV_CONFIG, CMD_OTA_ABORT, CMD_OTA_BEGIN,
-        CMD_OTA_CHUNK, CMD_OTA_FINISH, CMD_PING, CMD_RESET_DONGLE, CMD_SET_CLIENT_VERSION,
-        CMD_SET_JIGGLER, CMD_SET_LED_CONFIG, CMD_SET_MOUSE_CONFIG, CMD_SET_MOUSE_ENABLED,
+        PairedDeviceSummary, UsbIdentityConfig,
+        CMD_ABORT, CMD_CLEAR_DIAG_LOG, CMD_CONSUMER_KEY, CMD_DELETE_PAIRED_DEVICE,
+        CMD_FIDO_DELETE_CRED, CMD_FIDO_RESPONSE, CMD_FIDO_SET_PIN, CMD_FIDO_SET_UV_CONFIG,
+        CMD_OTA_ABORT, CMD_OTA_BEGIN, CMD_OTA_CHUNK, CMD_OTA_FINISH, CMD_PING,
+        CMD_RENAME_PAIRED_DEVICE, CMD_RESET_DONGLE, CMD_SET_CLIENT_VERSION, CMD_SET_JIGGLER,
+        CMD_SET_LED_CONFIG, CMD_SET_MOUSE_CONFIG, CMD_SET_MOUSE_ENABLED, CMD_SET_USB_IDENTITY,
         CMD_STORAGE_FORMAT, CMD_STORAGE_WRITE_SECTOR, CMD_TYPE_KEYSTROKES, MAX_KEYSTROKES,
-        RESET_FLAG_FIDO, RESET_FLAG_LED, RESET_FLAG_PAIRING, RESET_FLAG_STORAGE, SECTOR_SIZE,
+        MAX_PAIRED_DEVICES, PAIRED_NAME_MAX_LEN, RESET_FLAG_FIDO, RESET_FLAG_LED,
+        RESET_FLAG_PAIRING, RESET_FLAG_STORAGE, SECTOR_SIZE,
     },
-    crypto::{MSG_CLIENT_AUTH, MSG_CLIENT_DATA, MSG_CLIENT_HELLO, MSG_PAIR_HELLO},
+    crypto::{compute_key_id, MSG_CLIENT_AUTH, MSG_CLIENT_DATA, MSG_CLIENT_HELLO, MSG_PAIR_HELLO},
     framing::{ChunkReassembler, FLAG_END, FLAG_START, MAX_MSG_LEN},
     session::{ServerSession, SessionError, AUTH_STATUS_FAILED, AUTH_STATUS_NOT_PAIRED},
     FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_PATCH, MIN_APP_VERSION_MAJOR,
@@ -35,11 +39,15 @@ use crate::{
     fido2::{sync_fido_runtime_flags, FIDO_PROMPT_SIGNAL, FIDO_UP_RESPONSE},
     led::{get_led_config, set_led_config, set_led_state, LedState},
     ota::{query_ota_info, OtaSession},
-    storage::{FidoState, ResidentCred, INTERNAL_DISK_SECTORS, MAX_RESIDENT_CREDS, STORAGE},
+    storage::{
+        FidoState, PairedPhoneRecord, ResidentCred, INTERNAL_DISK_SECTORS, MAX_RESIDENT_CREDS,
+        STORAGE,
+    },
     usb_hid::{
-        set_usb_mouse_enabled, AuxHidCommand, KeystrokeJob, ABORT_TYPING, AUX_HID_QUEUE,
-        BLE_CONNECTED, JIGGLER_ENABLED, JIGGLER_INTERVAL_SECS, JIGGLER_WAKE, KEYSTROKE_QUEUE,
-        MOUSE_SMOOTHING_ENABLED, TYPING_ACTIVE, USB_READY,
+        get_usb_identity_runtime, set_usb_identity_runtime, set_usb_mouse_enabled, AuxHidCommand,
+        KeystrokeJob, ABORT_TYPING, AUX_HID_QUEUE, BLE_CONNECTED, JIGGLER_ENABLED,
+        JIGGLER_INTERVAL_SECS, JIGGLER_WAKE, KEYSTROKE_QUEUE, MOUSE_SMOOTHING_ENABLED,
+        TYPING_ACTIVE, USB_READY,
     },
     wifi_bridge::{
         set_drive_mode_runtime, DIRECT_DISK_SECTORS, DRIVE_CREDS, DRIVE_MEDIA_CHANGED, DRIVE_MODE,
@@ -142,6 +150,41 @@ async fn send_chunked<P: PacketPool>(
     }
 }
 
+fn find_psk_for_client_hello<'a>(
+    phones: &'a [PairedPhoneRecord],
+    msg: &[u8],
+) -> Option<&'a [u8; 32]> {
+    if let Some(kid) = ServerSession::extract_client_hello_key_id(msg) {
+        phones
+            .iter()
+            .find(|p| p.key_id == kid)
+            .map(|p| &p.pairing_key)
+    } else {
+        phones.first().map(|p| &p.pairing_key)
+    }
+}
+
+fn next_default_phone_name(phones: &[PairedPhoneRecord]) -> HeaplessString<PAIRED_NAME_MAX_LEN> {
+    let mut name: HeaplessString<PAIRED_NAME_MAX_LEN> = HeaplessString::new();
+    for num in 1..=(MAX_PAIRED_DEVICES + 1) {
+        name.clear();
+        let _ = core::fmt::write(&mut name, format_args!("Phone {}", num));
+        if !phones.iter().any(|p| p.name_str() == name.as_str()) {
+            return name;
+        }
+    }
+    name.clear();
+    let _ = name.push_str("Phone");
+    name
+}
+
+fn clear_paired_phones_mem(phones: &mut alloc::vec::Vec<PairedPhoneRecord>) {
+    for p in phones.iter_mut() {
+        p.zeroize();
+    }
+    phones.clear();
+}
+
 pub async fn run_ble_loop<'d>(bt: BT<'d>, mac: [u8; 6]) {
     let connector = BleConnector::new(bt, Default::default()).expect("BLE controller init failed");
     let controller: ExternalController<_, 10> = ExternalController::new(connector);
@@ -167,14 +210,14 @@ pub async fn run_ble_loop<'d>(bt: BT<'d>, mac: [u8; 6]) {
 
     let rng = Rng::new();
 
-    let (led_cfg, initial_psk) = {
+    let (led_cfg, initial_phones) = {
         let mut guard = STORAGE.lock().await;
         let ks = guard.as_mut().expect("storage initialized");
-        (ks.load_led_config(), ks.load_pairing_key())
+        (ks.load_led_config(), ks.load_paired_phones())
     };
     set_led_config(led_cfg);
-    let mut stored_psk: Option<[u8; 32]> = initial_psk;
-    let mut pairing_until: Option<Instant> = if stored_psk.is_none() {
+    let mut paired_phones: alloc::vec::Vec<PairedPhoneRecord> = initial_phones;
+    let mut pairing_until: Option<Instant> = if paired_phones.is_empty() {
         set_led_state(LedState::Unpaired);
         Some(Instant::now() + Duration::from_secs(3600))
     } else {
@@ -205,7 +248,7 @@ pub async fn run_ble_loop<'d>(bt: BT<'d>, mac: [u8; 6]) {
 
         loop {
             if let Some(deadline) = pairing_until {
-                if Instant::now() >= deadline && stored_psk.is_some() {
+                if Instant::now() >= deadline && !paired_phones.is_empty() {
                     pairing_until = None;
                     set_led_state(LedState::Idle);
                 }
@@ -235,7 +278,7 @@ pub async fn run_ble_loop<'d>(bt: BT<'d>, mac: [u8; 6]) {
                     continue;
                 }
                 Either::Second(boot_evt) => {
-                    handle_idle_boot_event(boot_evt, &mut stored_psk, &mut pairing_until).await;
+                    handle_idle_boot_event(boot_evt, &mut paired_phones, &mut pairing_until).await;
                     continue;
                 }
             };
@@ -253,7 +296,7 @@ pub async fn run_ble_loop<'d>(bt: BT<'d>, mac: [u8; 6]) {
             diag::record_event("ble connected");
             log::info!("BLE client connected");
 
-            handle_connection(&conn, &server, &rng, &mut stored_psk, &mut pairing_until).await;
+            handle_connection(&conn, &server, &rng, &mut paired_phones, &mut pairing_until).await;
 
             diag::OTA_ACTIVE.store(false, Ordering::Release);
             BLE_CONNECTED.store(false, Ordering::Release);
@@ -261,7 +304,7 @@ pub async fn run_ble_loop<'d>(bt: BT<'d>, mac: [u8; 6]) {
             if !JIGGLER_ENABLED.load(Ordering::Acquire) {
                 set_usb_mouse_enabled(false);
             }
-            if stored_psk.is_none() {
+            if paired_phones.is_empty() {
                 pairing_until = Some(Instant::now() + Duration::from_secs(3600));
                 set_led_state(LedState::Unpaired);
             } else if pairing_until.is_some() {
@@ -291,7 +334,7 @@ pub async fn run_ble_loop<'d>(bt: BT<'d>, mac: [u8; 6]) {
 
 async fn handle_idle_boot_event(
     evt: BootEvent,
-    stored_psk: &mut Option<[u8; 32]>,
+    paired_phones: &mut alloc::vec::Vec<PairedPhoneRecord>,
     pairing_until: &mut Option<Instant>,
 ) {
     match evt {
@@ -302,21 +345,20 @@ async fn handle_idle_boot_event(
             set_led_state(LedState::PairingWaitConfirm);
         }
         BootEvent::FactoryReset10s => {
-            log::warn!("Factory reset: erasing keys, LED config, and FIDO2 credentials");
+            log::warn!("Factory reset: erasing keys, LED config, USB profile, and FIDO2 credentials");
             {
                 let mut guard = STORAGE.lock().await;
                 if let Some(ref mut ks) = *guard {
-                    let _ = ks.erase_pairing_key();
+                    let _ = ks.erase_all_paired_phones();
                     let _ = ks.erase_led_config();
+                    let _ = ks.erase_usb_identity();
                     ks.erase_fido_all();
                 }
             }
             sync_fido_runtime_flags(false, true);
             set_led_config(LedConfig::default());
-            if let Some(ref mut k) = stored_psk {
-                k.zeroize();
-            }
-            *stored_psk = None;
+            set_usb_identity_runtime(UsbIdentityConfig::default(), true);
+            clear_paired_phones_mem(paired_phones);
             *pairing_until = Some(Instant::now() + Duration::from_secs(3600));
             set_led_state(LedState::Unpaired);
         }
@@ -327,7 +369,7 @@ async fn handle_connection<P: PacketPool>(
     conn: &GattConnection<'_, '_, P>,
     server: &GhostGattServer<'_>,
     rng: &Rng,
-    stored_psk: &mut Option<[u8; 32]>,
+    paired_phones: &mut alloc::vec::Vec<PairedPhoneRecord>,
     pairing_until: &mut Option<Instant>,
 ) {
     let rx_handle = server.ghost.rx.handle;
@@ -393,13 +435,13 @@ async fn handle_connection<P: PacketPool>(
                         let pairing_active = pairing_until
                             .map(|d| Instant::now() < d)
                             .unwrap_or(false)
-                            || stored_psk.is_none();
+                            || paired_phones.is_empty();
 
                         process_protocol_message(
                             &msg_copy,
                             pairing_active,
                             rng,
-                            stored_psk,
+                            paired_phones,
                             pairing_until,
                             &mut session,
                             &mut pair_confirm_deadline,
@@ -422,21 +464,43 @@ async fn handle_connection<P: PacketPool>(
                 BootEvent::ShortPress => {
                     if let Some((new_psk, complete_msg)) = session.confirm_pairing() {
                         pair_confirm_deadline = None;
-                        let saved = {
+                        let kid = compute_key_id(&new_psk);
+                        let existing_idx = paired_phones.iter().position(|p| p.key_id == kid);
+                        let mut candidate = paired_phones.clone();
+                        let fits = if let Some(idx) = existing_idx {
+                            candidate[idx].pairing_key = new_psk;
+                            true
+                        } else if candidate.len() < MAX_PAIRED_DEVICES {
+                            let label = next_default_phone_name(&candidate);
+                            candidate.push(PairedPhoneRecord::new(new_psk, label.as_str()));
+                            true
+                        } else {
+                            log::warn!("Paired phone limit ({}) reached", MAX_PAIRED_DEVICES);
+                            false
+                        };
+                        let saved = if fits {
                             let mut guard = STORAGE.lock().await;
                             guard
                                 .as_mut()
-                                .map(|ks| ks.save_pairing_key(&new_psk).is_ok())
+                                .map(|ks| ks.save_paired_phones(&candidate).is_ok())
                                 .unwrap_or(false)
+                        } else {
+                            false
                         };
                         if saved {
-                            *stored_psk = Some(new_psk);
+                            clear_paired_phones_mem(paired_phones);
+                            *paired_phones = candidate;
                             *pairing_until = None;
                             set_led_state(LedState::Connected);
                             send_chunked(tx_char, conn, &complete_msg).await;
-                            log::info!("Pairing confirmed and saved to flash");
+                            log::info!(
+                                "Pairing confirmed ({}/{} phones)",
+                                paired_phones.len(),
+                                MAX_PAIRED_DEVICES
+                            );
                         } else {
-                            let cancel = session.cancel_pairing();
+                            clear_paired_phones_mem(&mut candidate);
+                            let cancel = [ghost_proto::crypto::MSG_PAIR_COMPLETE, 0x01];
                             send_chunked(tx_char, conn, &cancel).await;
                         }
                     }
@@ -449,18 +513,17 @@ async fn handle_connection<P: PacketPool>(
                     {
                         let mut guard = STORAGE.lock().await;
                         if let Some(ref mut ks) = *guard {
-                            let _ = ks.erase_pairing_key();
+                            let _ = ks.erase_all_paired_phones();
                             let _ = ks.erase_led_config();
+                            let _ = ks.erase_usb_identity();
                             ks.erase_fido_all();
                         }
                     }
                     sync_fido_runtime_flags(false, true);
                     ota_session = None;
                     set_led_config(LedConfig::default());
-                    if let Some(ref mut k) = stored_psk {
-                        k.zeroize();
-                    }
-                    *stored_psk = None;
+                    set_usb_identity_runtime(UsbIdentityConfig::default(), true);
+                    clear_paired_phones_mem(paired_phones);
                     session.reset();
                     *pairing_until = Some(Instant::now() + Duration::from_secs(3600));
                     set_led_state(LedState::Unpaired);
@@ -492,7 +555,7 @@ async fn handle_connection<P: PacketPool>(
                         pair_confirm_deadline = None;
                         let cancel = session.cancel_pairing();
                         send_chunked(tx_char, conn, &cancel).await;
-                        set_led_state(if stored_psk.is_some() {
+                        set_led_state(if !paired_phones.is_empty() {
                             LedState::Connected
                         } else {
                             LedState::Unpaired
@@ -538,6 +601,11 @@ fn is_version_exempt(cmd: &Command<'_>) -> bool {
             | Command::ResetDongle(_)
             | Command::GetDiagLog { .. }
             | Command::ClearDiagLog
+            | Command::ListPairedDevices { .. }
+            | Command::RenamePairedDevice { .. }
+            | Command::DeletePairedDevice { .. }
+            | Command::GetUsbIdentity
+            | Command::SetUsbIdentity(_)
     )
 }
 
@@ -546,7 +614,7 @@ async fn process_protocol_message<P: PacketPool>(
     msg: &[u8],
     pairing_active: bool,
     rng: &Rng,
-    stored_psk: &mut Option<[u8; 32]>,
+    paired_phones: &mut alloc::vec::Vec<PairedPhoneRecord>,
     pairing_until: &mut Option<Instant>,
     session: &mut ServerSession,
     pair_confirm_deadline: &mut Option<Instant>,
@@ -583,7 +651,18 @@ async fn process_protocol_message<P: PacketPool>(
             let mut s_nonce = [0u8; 16];
             rng.read(&mut s_sk);
             rng.read(&mut s_nonce);
-            let res = session.on_client_hello(msg, stored_psk.as_ref(), s_sk, s_nonce);
+            let psk_opt = if paired_phones.is_empty() {
+                None
+            } else {
+                find_psk_for_client_hello(paired_phones, msg)
+            };
+            let res = if paired_phones.is_empty() {
+                Err(SessionError::NotPaired)
+            } else if psk_opt.is_none() {
+                Err(SessionError::AuthFailed)
+            } else {
+                session.on_client_hello(msg, psk_opt, s_sk, s_nonce)
+            };
             s_sk.zeroize();
 
             match res {
@@ -637,6 +716,7 @@ async fn process_protocol_message<P: PacketPool>(
 
             let usb_ready = USB_READY.load(Ordering::Acquire);
             let mut reset_pairing_after_ack = false;
+            let mut disconnect_after_ack = false;
             let mut reboot_after_ack = false;
             let mut rsp_bytes: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
             let push_ack = |dst: &mut alloc::vec::Vec<u8>, cmd_type: u8, status: AckStatus| {
@@ -1036,7 +1116,7 @@ async fn process_protocol_message<P: PacketPool>(
                                     DRIVE_MEDIA_CHANGED.store(true, Ordering::Release);
                                 }
                                 if (clean_flags & RESET_FLAG_PAIRING) != 0 {
-                                    let _ = ks.erase_pairing_key();
+                                    let _ = ks.erase_all_paired_phones();
                                     reset_pairing_after_ack = true;
                                 }
                                 true
@@ -1295,6 +1375,122 @@ async fn process_protocol_message<P: PacketPool>(
                         },
                     );
                 }
+                Ok(Command::ListPairedDevices { offset }) => {
+                    let start = (offset as usize).min(paired_phones.len());
+                    let mut summaries: Vec<PairedDeviceSummary, 16> = Vec::new();
+                    for p in paired_phones.iter().skip(start).take(16) {
+                        let mut nm: HeaplessString<PAIRED_NAME_MAX_LEN> = HeaplessString::new();
+                        let _ = nm.push_str(p.name_str());
+                        let _ = summaries.push(PairedDeviceSummary {
+                            key_id: p.key_id,
+                            name: nm,
+                        });
+                    }
+                    let current_kid = session.active_key_id().unwrap_or([0u8; 8]);
+                    let mut tmp: Vec<u8, 520> = Vec::new();
+                    let _ = encode_paired_devices_response(
+                        paired_phones.len().min(u8::MAX as usize) as u8,
+                        MAX_PAIRED_DEVICES as u8,
+                        start.min(u8::MAX as usize) as u8,
+                        &current_kid,
+                        &summaries,
+                        &mut tmp,
+                    );
+                    rsp_bytes.extend_from_slice(&tmp);
+                }
+                Ok(Command::RenamePairedDevice { key_id, name }) => {
+                    let ok = if let Some(idx) = paired_phones.iter().position(|p| p.key_id == key_id) {
+                        let mut candidate = paired_phones.clone();
+                        candidate[idx].set_name(name.as_str());
+                        let saved = {
+                            let mut guard = STORAGE.lock().await;
+                            guard
+                                .as_mut()
+                                .map(|ks| ks.save_paired_phones(&candidate).is_ok())
+                                .unwrap_or(false)
+                        };
+                        if saved {
+                            clear_paired_phones_mem(paired_phones);
+                            *paired_phones = candidate;
+                        } else {
+                            clear_paired_phones_mem(&mut candidate);
+                        }
+                        saved
+                    } else {
+                        false
+                    };
+                    push_ack(
+                        &mut rsp_bytes,
+                        CMD_RENAME_PAIRED_DEVICE,
+                        if ok {
+                            AckStatus::Ok
+                        } else {
+                            AckStatus::InvalidCommand
+                        },
+                    );
+                }
+                Ok(Command::DeletePairedDevice { key_id }) => {
+                    let ok = if let Some(idx) = paired_phones.iter().position(|p| p.key_id == key_id) {
+                        let mut candidate = paired_phones.clone();
+                        let mut removed = candidate.swap_remove(idx);
+                        removed.zeroize();
+                        let saved = if candidate.is_empty() {
+                            let mut guard = STORAGE.lock().await;
+                            guard
+                                .as_mut()
+                                .map(|ks| ks.erase_all_paired_phones().is_ok())
+                                .unwrap_or(false)
+                        } else {
+                            let mut guard = STORAGE.lock().await;
+                            guard
+                                .as_mut()
+                                .map(|ks| ks.save_paired_phones(&candidate).is_ok())
+                                .unwrap_or(false)
+                        };
+                        if saved {
+                            clear_paired_phones_mem(paired_phones);
+                            *paired_phones = candidate;
+                            if paired_phones.is_empty() {
+                                reset_pairing_after_ack = true;
+                            } else if session.active_key_id() == Some(key_id) {
+                                disconnect_after_ack = true;
+                            }
+                        } else {
+                            clear_paired_phones_mem(&mut candidate);
+                        }
+                        saved
+                    } else {
+                        false
+                    };
+                    push_ack(
+                        &mut rsp_bytes,
+                        CMD_DELETE_PAIRED_DEVICE,
+                        if ok {
+                            AckStatus::Ok
+                        } else {
+                            AckStatus::InvalidCommand
+                        },
+                    );
+                }
+                Ok(Command::GetUsbIdentity) => {
+                    let cfg = get_usb_identity_runtime();
+                    rsp_bytes.extend_from_slice(&encode_usb_identity_response(&cfg));
+                }
+                Ok(Command::SetUsbIdentity(cfg)) => {
+                    let ok = {
+                        let mut guard = STORAGE.lock().await;
+                        guard
+                            .as_mut()
+                            .map(|ks| ks.save_usb_identity(cfg).is_ok())
+                            .unwrap_or(false)
+                    };
+                    if ok {
+                        set_usb_identity_runtime(cfg, true);
+                        rsp_bytes.extend_from_slice(&encode_usb_identity_response(&cfg));
+                    } else {
+                        push_ack(&mut rsp_bytes, CMD_SET_USB_IDENTITY, AckStatus::InvalidCommand);
+                    }
+                }
                 Err(_) => {
                     let err = encode_error(0x01);
                     let mut out = alloc::vec![0u8; 64];
@@ -1327,13 +1523,12 @@ async fn process_protocol_message<P: PacketPool>(
                 esp_hal::system::software_reset();
             }
             if reset_pairing_after_ack {
-                if let Some(ref mut k) = stored_psk {
-                    k.zeroize();
-                }
-                *stored_psk = None;
+                clear_paired_phones_mem(paired_phones);
                 session.reset();
                 *pairing_until = Some(Instant::now() + Duration::from_secs(3600));
                 set_led_state(LedState::Unpaired);
+            } else if disconnect_after_ack {
+                session.reset();
             }
         }
         _ => {}

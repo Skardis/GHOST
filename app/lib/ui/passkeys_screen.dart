@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../l10n/ghost_l10n.dart';
 import '../main.dart';
 import '../models/fido_drive.dart';
 import '../protocol/fido_backup.dart';
@@ -454,7 +455,7 @@ class _PasskeysScreenState extends State<PasskeysScreen> {
     final paired = widget.controller.pairedDevices;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Security Key (FIDO2)'),
+        title: Text(context.l10n.t('passkeys_title')),
         actions: [
           IconButton(
             tooltip: 'Refresh',

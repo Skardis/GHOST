@@ -6,6 +6,9 @@ class AppSettings {
     this.bitwardenServerUrl = 'https://vault.bitwarden.com',
     this.allowSelfSignedCerts = false,
     this.bitwardenBiometricEnabled = false,
+    this.keepassEnabled = false,
+    this.keepassBiometricEnabled = false,
+    this.activeVaultSource = 'bitwarden',
     this.defaultLayoutId = 'us',
     this.enabledLayoutIds = BuiltInLayouts.defaultEnabledIds,
     this.pressEnterAfterTyping = true,
@@ -38,12 +41,44 @@ class AppSettings {
     this.proximityUnlockConfirm = true,
     this.proximityUnlockExpiryMins = 30,
     this.proximityWakeBeforeUnlock = true,
+    this.quickTilePresetId,
+    this.airMouseSensitivity = 1.5,
+    this.appLocaleCode = 'system',
   });
+
+  static const List<String> supportedLocaleCodes = [
+    'en',
+    'cs',
+    'sk',
+    'de',
+    'pl',
+    'es',
+    'fr',
+    'it',
+    'pt',
+    'nl',
+    'uk',
+    'ru',
+    'ja',
+    'zh',
+    'ko',
+  ];
+
+  static String normalizeLocaleCode(String? code) {
+    final normalized = code?.trim().toLowerCase();
+    if (normalized != null && supportedLocaleCodes.contains(normalized)) {
+      return normalized;
+    }
+    return 'system';
+  }
 
   final bool bitwardenEnabled;
   final String bitwardenServerUrl;
   final bool allowSelfSignedCerts;
   final bool bitwardenBiometricEnabled;
+  final bool keepassEnabled;
+  final bool keepassBiometricEnabled;
+  final String activeVaultSource; // 'bitwarden' | 'keepass'
   final String defaultLayoutId;
   final List<String> enabledLayoutIds;
   final bool pressEnterAfterTyping;
@@ -76,6 +111,9 @@ class AppSettings {
   final bool proximityUnlockConfirm;
   final int proximityUnlockExpiryMins;
   final bool proximityWakeBeforeUnlock;
+  final String? quickTilePresetId;
+  final double airMouseSensitivity;
+  final String appLocaleCode;
 
   static int normalizeDriveCapacity(int mb) {
     if (mb == 128 || mb == 256) return mb;
@@ -86,6 +124,11 @@ class AppSettings {
     if (ms >= 16) return 20;
     if (ms >= 10) return 12;
     return 8;
+  }
+
+  static String normalizeVaultSource(String? source) {
+    if (source == 'keepass') return 'keepass';
+    return 'bitwarden';
   }
 
   static String normalizePointerMode(String? mode) {
@@ -110,6 +153,9 @@ class AppSettings {
     String? bitwardenServerUrl,
     bool? allowSelfSignedCerts,
     bool? bitwardenBiometricEnabled,
+    bool? keepassEnabled,
+    bool? keepassBiometricEnabled,
+    String? activeVaultSource,
     String? defaultLayoutId,
     List<String>? enabledLayoutIds,
     bool? pressEnterAfterTyping,
@@ -144,6 +190,10 @@ class AppSettings {
     bool? proximityUnlockConfirm,
     int? proximityUnlockExpiryMins,
     bool? proximityWakeBeforeUnlock,
+    String? quickTilePresetId,
+    bool clearQuickTilePresetId = false,
+    double? airMouseSensitivity,
+    String? appLocaleCode,
   }) {
     final normalizedMode = pointerMode != null
         ? normalizePointerMode(pointerMode)
@@ -175,6 +225,12 @@ class AppSettings {
       allowSelfSignedCerts: allowSelfSignedCerts ?? this.allowSelfSignedCerts,
       bitwardenBiometricEnabled:
           bitwardenBiometricEnabled ?? this.bitwardenBiometricEnabled,
+      keepassEnabled: keepassEnabled ?? this.keepassEnabled,
+      keepassBiometricEnabled:
+          keepassBiometricEnabled ?? this.keepassBiometricEnabled,
+      activeVaultSource: normalizeVaultSource(
+        activeVaultSource ?? this.activeVaultSource,
+      ),
       defaultLayoutId: defaultLayoutId ?? this.defaultLayoutId,
       enabledLayoutIds: enabledLayoutIds ?? this.enabledLayoutIds,
       pressEnterAfterTyping:
@@ -222,6 +278,12 @@ class AppSettings {
           (proximityUnlockExpiryMins ?? this.proximityUnlockExpiryMins).clamp(0, 240),
       proximityWakeBeforeUnlock:
           proximityWakeBeforeUnlock ?? this.proximityWakeBeforeUnlock,
+      quickTilePresetId: clearQuickTilePresetId
+          ? null
+          : (quickTilePresetId ?? this.quickTilePresetId),
+      airMouseSensitivity:
+          (airMouseSensitivity ?? this.airMouseSensitivity).clamp(0.5, 4.0),
+      appLocaleCode: normalizeLocaleCode(appLocaleCode ?? this.appLocaleCode),
     );
   }
 }
