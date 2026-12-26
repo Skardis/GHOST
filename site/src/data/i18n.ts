@@ -35,7 +35,7 @@ export interface SiteStrings {
     ctaGuide: string;
     ctaDownload: string;
     ctaDocs: string;
-    scrollHint: string;
+    scrollAria: string;
   };
   downloadModal: {
     title: string;
@@ -102,6 +102,11 @@ export interface SiteStrings {
   docs: {
     searchPlaceholder: string;
     noResults: string;
+    searchMatches: string;
+    searchInSections: string;
+    clearSearch: string;
+    prevMatch: string;
+    nextMatch: string;
     copy: string;
     copied: string;
     downloadStl: string;
@@ -132,7 +137,7 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       ctaGuide: 'Start Interactive Guide',
       ctaDownload: 'Download',
       ctaDocs: 'Read Docs',
-      scrollHint: 'Scroll to explore inside the dongle',
+      scrollAria: 'Scroll to next section',
     },
     downloadModal: {
       title: 'Download GHOST',
@@ -225,6 +230,11 @@ export const STRINGS: Record<Lang, SiteStrings> = {
     docs: {
       searchPlaceholder: 'Search docs...',
       noResults: 'No matching sections found.',
+      searchMatches: 'matches',
+      searchInSections: 'in',
+      clearSearch: 'Clear',
+      prevMatch: 'Prev',
+      nextMatch: 'Next',
       copy: 'Copy',
       copied: 'Copied',
       downloadStl: 'Download STL (ready to slice)',
@@ -253,7 +263,7 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       ctaGuide: 'Spustit interaktivní průvodce',
       ctaDownload: 'Stáhnout',
       ctaDocs: 'Otevřít dokumentaci',
-      scrollHint: 'Scrolluj a podívej se dovnitř donglu',
+      scrollAria: 'Posunout na další sekci',
     },
     downloadModal: {
       title: 'Stáhnout GHOST',
@@ -346,6 +356,11 @@ export const STRINGS: Record<Lang, SiteStrings> = {
     docs: {
       searchPlaceholder: 'Hledat v dokumentaci...',
       noResults: 'Nic nenalezeno.',
+      searchMatches: 'výskytů',
+      searchInSections: 'v',
+      clearSearch: 'Zrušit',
+      prevMatch: 'Předchozí',
+      nextMatch: 'Další',
       copy: 'Kopírovat',
       copied: 'Zkopírováno',
       downloadStl: 'Stáhnout STL (připravené pro slicer)',

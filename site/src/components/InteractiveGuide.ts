@@ -9,7 +9,6 @@ interface MissionState {
   completed: Set<number>;
   active: number;
   // Mission 1: Flash
-  board: 's3-zero' | 'devkit';
   bootHeld: boolean;
   flashing: boolean;
   flashPct: number;
@@ -54,7 +53,6 @@ export class InteractiveGuide {
   private state: MissionState = {
     completed: new Set<number>(),
     active: 0,
-    board: 's3-zero',
     bootHeld: false,
     flashing: false,
     flashPct: 0,
@@ -75,7 +73,28 @@ export class InteractiveGuide {
     this.root = root;
     this.lang = lang;
     this.callbacks = callbacks;
+    this.callbacks.onLedColorChange?.(0xf59e0b);
     this.render();
+  }
+
+  private getLedStatus(): { hex: string; label: string } {
+    const cz = this.lang === 'cz';
+    const s = this.state;
+    if (s.active === 0) {
+      if (s.flashPct >= 100) {
+        return { hex: '#38bdf8', label: cz ? 'BLE Ready' : 'BLE Ready' };
+      }
+      return { hex: '#f59e0b', label: 'BOOT / DFU' };
+    }
+    if (s.active === 1) {
+      if (s.mitmDemo) return { hex: '#ef4444', label: 'MITM Mismatch' };
+      if (s.paired) return { hex: '#34d399', label: 'Paired E2EE' };
+      return { hex: '#38bdf8', label: cz ? 'BLE Párování' : 'BLE Pairing' };
+    }
+    if (s.active === 2) {
+      return { hex: '#34d399', label: 'USB HID Ready' };
+    }
+    return { hex: '#a78bfa', label: 'GHOST Link E2EE' };
   }
 
   public setLang(lang: Lang): void {
@@ -163,9 +182,10 @@ export class InteractiveGuide {
                 ? cz
                   ? 'Všech 4 misí dokončeno. Můžeš pokračovat do Dokumentace nebo stáhnout aplikaci.'
                   : 'All 4 missions completed. Ready for Docs or Downloads.'
-                : cz
-                  ? 'Tip: sleduj barvu LED na 3D donglu v pozadí.'
-                  : 'Tip: watch the 3D dongle LED react in the background.'
+                : (() => {
+                    const led = this.getLedStatus();
+                    return `<span class="guide-led-pill"><span class="guide-led-dot" style="background:${led.hex};box-shadow:0 0 10px ${led.hex}"></span><span>LED: ${led.label}</span></span>`;
+                  })()
             }
           </span>
           <button class="btn btn-primary" id="guide-next" ${this.state.active === TOTAL_MISSIONS - 1 ? 'disabled' : ''}>
@@ -199,11 +219,7 @@ export class InteractiveGuide {
         <div class="mission-grid">
           <div>
             <h2>${cz ? 'Mise 1: Nahraj firmware do ESP32-S3' : 'Mission 1: Flash firmware to ESP32-S3'}</h2>
-            <p class="muted">${cz ? 'Vyber svou desku, přepni ji do ROM download režimu tlačítkem BOOT a nahraj dual-slot OTA tabulku + firmware.' : 'Choose your board, enter ROM download mode with the BOOT button, and flash the dual-slot OTA table + firmware.'}</p>
-            <div class="btn-row">
-              <button class="chip ${s.board === 's3-zero' ? 'active' : ''}" data-board="s3-zero">ESP32-S3-Zero</button>
-              <button class="chip ${s.board === 'devkit' ? 'active' : ''}" data-board="devkit">ESP32-S3-DevKit</button>
-            </div>
+            <p class="muted">${cz ? 'Přepni ESP32-S3 do ROM download režimu tlačítkem BOOT a nahraj dual-slot OTA tabulku + firmware.' : 'Enter ROM download mode with the BOOT button and flash the dual-slot OTA table + firmware.'}</p>
             <div class="btn-row" style="margin-top:14px">
               <button class="btn ${s.bootHeld ? 'btn-accent' : 'btn-ghost'}" id="sim-boot">
                 ${s.bootHeld ? (cz ? 'BOOT podržen (DFU ready)' : 'BOOT active (DFU ready)') : cz ? '1. Podrž BOOT + připoj USB' : '1. Hold BOOT + plug USB'}
@@ -214,18 +230,14 @@ export class InteractiveGuide {
             </div>
           </div>
           <div class="sim-terminal">
-            <div class="sim-term-bar"><span>espflash - ${s.board === 's3-zero' ? 'board-s3-zero' : 'board-devkit'}</span><span class="sim-led ${s.flashPct >= 100 ? 'ok' : s.bootHeld ? 'warn' : ''}"></span></div>
-            <div class="sim-term-body">
-              ${
-                !s.bootHeld && s.flashPct === 0
-                  ? `<span class="dim">$ ${cz ? 'Čekám na BOOT režim...' : 'Waiting for BOOT download mode...'}</span>`
-                  : s.flashPct === 0
-                    ? `<span class="ok">$ ROM download mode detected on /dev/ttyACM0</span>`
-                    : `<div>$ writing ${escapeHtml(s.flashStage)}</div>
-                       <div class="sim-bar"><div class="sim-bar-fill" style="width:${s.flashPct}%"></div></div>
-                       <div>${s.flashPct}% ${s.flashPct >= 100 ? '<span class="ok">- Verified, BLE advertising GHOST-CA78</span>' : ''}</div>`
-              }
-            </div>
+            <div class="sim-term-bar"><span>espflash - esp32s3</span><span class="sim-led ${s.flashPct >= 100 ? 'ok' : s.bootHeld ? 'warn' : ''}"></span></div>
+            <div class="sim-term-body">${
+              !s.bootHeld && s.flashPct === 0
+                ? `<span class="dim">$ ${cz ? 'Čekám na BOOT režim...' : 'Waiting for BOOT download mode...'}</span>`
+                : s.flashPct === 0
+                  ? `<span class="ok">$ ROM download mode detected on /dev/ttyACM0</span>`
+                  : `<div>$ writing ${escapeHtml(s.flashStage)}</div><div class="sim-bar"><div class="sim-bar-fill" style="width:${s.flashPct}%"></div></div><div>${s.flashPct}% ${s.flashPct >= 100 ? '<span class="ok">- Verified, BLE advertising GHOST-CA78</span>' : ''}</div>`
+            }</div>
           </div>
         </div>
       `;
@@ -287,9 +299,7 @@ export class InteractiveGuide {
           </div>
           <div class="sim-terminal">
             <div class="sim-term-bar"><span>${cz ? 'Cílové PC (USB HID klávesnice)' : 'Target PC (USB HID Keyboard)'}</span><span>${s.layout.toUpperCase()}</span></div>
-            <div class="sim-term-body mono-output">
-              ${s.pcBuffer ? escapeHtml(s.pcBuffer) : `<span class="dim">${cz ? 'Kurzor čeká na úhozy z donglu...' : 'Cursor waiting for keystrokes from dongle...'}</span>`}<span class="cursor"></span>
-            </div>
+            <div class="sim-term-body mono-output">${s.pcBuffer ? escapeHtml(s.pcBuffer) : `<span class="dim">${cz ? 'Kurzor čeká na úhozy z donglu...' : 'Cursor waiting for keystrokes from dongle...'}</span>`}<span class="cursor"></span></div>
           </div>
         </div>
       `;
@@ -325,12 +335,6 @@ export class InteractiveGuide {
 
   private bindMissionEvents(): void {
     // Mission 1
-    this.root.querySelectorAll<HTMLButtonElement>('[data-board]').forEach((b) => {
-      b.addEventListener('click', () => {
-        this.state.board = b.dataset.board === 'devkit' ? 'devkit' : 's3-zero';
-        this.render();
-      });
-    });
     this.root.querySelector('#sim-boot')?.addEventListener('click', () => {
       this.state.bootHeld = true;
       this.callbacks.onLedColorChange?.(0xf59e0b);
@@ -394,14 +398,23 @@ export class InteractiveGuide {
     typeInput?.addEventListener('input', () => {
       this.state.typedText = typeInput.value;
     });
-    this.root.querySelector('#sim-send-text')?.addEventListener('click', () => {
+    const sendTypedText = () => {
       const val = this.state.typedText.trim() || (this.state.layout === 'cz_qwertz' ? 'Ahoj@2026' : 'Hello@2026');
-      this.state.pcBuffer += (this.state.pcBuffer ? '\n' : '') + `[${this.state.layout}] ${val}`;
+      const prefix = this.state.pcBuffer && !this.state.pcBuffer.endsWith('\n') ? '\n' : '';
+      this.state.pcBuffer += `${prefix}[${this.state.layout}] ${val}`;
       this.completeMission(2);
       this.render();
+    };
+    typeInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        sendTypedText();
+      }
     });
+    this.root.querySelector('#sim-send-text')?.addEventListener('click', sendTypedText);
     this.root.querySelector('#sim-preset')?.addEventListener('click', () => {
-      this.state.pcBuffer += (this.state.pcBuffer ? '\n' : '') + 'martin.skarda\t••••••••••••↵';
+      const prefix = this.state.pcBuffer && !this.state.pcBuffer.endsWith('\n') ? '\n' : '';
+      this.state.pcBuffer += `${prefix}user.name\t••••••••••••↵\n`;
       this.completeMission(2);
       this.render();
     });

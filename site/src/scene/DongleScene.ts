@@ -1181,13 +1181,15 @@ export class DongleScene {
     ledHex: number;
     shellOpacity: number;
   } {
-    const mobile = window.innerWidth < 920;
+    const w = window.innerWidth;
+    const mobile = w < 920;
+    const laptop = !mobile && w < 1260;
 
     if (this.dimmed) {
       return {
-        pos: new THREE.Vector3(mobile ? 0 : 2.9, mobile ? 0.5 : 0.0, -2.5),
+        pos: new THREE.Vector3(mobile ? 0 : laptop ? 2.4 : 2.9, mobile ? 0.5 : 0.45, -2.5),
         rot: new THREE.Euler(0.35, -0.52, 0.1),
-        scale: mobile ? 0.65 : 0.85,
+        scale: mobile ? 0.65 : laptop ? 0.78 : 0.85,
         explode: 0.0,
         capSlide: 0.4,
         lidOpacity: 1.0,
@@ -1216,13 +1218,13 @@ export class DongleScene {
       // 0.00: Hero - assembled right-of-center
       {
         u: 0.0,
-        px: mobile ? 0 : 1.65,
+        px: mobile ? 0 : laptop ? 1.45 : 1.65,
         py: mobile ? 1.15 : -0.06,
         pz: 0,
         rx: 0.42,
         ry: -0.58,
         rz: 0.14,
-        scale: mobile ? 0.78 : 1.06,
+        scale: mobile ? 0.78 : laptop ? 0.94 : 1.06,
         explode: 0,
         capSlide: 0,
         lidOpacity: 1,
@@ -1231,13 +1233,13 @@ export class DongleScene {
       // 0.25: Wireless HID - shifts left, cap off showing USB-C plug
       {
         u: 0.25,
-        px: mobile ? 0 : -1.85,
+        px: mobile ? 0 : laptop ? -1.55 : -1.85,
         py: mobile ? 1.05 : -0.04,
         pz: 0,
         rx: 0.28,
         ry: 0.78,
         rz: -0.08,
-        scale: mobile ? 0.75 : 1.02,
+        scale: mobile ? 0.75 : laptop ? 0.9 : 1.02,
         explode: 0,
         capSlide: 1,
         lidOpacity: 1,
@@ -1246,13 +1248,13 @@ export class DongleScene {
       // 0.41: Arriving at Security - lid stays fully solid until snapped into position
       {
         u: 0.41,
-        px: mobile ? 0 : 1.85,
+        px: mobile ? 0 : laptop ? 1.55 : 1.85,
         py: mobile ? 1.05 : 0.0,
         pz: 0,
         rx: 0.88,
         ry: -0.32,
         rz: 0.12,
-        scale: mobile ? 0.8 : 1.08,
+        scale: mobile ? 0.8 : laptop ? 0.96 : 1.08,
         explode: 0.02,
         capSlide: 1,
         lidOpacity: 1.0,
@@ -1261,13 +1263,13 @@ export class DongleScene {
       // 0.47: Security X-Ray plateau start
       {
         u: 0.47,
-        px: mobile ? 0 : 1.85,
+        px: mobile ? 0 : laptop ? 1.55 : 1.85,
         py: mobile ? 1.05 : 0.0,
         pz: 0,
         rx: 0.9,
         ry: -0.32,
         rz: 0.12,
-        scale: mobile ? 0.8 : 1.1,
+        scale: mobile ? 0.8 : laptop ? 0.98 : 1.1,
         explode: 0.06,
         capSlide: 1,
         lidOpacity: 0.26,
@@ -1276,13 +1278,13 @@ export class DongleScene {
       // 0.56: Security X-Ray plateau end
       {
         u: 0.56,
-        px: mobile ? 0 : 1.85,
+        px: mobile ? 0 : laptop ? 1.55 : 1.85,
         py: mobile ? 1.05 : 0.0,
         pz: 0,
         rx: 0.86,
         ry: -0.36,
         rz: 0.12,
-        scale: mobile ? 0.8 : 1.08,
+        scale: mobile ? 0.8 : laptop ? 0.96 : 1.08,
         explode: 0.08,
         capSlide: 1,
         lidOpacity: 0.26,
@@ -1291,13 +1293,13 @@ export class DongleScene {
       // 0.62: Lid returns solid before exploding into parts
       {
         u: 0.62,
-        px: mobile ? 0 : 0.95,
+        px: mobile ? 0 : laptop ? 0.82 : 0.95,
         py: mobile ? 0.7 : 0.0,
         pz: 0,
         rx: 0.72,
         ry: -0.48,
         rz: 0.13,
-        scale: mobile ? 0.7 : 0.96,
+        scale: mobile ? 0.7 : laptop ? 0.86 : 0.96,
         explode: 0.25,
         capSlide: 1,
         lidOpacity: 1.0,
@@ -1312,7 +1314,7 @@ export class DongleScene {
         rx: 0.54,
         ry: -0.62,
         rz: 0.14,
-        scale: mobile ? 0.62 : 0.84,
+        scale: mobile ? 0.62 : laptop ? 0.76 : 0.84,
         explode: 1.0,
         capSlide: 1.0,
         lidOpacity: 1.0,
@@ -1327,7 +1329,7 @@ export class DongleScene {
         rx: 0.36,
         ry: -0.42,
         rz: 0.08,
-        scale: mobile ? 0.62 : 0.74,
+        scale: mobile ? 0.62 : laptop ? 0.68 : 0.74,
         explode: 0.0,
         capSlide: 0.25,
         lidOpacity: 1.0,
@@ -1593,8 +1595,10 @@ export class DongleScene {
       );
       this.worldRoot.scale.setScalar(this.curScale);
 
-      // Smoothly return camera with subtle pointer offset
-      this.camTargetPos.set(this.curPointerX * 0.42, 1.35 - this.curPointerY * 0.24, 9.2);
+      // Smoothly return camera with subtle pointer offset and adaptive distance for narrow viewports
+      const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+      const baseZ = aspect < 0.72 ? 11.4 : aspect < 1.0 ? 10.2 : 9.2;
+      this.camTargetPos.set(this.curPointerX * 0.42, 1.35 - this.curPointerY * 0.24, baseZ);
       this.camera.position.lerp(this.camTargetPos, damp);
       this.camera.lookAt(0, 0, 0);
     } else {

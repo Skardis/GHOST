@@ -5,6 +5,7 @@ import { WebFlasher } from './components/WebFlasher';
 import { DOC_GROUPS, DOC_SECTIONS, type DocSection } from './data/docs';
 import { detectInitialLang, saveLang, STRINGS, type Lang } from './data/i18n';
 import { DongleScene, type ProjectedCallout } from './scene/DongleScene';
+import { highlightElementMatches, searchDocs } from './utils/docSearch';
 
 const GITHUB_URL = 'https://github.com/Skardis/GHOST';
 const RELEASES_URL = 'https://github.com/Skardis/GHOST/releases';
@@ -21,7 +22,10 @@ let lang: Lang = detectInitialLang();
 let guideInstance: InteractiveGuide | null = null;
 let flasherInstance: WebFlasher | null = null;
 let docSearchQuery = '';
+let docMatchMarks: HTMLElement[] = [];
+let docActiveMatchIdx = -1;
 let downloadModalOpen = false;
+let mobileMenuOpen = false;
 let currentScrollU = 0;
 let catalog: DownloadCatalog | null = null;
 
@@ -158,7 +162,7 @@ function updateCalloutPositions(callouts: ProjectedCallout[], explodeAmount: num
 
   const w = window.innerWidth;
   const h = window.innerHeight;
-  const cardW = 228;
+  const cardW = w < 1220 ? 196 : 228;
   const railX = Math.max(20, Math.min(44, w * 0.032));
 
   // Non-crossing quadrant mapping matching exact 3D layer heights
@@ -218,6 +222,7 @@ function assetHref(filename: string): string {
 }
 
 function navigate(path: string): void {
+  mobileMenuOpen = false;
   const currentPath = window.location.pathname.replace(/\/+$/, '') || '/';
   const targetPath = path.replace(/\/+$/, '') || '/';
   if (currentPath === targetPath) {
@@ -273,8 +278,28 @@ function renderNavbar(activeView: 'home' | 'guide' | 'flash' | 'docs', activeSlu
           <button data-lang="cz" class="${lang === 'cz' ? 'active' : ''}">CZ</button>
         </div>
         <button class="btn btn-primary btn-sm" data-open-download>${t.download}</button>
+        <button class="nav-menu-btn" id="nav-menu-toggle" type="button" aria-label="Menu" aria-expanded="${mobileMenuOpen}">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            ${
+              mobileMenuOpen
+                ? '<line x1="6" y1="6" x2="18" y2="18"></line><line x1="18" y1="6" x2="6" y2="18"></line>'
+                : '<line x1="4" y1="7" x2="20" y2="7"></line><line x1="4" y1="12" x2="20" y2="12"></line><line x1="4" y1="17" x2="20" y2="17"></line>'
+            }
+          </svg>
+        </button>
       </div>
     </header>
+    ${
+      mobileMenuOpen
+        ? `<nav class="mobile-nav-drawer" aria-label="Mobile navigation">
+            <a class="nav-link ${activeView === 'home' ? 'active' : ''}" href="/" data-nav="/">${t.overview}</a>
+            <a class="nav-link ${activeView === 'guide' ? 'active' : ''}" href="/guide" data-nav="/guide">${t.guide}</a>
+            <a class="nav-link ${activeView === 'flash' ? 'active' : ''}" href="/flash" data-nav="/flash">${t.flash}</a>
+            <a class="nav-link ${activeView === 'docs' && activeSlug !== 'privacy' ? 'active' : ''}" href="/docs" data-nav="/docs">${t.docs}</a>
+            <a class="nav-link ${activeView === 'docs' && activeSlug === 'privacy' ? 'active' : ''}" href="/privacy" data-nav="/privacy">${t.privacy}</a>
+          </nav>`
+        : ''
+    }
   `;
 }
 
@@ -385,8 +410,12 @@ function renderHome(): string {
             <button class="btn btn-ghost" data-open-download>${s.hero.ctaDownload}</button>
             <a class="btn btn-ghost" href="/docs" data-nav="/docs">${s.hero.ctaDocs}</a>
           </div>
-          <div class="scroll-hint">${s.hero.scrollHint}</div>
         </div>
+        <button type="button" class="scroll-down-btn" data-scroll-next aria-label="${s.hero.scrollAria}">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </button>
       </section>
 
       <!-- Chapter 1: Wireless HID -->
@@ -455,61 +484,91 @@ function renderHome(): string {
   `;
 }
 
+function renderDocsSidebarContent(activeSlug: string): string {
+  const ds = STRINGS[lang].docs;
+  const q = docSearchQuery.trim();
+  if (!q) {
+    const grouped = (['start', 'build', 'software', 'advanced', 'legal'] as const)
+      .map((g) => ({
+        group: g,
+        label: DOC_GROUPS[g][lang],
+        items: DOC_SECTIONS.filter((s) => s.group === g),
+      }))
+      .filter((g) => g.items.length > 0);
+
+    return grouped
+      .map(
+        (g) => `
+          <div class="docs-group-title">${g.label}</div>
+          ${g.items
+            .map(
+              (item) =>
+                `<a class="docs-nav-item ${item.slug === activeSlug ? 'active' : ''}" href="/docs/${item.slug}" data-nav="/docs/${item.slug}">${item.title[lang]}</a>`,
+            )
+            .join('')}
+        `,
+      )
+      .join('');
+  }
+
+  const hits = searchDocs(DOC_SECTIONS, lang, q);
+  if (hits.length === 0) {
+    return `<div class="dim docs-search-empty">${ds.noResults}</div>`;
+  }
+
+  const totalMatches = hits.reduce((sum, h) => sum + h.matchCount, 0);
+  const meta = `<div class="docs-search-meta">${totalMatches} ${ds.searchMatches} ${ds.searchInSections} ${hits.length}</div>`;
+  const list = hits
+    .map(
+      (h) => `
+        <a class="docs-search-hit ${h.slug === activeSlug ? 'active' : ''}" href="/docs/${h.slug}" data-nav="/docs/${h.slug}">
+          <div class="docs-hit-head">
+            <span class="docs-hit-title">${h.title}</span>
+            <span class="docs-hit-count">${h.matchCount}</span>
+          </div>
+          ${h.matchedHeading ? `<div class="docs-hit-sub">${h.matchedHeading}</div>` : ''}
+          <div class="docs-hit-snippet">${h.snippetHtml}</div>
+        </a>
+      `,
+    )
+    .join('');
+
+  return meta + list;
+}
+
 function renderDocs(slug: string): string {
   const ds = STRINGS[lang].docs;
-  const q = docSearchQuery.trim().toLowerCase();
-  const filtered = q
-    ? DOC_SECTIONS.filter((sec) => {
-        const hay = `${sec.title[lang]} ${sec.summary[lang]} ${sec.keywords} ${sec.html[lang]}`.toLowerCase();
-        return hay.includes(q);
-      })
-    : DOC_SECTIONS;
-
   const current: DocSection =
     DOC_SECTIONS.find((sec) => sec.slug === slug) ?? DOC_SECTIONS[0];
-
-  const grouped = (['start', 'build', 'software', 'advanced', 'legal'] as const)
-    .map((g) => ({
-      group: g,
-      label: DOC_GROUPS[g][lang],
-      items: filtered.filter((s) => s.group === g),
-    }))
-    .filter((g) => g.items.length > 0);
 
   return `
     <main class="page-wrap">
       <div class="docs-layout">
         <aside class="docs-sidebar glass-panel">
-          <input
-            id="docs-search-input"
-            class="docs-search"
-            type="search"
-            value="${docSearchQuery.replace(/"/g, '&quot;')}"
-            placeholder="${ds.searchPlaceholder}"
-          />
-          ${
-            grouped.length === 0
-              ? `<div class="dim" style="font-size:12.5px">${ds.noResults}</div>`
-              : grouped
-                  .map(
-                    (g) => `
-                    <div class="docs-group-title">${g.label}</div>
-                    ${g.items
-                      .map(
-                        (item) =>
-                          `<a class="docs-nav-item ${item.slug === current.slug ? 'active' : ''}" href="/docs/${item.slug}" data-nav="/docs/${item.slug}">${item.title[lang]}</a>`,
-                      )
-                      .join('')}
-                  `,
-                  )
-                  .join('')
-          }
+          <div class="docs-search-wrap">
+            <input
+              id="docs-search-input"
+              class="docs-search"
+              type="search"
+              value="${docSearchQuery.replace(/"/g, '&quot;')}"
+              placeholder="${ds.searchPlaceholder}"
+              autocomplete="off"
+            />
+            <button
+              type="button"
+              id="docs-search-clear"
+              class="docs-search-clear ${docSearchQuery.trim() ? '' : 'hidden'}"
+              aria-label="${ds.clearSearch}"
+            >×</button>
+          </div>
+          <div id="docs-nav-list">${renderDocsSidebarContent(current.slug)}</div>
         </aside>
         <article class="docs-article glass-panel">
           <div class="eyebrow">${DOC_GROUPS[current.group][lang]}</div>
           <h1>${current.title[lang]}</h1>
           <p class="docs-summary">${current.summary[lang]}</p>
-          ${current.html[lang]}
+          <div id="docs-match-bar"></div>
+          <div id="docs-article-body">${current.html[lang]}</div>
         </article>
       </div>
     </main>
@@ -580,17 +639,114 @@ function renderApp(): void {
   bindGlobalEvents();
 }
 
+function bindNavLinks(scope: ParentNode): void {
+  scope.querySelectorAll<HTMLAnchorElement>('a[data-nav]').forEach((a) => {
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (a.hasAttribute('data-close-modal')) {
+        downloadModalOpen = false;
+      }
+      navigate(a.dataset.nav || '/');
+    });
+  });
+}
+
+function focusDocMatch(index: number): void {
+  if (!docMatchMarks.length) return;
+  const wrapped = ((index % docMatchMarks.length) + docMatchMarks.length) % docMatchMarks.length;
+  if (docActiveMatchIdx >= 0 && docActiveMatchIdx < docMatchMarks.length) {
+    docMatchMarks[docActiveMatchIdx].classList.remove('active');
+  }
+  docActiveMatchIdx = wrapped;
+  const active = docMatchMarks[docActiveMatchIdx];
+  active.classList.add('active');
+  active.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const counter = document.getElementById('docs-match-counter');
+  if (counter) {
+    counter.textContent = `${docActiveMatchIdx + 1} / ${docMatchMarks.length}`;
+  }
+}
+
+function applyDocsSearchUI(slug: string, scrollToFirst: boolean): void {
+  const ds = STRINGS[lang].docs;
+  const q = docSearchQuery.trim();
+  const clearBtn = document.getElementById('docs-search-clear');
+  if (clearBtn) clearBtn.classList.toggle('hidden', !q);
+
+  const navList = document.getElementById('docs-nav-list');
+  if (navList) {
+    navList.innerHTML = renderDocsSidebarContent(slug);
+    bindNavLinks(navList);
+  }
+
+  const bodyEl = document.getElementById('docs-article-body');
+  const matchBar = document.getElementById('docs-match-bar');
+  docMatchMarks = bodyEl ? highlightElementMatches(bodyEl, q) : [];
+  docActiveMatchIdx = -1;
+
+  if (!matchBar) return;
+  if (!q || docMatchMarks.length === 0) {
+    matchBar.innerHTML = '';
+    return;
+  }
+
+  matchBar.innerHTML = `
+    <div class="docs-match-bar">
+      <span class="docs-match-info">
+        <strong id="docs-match-counter">1 / ${docMatchMarks.length}</strong>
+        <span>${ds.searchMatches}</span>
+      </span>
+      <div class="docs-match-actions">
+        <button type="button" class="btn btn-ghost btn-sm" id="docs-match-prev">${ds.prevMatch}</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="docs-match-next">${ds.nextMatch}</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="docs-match-clear">${ds.clearSearch}</button>
+      </div>
+    </div>
+  `;
+
+  docActiveMatchIdx = 0;
+  docMatchMarks[0].classList.add('active');
+  if (scrollToFirst) {
+    window.setTimeout(() => {
+      docMatchMarks[0]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  }
+
+  document.getElementById('docs-match-prev')?.addEventListener('click', () => {
+    focusDocMatch(docActiveMatchIdx - 1);
+  });
+  document.getElementById('docs-match-next')?.addEventListener('click', () => {
+    focusDocMatch(docActiveMatchIdx + 1);
+  });
+  document.getElementById('docs-match-clear')?.addEventListener('click', () => {
+    clearDocsSearch();
+  });
+}
+
+function clearDocsSearch(): void {
+  docSearchQuery = '';
+  const input = document.getElementById('docs-search-input') as HTMLInputElement | null;
+  if (input) {
+    input.value = '';
+    input.focus();
+  }
+  applyDocsSearchUI(parseRoute().slug, false);
+}
+
 function bindDocsEvents(): void {
   const input = document.getElementById('docs-search-input') as HTMLInputElement | null;
   input?.addEventListener('input', () => {
     docSearchQuery = input.value;
-    const pos = input.selectionStart ?? docSearchQuery.length;
-    renderApp();
-    const nextInput = document.getElementById('docs-search-input') as HTMLInputElement | null;
-    if (nextInput) {
-      nextInput.focus();
-      nextInput.setSelectionRange(pos, pos);
+    applyDocsSearchUI(parseRoute().slug, false);
+  });
+  input?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && docMatchMarks.length > 0) {
+      e.preventDefault();
+      focusDocMatch(docActiveMatchIdx + (e.shiftKey ? -1 : 1));
     }
+  });
+  document.getElementById('docs-search-clear')?.addEventListener('click', () => {
+    clearDocsSearch();
   });
 
   const ds = STRINGS[lang].docs;
@@ -609,16 +765,21 @@ function bindDocsEvents(): void {
     });
     pre.appendChild(btn);
   });
+
+  applyDocsSearchUI(parseRoute().slug, Boolean(docSearchQuery.trim()));
 }
 
 function bindGlobalEvents(): void {
-  document.querySelectorAll<HTMLAnchorElement>('a[data-nav]').forEach((a) => {
-    a.addEventListener('click', (e) => {
-      e.preventDefault();
-      if (a.hasAttribute('data-close-modal')) {
-        downloadModalOpen = false;
-      }
-      navigate(a.dataset.nav || '/');
+  bindNavLinks(document);
+
+  document.getElementById('nav-menu-toggle')?.addEventListener('click', () => {
+    mobileMenuOpen = !mobileMenuOpen;
+    renderApp();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-scroll-next]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelector('[data-chapter="1"]')?.scrollIntoView({ behavior: 'smooth' });
     });
   });
 
@@ -635,6 +796,7 @@ function bindGlobalEvents(): void {
 
   document.querySelectorAll<HTMLElement>('[data-open-download]').forEach((el) => {
     el.addEventListener('click', () => {
+      mobileMenuOpen = false;
       downloadModalOpen = true;
       renderApp();
     });
@@ -654,8 +816,9 @@ function bindGlobalEvents(): void {
 }
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && downloadModalOpen) {
+  if (e.key === 'Escape' && (downloadModalOpen || mobileMenuOpen)) {
     downloadModalOpen = false;
+    mobileMenuOpen = false;
     renderApp();
   }
 });
