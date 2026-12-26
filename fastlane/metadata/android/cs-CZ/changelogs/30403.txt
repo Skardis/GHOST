@@ -1,0 +1,3 @@
+- Přidáno biometrické odemykání (otisk prstu / Face ID) pro trezor Bitwarden / Vaultwarden
+- Přidáno automatické obnovování OAuth tokenu a šifrovaná offline cache trezoru
+- Odděleno uzamčení (Lock) a odhlášení (Sign out) a přidán přepínač biometrie v Nastavení

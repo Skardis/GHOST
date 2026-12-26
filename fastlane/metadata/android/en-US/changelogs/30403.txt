@@ -1,0 +1,3 @@
+- Added Fingerprint and Face ID biometric unlock for the Bitwarden / Vaultwarden vault
+- Added automatic OAuth token refresh and encrypted offline vault cache
+- Separated Lock and Sign out controls and added a biometric toggle in Settings
