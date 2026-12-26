@@ -1,4 +1,5 @@
 import type { Lang } from '../data/i18n';
+import { containsBlockedContent } from '../utils/contentFilter';
 
 export interface GuideCallbacks {
   onLedColorChange?: (hex: number | null) => void;
@@ -21,10 +22,12 @@ interface MissionState {
   layout: 'cz_qwertz' | 'us';
   typedText: string;
   pcBuffer: string;
+  typeWarning: string;
   // Mission 4: GHOST Link E2EE
   linkSecret: string;
   linkCipher: string;
   linkDelivered: string;
+  linkWarning: string;
 }
 
 const TOTAL_MISSIONS = 4;
@@ -63,9 +66,11 @@ export class InteractiveGuide {
     layout: 'cz_qwertz',
     typedText: '',
     pcBuffer: '',
+    typeWarning: '',
     linkSecret: 'Hunter2!2026',
     linkCipher: '',
     linkDelivered: '',
+    linkWarning: '',
   };
   private flashTimer = 0;
 
@@ -292,6 +297,7 @@ export class InteractiveGuide {
               <input id="sim-type-input" type="text" value="${escapeHtml(s.typedText)}" placeholder="${cz ? 'Např. Ahoj@2026' : 'e.g. Hello@2026'}" />
               <button class="btn btn-primary" id="sim-send-text">${cz ? 'Napsat' : 'Type'}</button>
             </div>
+            ${s.typeWarning ? `<div class="sim-warn">${escapeHtml(s.typeWarning)}</div>` : ''}
             <div class="btn-row" style="margin-top:10px">
               <button class="btn btn-ghost" id="sim-preset">${cz ? 'Spustit Login Preset' : 'Run Login Preset'}</button>
               <button class="btn btn-ghost" id="sim-clear-pc">${cz ? 'Smazat PC' : 'Clear PC'}</button>
@@ -314,11 +320,12 @@ export class InteractiveGuide {
             <input id="sim-link-input" type="text" value="${escapeHtml(s.linkSecret)}" />
             <button class="btn btn-primary" id="sim-link-send">${cz ? 'Zašifrovat &amp; poslat' : 'Encrypt &amp; Send'}</button>
           </div>
+          ${s.linkWarning ? `<div class="sim-warn">${escapeHtml(s.linkWarning)}</div>` : ''}
         </div>
         <div class="e2ee-flow">
           <div class="e2ee-node">
             <small>Alice (${cz ? 'odesílatel' : 'sender'})</small>
-            <strong>${escapeHtml(s.linkSecret || '...')}</strong>
+            <strong>${s.linkWarning || containsBlockedContent(s.linkSecret) ? '[filtered]' : escapeHtml(s.linkSecret || '...')}</strong>
           </div>
           <div class="e2ee-node relay">
             <small>Relay (${cz ? 'slepý server' : 'blind server'})</small>
@@ -394,12 +401,25 @@ export class InteractiveGuide {
         this.render();
       });
     });
+    const cz = this.lang === 'cz';
     const typeInput = this.root.querySelector<HTMLInputElement>('#sim-type-input');
     typeInput?.addEventListener('input', () => {
       this.state.typedText = typeInput.value;
+      if (this.state.typeWarning) {
+        this.state.typeWarning = '';
+        this.root.querySelector('.sim-warn')?.remove();
+      }
     });
     const sendTypedText = () => {
       const val = this.state.typedText.trim() || (this.state.layout === 'cz_qwertz' ? 'Ahoj@2026' : 'Hello@2026');
+      if (containsBlockedContent(val)) {
+        this.state.typeWarning = cz
+          ? 'Tento text nelze v demu použít.'
+          : 'This text cannot be used in the demo.';
+        this.render();
+        return;
+      }
+      this.state.typeWarning = '';
       const prefix = this.state.pcBuffer && !this.state.pcBuffer.endsWith('\n') ? '\n' : '';
       this.state.pcBuffer += `${prefix}[${this.state.layout}] ${val}`;
       this.completeMission(2);
@@ -413,12 +433,14 @@ export class InteractiveGuide {
     });
     this.root.querySelector('#sim-send-text')?.addEventListener('click', sendTypedText);
     this.root.querySelector('#sim-preset')?.addEventListener('click', () => {
+      this.state.typeWarning = '';
       const prefix = this.state.pcBuffer && !this.state.pcBuffer.endsWith('\n') ? '\n' : '';
       this.state.pcBuffer += `${prefix}user.name\t••••••••••••↵\n`;
       this.completeMission(2);
       this.render();
     });
     this.root.querySelector('#sim-clear-pc')?.addEventListener('click', () => {
+      this.state.typeWarning = '';
       this.state.pcBuffer = '';
       this.render();
     });
@@ -427,9 +449,21 @@ export class InteractiveGuide {
     const linkInput = this.root.querySelector<HTMLInputElement>('#sim-link-input');
     linkInput?.addEventListener('input', () => {
       this.state.linkSecret = linkInput.value;
+      if (this.state.linkWarning) {
+        this.state.linkWarning = '';
+        this.root.querySelector('.sim-warn')?.remove();
+      }
     });
     this.root.querySelector('#sim-link-send')?.addEventListener('click', () => {
       const secret = this.state.linkSecret || 'Hunter2!2026';
+      if (containsBlockedContent(secret)) {
+        this.state.linkWarning = cz
+          ? 'Tento text nelze v demu použít.'
+          : 'This text cannot be used in the demo.';
+        this.render();
+        return;
+      }
+      this.state.linkWarning = '';
       this.state.linkCipher = toFakeHex(secret);
       this.state.linkDelivered = secret;
       this.completeMission(3);
