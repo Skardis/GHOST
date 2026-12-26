@@ -31,9 +31,11 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
 
-    <!-- Optional BLE Proximity Auto-Lock foreground service (off by default) -->
+    <!-- Optional BLE Proximity Auto-Lock & GHOST Link foreground services -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <uses-feature
@@ -123,6 +125,11 @@
             android:name=".GhostProximityService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <service
+            android:name=".GhostLinkService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice|dataSync" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

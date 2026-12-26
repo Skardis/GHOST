@@ -87,7 +87,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
-      if (!widget.controller.settings.proximityEnabled) {
+      if (!widget.controller.settings.proximityEnabled &&
+          !widget.controller.link.isHostingLive) {
         widget.controller.stopAutoConnectMonitor();
       }
       widget.controller.stopPeriodicUpdateChecks();

@@ -36,6 +36,7 @@ class MainActivity : FlutterFragmentActivity() {
         private const val SHARE_CHANNEL = "dev.ghost.ghost_app/share"
         private const val NETWORK_CHANNEL = "dev.ghost.ghost_app/network"
         private const val PROXIMITY_CHANNEL = "dev.ghost.ghost_app/proximity"
+        private const val LINK_CHANNEL = "dev.ghost.ghost_app/link"
         private const val REQ_PICK_FILE = 4101
         private const val REQ_SAVE_FILE = 4102
         private const val REQ_POST_NOTIFICATIONS = 4103
@@ -45,12 +46,16 @@ class MainActivity : FlutterFragmentActivity() {
 
         @Volatile
         var activeProximityChannel: MethodChannel? = null
+
+        @Volatile
+        var activeLinkChannel: MethodChannel? = null
     }
 
     private var widgetMethodChannel: MethodChannel? = null
     private var shareMethodChannel: MethodChannel? = null
     private var networkMethodChannel: MethodChannel? = null
     private var proximityMethodChannel: MethodChannel? = null
+    private var linkMethodChannel: MethodChannel? = null
     private var pendingNotifPermResult: MethodChannel.Result? = null
     private var internetNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var pendingPresetId: String? = null
@@ -435,6 +440,64 @@ class MainActivity : FlutterFragmentActivity() {
         }
         proximityMethodChannel = pChannel
         activeProximityChannel = pChannel
+
+        // 7. GHOST Link foreground hosting service
+        val lChannel = MethodChannel(messenger, LINK_CHANNEL)
+        lChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "requestNotificationPermission" -> {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        result.success(true)
+                        return@setMethodCallHandler
+                    }
+                    val granted = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        result.success(true)
+                        return@setMethodCallHandler
+                    }
+                    pendingNotifPermResult?.success(false)
+                    pendingNotifPermResult = result
+                    ActivityCompat.requestPermissions(
+                        this,
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        REQ_POST_NOTIFICATIONS
+                    )
+                }
+
+                "startOrUpdate" -> {
+                    val title = call.argument<String>("title") ?: "GHOST Link active"
+                    val body = call.argument<String>("body") ?: "Hosting dongle remotely"
+                    val svcIntent = Intent(this, GhostLinkService::class.java).apply {
+                        action = GhostLinkService.ACTION_START_OR_UPDATE
+                        putExtra(GhostLinkService.EXTRA_TITLE, title)
+                        putExtra(GhostLinkService.EXTRA_BODY, body)
+                    }
+                    try {
+                        ContextCompat.startForegroundService(this, svcIntent)
+                    } catch (_: Exception) {
+                    }
+                    result.success(null)
+                }
+
+                "stop" -> {
+                    val svcIntent = Intent(this, GhostLinkService::class.java).apply {
+                        action = GhostLinkService.ACTION_STOP
+                    }
+                    try {
+                        startService(svcIntent)
+                    } catch (_: Exception) {
+                    }
+                    result.success(null)
+                }
+
+                else -> result.notImplemented()
+            }
+        }
+        linkMethodChannel = lChannel
+        activeLinkChannel = lChannel
     }
 
     override fun onRequestPermissionsResult(

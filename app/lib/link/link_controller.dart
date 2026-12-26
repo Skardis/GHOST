@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../hid/keymap.dart';
+import '../services/link_foreground_bridge.dart';
 import 'link_api.dart';
 import 'link_crypto.dart';
 import 'link_models.dart';
@@ -188,6 +189,11 @@ class LinkController extends ChangeNotifier {
   bool _busy = false;
   bool get busy => _busy;
 
+  bool _hostFgsActive = false;
+  bool _hostNotifPermRequested = false;
+  String _lastHostFgsTitle = '';
+  String _lastHostFgsBody = '';
+
   WebSocket? _sessionWs;
   StreamSubscription<dynamic>? _sessionSub;
   Timer? _hostAutoExpireTimer;
@@ -224,6 +230,9 @@ class LinkController extends ChangeNotifier {
 
   Future<void> init() async {
     _identity = await LinkIdentity.loadOrCreate(secureStorage: _secureStorage);
+    LinkForegroundBridge.instance.onDisconnectRequested = () {
+      unawaited(disconnectActiveSession());
+    };
     try {
       final prefs = await SharedPreferences.getInstance();
       final savedUrl = prefs.getString(_prefServerUrl)?.trim();
@@ -1645,6 +1654,48 @@ class LinkController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _syncHostForegroundService() {
+    if (!_disposed && isHostingLive) {
+      const title = 'GHOST Link active';
+      final String body;
+      if (_phase == LinkConnectionPhase.connected) {
+        final typed = _blindPacketsTyped > 0 ? ' ($_blindPacketsTyped typed)' : '';
+        body = 'Hosting dongle for ${_activePeerName ?? 'friend'}$typed';
+      } else if (_phase == LinkConnectionPhase.awaitingApproval) {
+        body = 'Approval requested by ${_activePeerName ?? 'guest'}';
+      } else if (_activeRoom != null) {
+        body = 'Room ${_activeRoom!.roomCode} - waiting for peer';
+      } else {
+        body = 'Waiting for ${_activePeerName ?? 'friend'} to connect';
+      }
+      if (!_hostFgsActive) {
+        _hostFgsActive = true;
+        if (!_hostNotifPermRequested) {
+          _hostNotifPermRequested = true;
+          unawaited(LinkForegroundBridge.instance.requestNotificationPermission());
+        }
+      }
+      if (title != _lastHostFgsTitle || body != _lastHostFgsBody) {
+        _lastHostFgsTitle = title;
+        _lastHostFgsBody = body;
+        unawaited(
+          LinkForegroundBridge.instance.startOrUpdate(title: title, body: body),
+        );
+      }
+    } else if (_hostFgsActive) {
+      _hostFgsActive = false;
+      _lastHostFgsTitle = '';
+      _lastHostFgsBody = '';
+      unawaited(LinkForegroundBridge.instance.stop());
+    }
+  }
+
+  @override
+  void notifyListeners() {
+    _syncHostForegroundService();
+    super.notifyListeners();
+  }
+
   void _setBusy(bool value) {
     _busy = value;
     notifyListeners();
@@ -1653,6 +1704,13 @@ class LinkController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    LinkForegroundBridge.instance.onDisconnectRequested = null;
+    if (_hostFgsActive) {
+      _hostFgsActive = false;
+      _lastHostFgsTitle = '';
+      _lastHostFgsBody = '';
+      unawaited(LinkForegroundBridge.instance.stop());
+    }
     _inboxReconnectTimer?.cancel();
     _hostAutoExpireTimer?.cancel();
     unawaited(_teardownActiveSession(notifyServer: false));
