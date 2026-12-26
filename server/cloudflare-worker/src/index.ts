@@ -351,10 +351,10 @@ export default {
         env.ASSETS
       ) {
         const assetRes = await env.ASSETS.fetch(request);
-        if (assetRes.status !== 404) {
+        if (assetRes.status !== 404 || path.includes('.')) {
           return assetRes;
         }
-        return env.ASSETS.fetch(new Request(new URL('/index.html', request.url), request));
+        return env.ASSETS.fetch(new Request(new URL('/', request.url), request));
       }
 
       if (method === 'GET' && path === '/api/download/latest') {
