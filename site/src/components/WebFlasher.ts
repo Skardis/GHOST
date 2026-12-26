@@ -81,6 +81,19 @@ interface FlasherState {
   logs: string[];
 }
 
+function formatFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 export class WebFlasher {
   private readonly root: HTMLElement;
   private readonly lang: Lang;
@@ -155,6 +168,30 @@ export class WebFlasher {
     const lbl = this.root.querySelector<HTMLElement>('#flash-progress-label');
     if (bar) bar.style.width = `${clamped}%`;
     if (lbl) lbl.textContent = `${clamped}%`;
+  }
+
+  private applyLocalFile(file: File): void {
+    const cz = this.lang === 'cz';
+    if (!file.name.toLowerCase().endsWith('.bin')) {
+      this.setStatus(
+        cz
+          ? 'Vyber prosím soubor s příponou .bin.'
+          : 'Please choose a .bin firmware file.',
+        'error',
+      );
+      return;
+    }
+    this.state.localFile = file;
+    if (file.name.toLowerCase().includes('full') || file.size >= 2 * 1024 * 1024) {
+      this.state.localAddress = 0x0;
+    } else {
+      this.state.localAddress = 0x10000;
+    }
+    if (this.state.statusKind === 'error') {
+      this.state.status = '';
+      this.state.statusKind = 'idle';
+    }
+    this.render();
   }
 
   private async loadFirmwareBytes(): Promise<{ bytes: Uint8Array; address: number; label: string }> {
@@ -387,15 +424,60 @@ export class WebFlasher {
             this.state.source === 'local'
               ? `
             <div class="flasher-local-box">
-              <input id="flash-file-input" type="file" accept=".bin" ${this.state.busy ? 'disabled' : ''} />
+              <input id="flash-file-input" class="flash-file-hidden" type="file" accept=".bin" ${this.state.busy ? 'disabled' : ''} />
+              <div
+                id="flash-dropzone"
+                class="flash-dropzone ${this.state.localFile ? 'has-file' : ''} ${this.state.busy ? 'is-disabled' : ''}"
+                role="button"
+                tabindex="${this.state.busy ? -1 : 0}"
+                aria-label="${cz ? 'Vybrat nebo přetáhnout .bin soubor' : 'Select or drop a .bin file'}"
+              >
+                ${
+                  this.state.localFile
+                    ? `
+                  <div class="flash-file-row">
+                    <div class="flash-file-meta">
+                      <span class="flash-drop-icon ok" aria-hidden="true">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                          <polyline points="14 2 14 8 20 8"></polyline>
+                          <polyline points="9 15 11 17 15 13"></polyline>
+                        </svg>
+                      </span>
+                      <div class="flash-file-text">
+                        <span class="flash-file-name mono">${escapeHtml(this.state.localFile.name)}</span>
+                        <span class="flash-file-size mono">${formatFileSize(this.state.localFile.size)}</span>
+                      </div>
+                    </div>
+                    <div class="flash-file-actions">
+                      <button type="button" id="flash-file-change" class="btn btn-ghost btn-sm" ${this.state.busy ? 'disabled' : ''}>${cz ? 'Změnit' : 'Change'}</button>
+                      <button type="button" id="flash-file-clear" class="flash-file-clear" aria-label="${cz ? 'Odebrat soubor' : 'Remove file'}" ${this.state.busy ? 'disabled' : ''}>×</button>
+                    </div>
+                  </div>
+                `
+                    : `
+                  <span class="flash-drop-icon" aria-hidden="true">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                      <polyline points="17 8 12 3 7 8"></polyline>
+                      <line x1="12" y1="3" x2="12" y2="15"></line>
+                    </svg>
+                  </span>
+                  <div class="flash-drop-title">${cz ? 'Přetáhni .bin soubor sem nebo klikni pro výběr' : 'Drop a .bin file here or click to browse'}</div>
+                  <div class="flash-drop-sub">${cz ? 'Podporuje sloučený *-full.bin (0x0) i OTA *.bin (0x10000)' : 'Supports merged *-full.bin (0x0) or OTA *.bin (0x10000)'}</div>
+                `
+                }
+              </div>
               <div class="flasher-offset-row">
-                <label class="flasher-radio">
+                <label class="flasher-offset-chip ${this.state.localAddress === 0x0 ? 'active' : ''}">
                   <input type="radio" name="flash-offset" value="0" ${this.state.localAddress === 0x0 ? 'checked' : ''} ${this.state.busy ? 'disabled' : ''} />
-                  <span><code>0x0</code> ${cz ? 'Sloučený obraz (*-full.bin)' : 'Merged full image (*-full.bin)'}</span>
+                  <code>0x0</code>
+                  <span>${cz ? 'Sloučený obraz (*-full.bin)' : 'Merged full image (*-full.bin)'}</span>
                 </label>
-                <label class="flasher-radio">
+                <label class="flasher-offset-chip ${this.state.localAddress === 0x10000 ? 'active' : ''}">
                   <input type="radio" name="flash-offset" value="65536" ${this.state.localAddress === 0x10000 ? 'checked' : ''} ${this.state.busy ? 'disabled' : ''} />
-                  <span><code>0x10000</code> ${cz ? 'Pouze app / OTA obraz (*.bin)' : 'App-only OTA image (*.bin)'}</span>
+                  <code>0x10000</code>
+                  <span>${cz ? 'Pouze app / OTA obraz (*.bin)' : 'App-only OTA image (*.bin)'}</span>
                 </label>
               </div>
             </div>
@@ -469,14 +551,72 @@ export class WebFlasher {
       });
     });
 
-    this.root.querySelector<HTMLInputElement>('#flash-file-input')?.addEventListener('change', (e) => {
-      const input = e.currentTarget as HTMLInputElement;
-      this.state.localFile = input.files?.[0] ?? null;
+    const fileInput = this.root.querySelector<HTMLInputElement>('#flash-file-input');
+    const dropzone = this.root.querySelector<HTMLElement>('#flash-dropzone');
+
+    fileInput?.addEventListener('change', () => {
+      const file = fileInput.files?.[0];
+      if (file) this.applyLocalFile(file);
     });
+
+    dropzone?.addEventListener('click', (e) => {
+      if (this.state.busy) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('#flash-file-clear')) return;
+      fileInput?.click();
+    });
+
+    dropzone?.addEventListener('keydown', (e) => {
+      if (this.state.busy) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        fileInput?.click();
+      }
+    });
+
+    this.root.querySelector<HTMLButtonElement>('#flash-file-change')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!this.state.busy) fileInput?.click();
+    });
+
+    this.root.querySelector<HTMLButtonElement>('#flash-file-clear')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.state.busy) return;
+      this.state.localFile = null;
+      if (fileInput) fileInput.value = '';
+      this.render();
+    });
+
+    if (dropzone) {
+      let dragDepth = 0;
+      dropzone.addEventListener('dragenter', (e) => {
+        e.preventDefault();
+        if (this.state.busy) return;
+        dragDepth++;
+        dropzone.classList.add('is-dragover');
+      });
+      dropzone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      });
+      dropzone.addEventListener('dragleave', () => {
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) dropzone.classList.remove('is-dragover');
+      });
+      dropzone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dragDepth = 0;
+        dropzone.classList.remove('is-dragover');
+        if (this.state.busy) return;
+        const file = e.dataTransfer?.files?.[0];
+        if (file) this.applyLocalFile(file);
+      });
+    }
 
     this.root.querySelectorAll<HTMLInputElement>('input[name="flash-offset"]').forEach((radio) => {
       radio.addEventListener('change', () => {
         this.state.localAddress = Number(radio.value) === 0x10000 ? 0x10000 : 0x0;
+        this.render();
       });
     });
 

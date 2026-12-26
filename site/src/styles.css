@@ -1600,21 +1600,200 @@ mark.doc-highlight.active {
 
 .flasher-local-box {
   display: grid;
-  gap: 10px;
-  padding: 14px;
+  gap: 12px;
+}
+
+.flash-file-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.flash-dropzone {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 22px 18px;
   border-radius: 12px;
+  border: 1.5px dashed rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.02);
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.flash-dropzone:hover,
+.flash-dropzone:focus-visible {
+  outline: none;
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.flash-dropzone.is-dragover {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.1);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+}
+
+.flash-dropzone.has-file {
+  padding: 14px 16px;
+  border-style: solid;
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(52, 211, 153, 0.06);
+  text-align: left;
+}
+
+.flash-dropzone.is-disabled {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.flash-drop-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.flash-drop-icon.ok {
+  background: rgba(52, 211, 153, 0.14);
+  border-color: rgba(52, 211, 153, 0.35);
+  color: var(--ready);
+}
+
+.flash-drop-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  margin-top: 4px;
+}
+
+.flash-drop-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.flash-file-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.flash-file-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.flash-file-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.flash-file-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flash-file-size {
+  font-size: 11.5px;
+  color: var(--ready);
+}
+
+.flash-file-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.flash-file-clear {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
   border: 1px solid var(--border);
-  background: rgba(9, 10, 13, 0.5);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.flash-file-clear:hover {
+  color: var(--danger);
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(248, 113, 113, 0.12);
 }
 
 .flasher-offset-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: 10px;
   font-size: 13px;
 }
 
-.flasher-radio,
+.flasher-offset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--muted);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.flasher-offset-chip input[type='radio'] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.flasher-offset-chip:hover {
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.flasher-offset-chip.active {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--text);
+}
+
+.flasher-offset-chip code {
+  font-size: 12px;
+  color: var(--accent);
+}
+
 .flasher-checkbox {
   display: inline-flex;
   align-items: center;
@@ -1853,6 +2032,16 @@ mark.doc-highlight.active {
 
   .site-footer {
     padding: 24px 16px 32px;
+  }
+
+  .flash-file-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .flash-file-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 }
 
