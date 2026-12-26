@@ -1,0 +1,4 @@
+- Živé TOTP (2FA) kódy pro Bitwarden/Vaultwarden a offline trezor KeePass (.kdbx 3.1/4.x) s biometrií
+- Macro Deck (Stream Deck mřížka včetně celoobrazovkového režimu na šířku), Air Mouse (gyroskop) a dlaždice Rychlého nastavení Androidu
+- Multi-Phone párování (až 60 zařízení) se správou a Stealth USB profil
+- Lokalizace aplikace do 15 jazyků s výběrem jazyka v Nastavení

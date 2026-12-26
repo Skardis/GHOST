@@ -15,9 +15,9 @@ RepoType: git
 Repo: https://github.com/Skardis/GHOST.git
 
 Builds:
-  - versionName: 0.4.4
-    versionCode: 30404
-    commit: v0.4.4
+  - versionName: 0.5.0
+    versionCode: 30500
+    commit: v0.5.0
     subdir: app
     output: build/app/outputs/flutter-apk/app-release.apk
     srclibs:
@@ -29,5 +29,5 @@ Builds:
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 0.4.4
-CurrentVersionCode: 30404
+CurrentVersion: 0.5.0
+CurrentVersionCode: 30500

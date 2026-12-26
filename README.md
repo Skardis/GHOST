@@ -14,7 +14,7 @@ Docs, 3D case view, and browser Web Flasher: [ghost.martinskarda.cz](https://gho
   <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/7_updates.png" width="180" alt="OTA updates and settings" />
 </p>
 
-## Features (v0.4.4)
+## Features (v0.5.0)
 
 - **Keyboard (Batch & Live):** Types passwords and text using XKB layouts (`US`, `CZ`, `SK`, `DE`, `UK`, or custom JSON). Supports sticky modifiers (`Ctrl`, `Alt`, `Win`, `Shift`), arrows, nav keys, `F1-F12`, and Android Share Target (Share -> Type via GHOST).
 - **Password Vaults & 2FA:** Direct Bitwarden / Vaultwarden login (PBKDF2/Argon2id, 2FA, biometric unlock, encrypted offline cache, optional self-signed TLS certs) and offline KeePass (`.kdbx` 3.1/4.x) vault with key file support and live TOTP (2FA) codes.

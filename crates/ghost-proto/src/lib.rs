@@ -15,8 +15,8 @@ pub const TX_CHAR_UUID_STR: &str = "67686f73-7401-4000-8000-000000000003";
 
 /// Protocol firmware version advertised in ACK and OTA info responses.
 pub const FW_VERSION_MAJOR: u8 = 0;
-pub const FW_VERSION_MINOR: u8 = 4;
-pub const FW_VERSION_PATCH: u8 = 4;
+pub const FW_VERSION_MINOR: u8 = 5;
+pub const FW_VERSION_PATCH: u8 = 0;
 
 /// Minimum mobile/desktop app version required by this firmware.
 pub const MIN_APP_VERSION_MAJOR: u8 = 0;
