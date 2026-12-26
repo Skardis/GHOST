@@ -1,0 +1,4 @@
+- Full 3-part SemVer versioning (v0.4.0) with mutual app/firmware compatibility checks.
+- Fixed Vaultwarden/Bitwarden prelogin route (/identity/accounts/prelogin with /api fallback), automatic https:// normalization, and ErrorModel.Message surfacing.
+- Added support for 2FA providers map (TwoFactorProviders2) and per-cipher encrypted keys.
+- Experimental BLE Proximity Auto-Lock & Auto-Unlock gated under Settings -> Security -> Experimental features.

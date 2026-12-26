@@ -1261,6 +1261,215 @@ input {
   color: var(--text);
 }
 
+/* ── Browser Web Flasher (/flash) ── */
+.flasher-shell {
+  display: grid;
+  gap: 20px;
+}
+
+.flasher-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.flasher-head h1 {
+  margin: 4px 0 8px;
+  font-size: clamp(26px, 3vw, 36px);
+  line-height: 1.15;
+}
+
+.flasher-head p {
+  margin: 0;
+  max-width: 680px;
+}
+
+.flasher-card {
+  padding: 24px;
+  display: grid;
+  gap: 16px;
+}
+
+.flasher-card h3 {
+  margin: 4px 0 0;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+  color: var(--text);
+}
+
+.board-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 10px;
+}
+
+.board-option {
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.board-option:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.board-option.active {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.board-option:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.board-option-title {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.board-option-meta {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.board-option-led {
+  font-size: 11px;
+  color: var(--accent);
+  margin-top: 6px;
+}
+
+.flasher-source-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.flasher-local-box {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(9, 10, 13, 0.5);
+}
+
+.flasher-offset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 13px;
+}
+
+.flasher-radio,
+.flasher-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.flasher-hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.flasher-hint a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.flasher-steps {
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+}
+
+.flasher-steps ol {
+  margin: 0;
+  padding-left: 20px;
+  font-size: 13px;
+  color: var(--muted);
+  display: grid;
+  gap: 4px;
+}
+
+.flasher-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.flash-progress {
+  flex: 1 1 220px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.flash-progress-track {
+  flex: 1;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.flash-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--ready));
+  transition: width 0.12s linear;
+}
+
+.flash-status {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.flash-status-working {
+  color: var(--accent);
+}
+
+.flash-status-ok {
+  color: var(--ready);
+  font-weight: 600;
+}
+
+.flash-status-error {
+  color: var(--danger);
+}
+
+.flash-log {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #07080b;
+  border: 1px solid var(--border);
+  color: #cbd5e1;
+  font-size: 11.5px;
+  line-height: 1.5;
+  max-height: 220px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* ── Responsive ── */
 @media (max-width: 920px) {
   .navbar {

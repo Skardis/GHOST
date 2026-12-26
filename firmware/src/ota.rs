@@ -12,20 +12,10 @@ use ghost_proto::{
 };
 use sha2::{Digest, Sha256};
 
+use crate::board::BOARD_ID;
 use crate::storage::KeyStore;
 
 const OTA_SECTOR_SIZE: usize = 4096;
-
-fn current_board_id() -> u8 {
-    #[cfg(feature = "board-devkit")]
-    {
-        0
-    }
-    #[cfg(feature = "board-s3-zero")]
-    {
-        1
-    }
-}
 
 fn slot_to_u8(slot: AppPartitionSubType) -> u8 {
     match slot {
@@ -55,7 +45,7 @@ pub fn query_ota_info(ks: &mut KeyStore<'_>) -> OtaInfo {
     let fallback = OtaInfo {
         ota_supported: false,
         active_slot: 0xFF,
-        board_id: current_board_id(),
+        board_id: BOARD_ID,
         max_slot_size: 0,
         fw_major: FW_VERSION_MAJOR,
         fw_minor: FW_VERSION_MINOR,
@@ -80,7 +70,7 @@ pub fn query_ota_info(ks: &mut KeyStore<'_>) -> OtaInfo {
     OtaInfo {
         ota_supported: max_slot_size > 0,
         active_slot,
-        board_id: current_board_id(),
+        board_id: BOARD_ID,
         max_slot_size,
         fw_major: FW_VERSION_MAJOR,
         fw_minor: FW_VERSION_MINOR,

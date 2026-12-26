@@ -95,6 +95,46 @@ void main() {
       });
       expect(v160!.isNewerThan(1, 6), isFalse);
     });
+
+    test('maps all 5 supported ESP32-S3 board IDs to release binaries', () {
+      final rel = GitHubFirmwareRelease.fromGitHubJson({
+        'tag_name': 'v0.4.1',
+        'assets': [
+          {
+            'name': 'ghost-devkit.bin',
+            'browser_download_url': 'https://example.com/ghost-devkit.bin',
+            'size': 100,
+          },
+          {
+            'name': 'ghost-s3-zero.bin',
+            'browser_download_url': 'https://example.com/ghost-s3-zero.bin',
+            'size': 101,
+          },
+          {
+            'name': 'ghost-supermini.bin',
+            'browser_download_url': 'https://example.com/ghost-supermini.bin',
+            'size': 102,
+          },
+          {
+            'name': 'ghost-t-dongle-s3.bin',
+            'browser_download_url': 'https://example.com/ghost-t-dongle-s3.bin',
+            'size': 103,
+          },
+          {
+            'name': 'ghost-pendrive-s3.bin',
+            'browser_download_url': 'https://example.com/ghost-pendrive-s3.bin',
+            'size': 104,
+          },
+        ],
+      })!;
+
+      expect(rel.assetForBoard(0)?.name, 'ghost-devkit.bin');
+      expect(rel.assetForBoard(1)?.name, 'ghost-s3-zero.bin');
+      expect(rel.assetForBoard(2)?.name, 'ghost-supermini.bin');
+      expect(rel.assetForBoard(3)?.name, 'ghost-t-dongle-s3.bin');
+      expect(rel.assetForBoard(4)?.name, 'ghost-pendrive-s3.bin');
+      expect(rel.assetForBoard(99), isNull);
+    });
   });
 
   group('FirmwareUpdateService HTTP flows', () {

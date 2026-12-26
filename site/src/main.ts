@@ -1,6 +1,7 @@
 import './styles.css';
 
 import { InteractiveGuide } from './components/InteractiveGuide';
+import { WebFlasher } from './components/WebFlasher';
 import { DOC_GROUPS, DOC_SECTIONS, type DocSection } from './data/docs';
 import { detectInitialLang, saveLang, STRINGS, type Lang } from './data/i18n';
 import { DongleScene, type ProjectedCallout } from './scene/DongleScene';
@@ -18,6 +19,7 @@ interface DownloadCatalog {
 
 let lang: Lang = detectInitialLang();
 let guideInstance: InteractiveGuide | null = null;
+let flasherInstance: WebFlasher | null = null;
 let docSearchQuery = '';
 let downloadModalOpen = false;
 let currentScrollU = 0;
@@ -125,9 +127,10 @@ function updateCalloutCopy(): void {
   }
 }
 
-function parseRoute(): { view: 'home' | 'guide' | 'docs'; slug: string } {
+function parseRoute(): { view: 'home' | 'guide' | 'flash' | 'docs'; slug: string } {
   const p = window.location.pathname.replace(/\/+$/, '') || '/';
   if (p === '/guide') return { view: 'guide', slug: '' };
+  if (p === '/flash') return { view: 'flash', slug: '' };
   if (p === '/privacy') return { view: 'docs', slug: 'privacy' };
   if (p === '/docs') return { view: 'docs', slug: 'overview' };
   if (p.startsWith('/docs/')) {
@@ -249,7 +252,7 @@ window.addEventListener(
 );
 window.addEventListener('popstate', () => renderApp());
 
-function renderNavbar(activeView: 'home' | 'guide' | 'docs', activeSlug: string): string {
+function renderNavbar(activeView: 'home' | 'guide' | 'flash' | 'docs', activeSlug: string): string {
   const t = STRINGS[lang].nav;
   return `
     <header class="navbar">
@@ -260,6 +263,7 @@ function renderNavbar(activeView: 'home' | 'guide' | 'docs', activeSlug: string)
       <nav class="nav-links">
         <a class="nav-link ${activeView === 'home' ? 'active' : ''}" href="/" data-nav="/">${t.overview}</a>
         <a class="nav-link ${activeView === 'guide' ? 'active' : ''}" href="/guide" data-nav="/guide">${t.guide}</a>
+        <a class="nav-link ${activeView === 'flash' ? 'active' : ''}" href="/flash" data-nav="/flash">${t.flash}</a>
         <a class="nav-link ${activeView === 'docs' && activeSlug !== 'privacy' ? 'active' : ''}" href="/docs" data-nav="/docs">${t.docs}</a>
         <a class="nav-link ${activeView === 'docs' && activeSlug === 'privacy' ? 'active' : ''}" href="/privacy" data-nav="/privacy">${t.privacy}</a>
       </nav>
@@ -280,6 +284,9 @@ function renderDownloadModal(): string {
   const apkMeta = catalog?.assets['ghost-android.apk'];
   const zeroMeta = catalog?.assets['ghost-s3-zero.bin'];
   const devkitMeta = catalog?.assets['ghost-devkit.bin'];
+  const superMiniMeta = catalog?.assets['ghost-supermini.bin'];
+  const tDongleMeta = catalog?.assets['ghost-t-dongle-s3.bin'];
+  const pendriveMeta = catalog?.assets['ghost-pendrive-s3.bin'];
 
   return `
     <div class="modal-backdrop" id="download-backdrop">
@@ -309,11 +316,21 @@ function renderDownloadModal(): string {
               <p>${dm.fwDesc}</p>
             </div>
             <div class="btn-row">
+              <a class="btn btn-accent btn-sm" href="/flash" data-nav="/flash" data-close-modal>${dm.flashBrowserBtn}</a>
               <a class="btn btn-ghost btn-sm" href="${assetHref('ghost-s3-zero.bin')}" download="ghost-s3-zero.bin">
                 ${dm.fwZeroBtn}${zeroMeta?.size ? ` (${formatBytes(zeroMeta.size)})` : ''}
               </a>
               <a class="btn btn-ghost btn-sm" href="${assetHref('ghost-devkit.bin')}" download="ghost-devkit.bin">
                 ${dm.fwDevkitBtn}${devkitMeta?.size ? ` (${formatBytes(devkitMeta.size)})` : ''}
+              </a>
+              <a class="btn btn-ghost btn-sm" href="${assetHref('ghost-supermini.bin')}" download="ghost-supermini.bin">
+                ${dm.fwSuperMiniBtn}${superMiniMeta?.size ? ` (${formatBytes(superMiniMeta.size)})` : ''}
+              </a>
+              <a class="btn btn-ghost btn-sm" href="${assetHref('ghost-t-dongle-s3.bin')}" download="ghost-t-dongle-s3.bin">
+                ${dm.fwTDongleBtn}${tDongleMeta?.size ? ` (${formatBytes(tDongleMeta.size)})` : ''}
+              </a>
+              <a class="btn btn-ghost btn-sm" href="${assetHref('ghost-pendrive-s3.bin')}" download="ghost-pendrive-s3.bin">
+                ${dm.fwPendriveBtn}${pendriveMeta?.size ? ` (${formatBytes(pendriveMeta.size)})` : ''}
               </a>
             </div>
           </div>
@@ -505,6 +522,10 @@ function renderApp(): void {
     guideInstance.destroy();
     guideInstance = null;
   }
+  if (flasherInstance) {
+    flasherInstance.destroy();
+    flasherInstance = null;
+  }
 
   const route = parseRoute();
   updateCalloutCopy();
@@ -527,6 +548,22 @@ function renderApp(): void {
       onLedColorChange: (hex) => scene.setLedColor(hex),
       onModeHint: (m) => scene.setInspectMode(m),
     });
+  } else if (route.view === 'flash') {
+    scene.setDimmed(true);
+    scene.setLedColor(null);
+    scene.setInspectMode('assembled');
+    appRoot.innerHTML =
+      renderNavbar('flash', '') +
+      `<main class="page-wrap"><div id="flash-mount"></div></main>` +
+      renderFooter() +
+      renderDownloadModal();
+    const mount = document.getElementById('flash-mount')!;
+    flasherInstance = new WebFlasher(
+      mount,
+      lang,
+      assetHref,
+      () => catalog?.firmwareTag ?? null,
+    );
   } else {
     scene.setDimmed(true);
     scene.setLedColor(null);
@@ -578,6 +615,9 @@ function bindGlobalEvents(): void {
   document.querySelectorAll<HTMLAnchorElement>('a[data-nav]').forEach((a) => {
     a.addEventListener('click', (e) => {
       e.preventDefault();
+      if (a.hasAttribute('data-close-modal')) {
+        downloadModalOpen = false;
+      }
       navigate(a.dataset.nav || '/');
     });
   });

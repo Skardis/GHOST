@@ -22,20 +22,26 @@ use esp_hal::{
     efuse,
     gpio::{Input, InputConfig, Pull},
     peripherals::TIMG1,
-    rmt::Rmt,
     timer::timg::{MwdtStage, TimerGroup, Wdt},
 };
+#[cfg(not(feature = "board-t-dongle-s3"))]
+use esp_hal::rmt::Rmt;
+#[cfg(feature = "board-t-dongle-s3")]
+use esp_hal::gpio::{Level, Output, OutputConfig};
 
 use ghost_proto::command::FidoDecision;
 use crate::{
     ble::{run_ble_loop, BootEvent, BOOT_EVENT},
     board::BOARD_NAME,
     fido2::{sync_fido_runtime_flags, FIDO_UP_PENDING, FIDO_UP_RESPONSE},
-    led::run_led_loop,
     storage::{KeyStore, STORAGE},
     usb_hid::{usb_supervisor_task, BLE_CONNECTED, USB_READY},
     wifi_bridge::wifi_bridge_task,
 };
+#[cfg(not(feature = "board-t-dongle-s3"))]
+use crate::led::run_led_loop;
+#[cfg(feature = "board-t-dongle-s3")]
+use crate::led::run_apa102_led_loop;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -83,14 +89,25 @@ async fn main(spawner: Spawner) {
     let boot_btn = Input::new(peripherals.GPIO0, InputConfig::default().with_pull(Pull::Up));
     spawner.spawn(boot_button_task(boot_btn).unwrap());
 
-    // 5. WS2812B Status LED (board-specific pin)
-    let rmt = Rmt::new(peripherals.RMT, esp_hal::time::Rate::from_mhz(80)).unwrap();
-    #[cfg(feature = "board-devkit")]
-    let led_pin = peripherals.GPIO48;
-    #[cfg(feature = "board-s3-zero")]
-    let led_pin = peripherals.GPIO21;
+    // 5. Status RGB LED (board-specific pin / driver)
+    #[cfg(not(feature = "board-t-dongle-s3"))]
+    {
+        let rmt = Rmt::new(peripherals.RMT, esp_hal::time::Rate::from_mhz(80)).unwrap();
+        #[cfg(any(feature = "board-devkit", feature = "board-supermini"))]
+        let led_pin = peripherals.GPIO48;
+        #[cfg(feature = "board-s3-zero")]
+        let led_pin = peripherals.GPIO21;
+        #[cfg(feature = "board-pendrive-s3")]
+        let led_pin = peripherals.GPIO5;
 
-    spawner.spawn(led_task(rmt.channel0, led_pin).unwrap());
+        spawner.spawn(led_task(rmt.channel0, led_pin).unwrap());
+    }
+    #[cfg(feature = "board-t-dongle-s3")]
+    {
+        let data = Output::new(peripherals.GPIO40, Level::Low, OutputConfig::default());
+        let clk = Output::new(peripherals.GPIO39, Level::Low, OutputConfig::default());
+        spawner.spawn(led_task(data, clk).unwrap());
+    }
 
     // 6. BLE GATT server
     let mac = efuse::base_mac_address();
@@ -101,7 +118,7 @@ async fn main(spawner: Spawner) {
     run_ble_loop(peripherals.BT, mac_arr).await;
 }
 
-#[cfg(feature = "board-devkit")]
+#[cfg(any(feature = "board-devkit", feature = "board-supermini"))]
 #[embassy_executor::task]
 async fn led_task(
     channel: esp_hal::rmt::ChannelCreator<'static, esp_hal::Blocking, 0>,
@@ -117,6 +134,24 @@ async fn led_task(
     pin: esp_hal::peripherals::GPIO21<'static>,
 ) {
     run_led_loop(channel, pin, &USB_READY).await;
+}
+
+#[cfg(feature = "board-pendrive-s3")]
+#[embassy_executor::task]
+async fn led_task(
+    channel: esp_hal::rmt::ChannelCreator<'static, esp_hal::Blocking, 0>,
+    pin: esp_hal::peripherals::GPIO5<'static>,
+) {
+    run_led_loop(channel, pin, &USB_READY).await;
+}
+
+#[cfg(feature = "board-t-dongle-s3")]
+#[embassy_executor::task]
+async fn led_task(
+    data: Output<'static>,
+    clk: Output<'static>,
+) {
+    run_apa102_led_loop(data, clk, &USB_READY).await;
 }
 
 #[embassy_executor::task]

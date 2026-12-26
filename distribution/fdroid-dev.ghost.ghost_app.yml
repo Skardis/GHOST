@@ -1,0 +1,33 @@
+Categories:
+  - Security
+  - Connectivity
+License: MIT
+AuthorName: Martin Škarda
+WebSite: https://ghost.martinskarda.cz
+SourceCode: https://github.com/Skardis/GHOST
+IssueTracker: https://github.com/Skardis/GHOST/issues
+Changelog: https://github.com/Skardis/GHOST/releases
+
+AutoName: GHOST
+Summary: Wireless USB HID keyboard, touchpad, FIDO2 key & Vaultwarden typer
+
+RepoType: git
+Repo: https://github.com/Skardis/GHOST.git
+
+Builds:
+  - versionName: 0.4.0
+    versionCode: 30400
+    commit: v0.4.0
+    subdir: app
+    output: build/app/outputs/flutter-apk/app-release.apk
+    srclibs:
+      - flutter@stable
+    build:
+      - $$flutter$$/bin/flutter config --no-analytics
+      - $$flutter$$/bin/flutter pub get
+      - $$flutter$$/bin/flutter build apk --release
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 0.4.0
+CurrentVersionCode: 30400

@@ -24,6 +24,7 @@ export interface SiteStrings {
   nav: {
     overview: string;
     guide: string;
+    flash: string;
     docs: string;
     privacy: string;
     download: string;
@@ -46,6 +47,10 @@ export interface SiteStrings {
     fwDesc: string;
     fwZeroBtn: string;
     fwDevkitBtn: string;
+    fwSuperMiniBtn: string;
+    fwTDongleBtn: string;
+    fwPendriveBtn: string;
+    flashBrowserBtn: string;
     caseTitle: string;
     caseDesc: string;
     caseStlBtn: string;
@@ -115,6 +120,7 @@ export const STRINGS: Record<Lang, SiteStrings> = {
     nav: {
       overview: 'Overview',
       guide: 'Guide',
+      flash: 'Flash',
       docs: 'Docs',
       privacy: 'Privacy',
       download: 'Download',
@@ -138,6 +144,10 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       fwDesc: 'Pick your exact board model before downloading.',
       fwZeroBtn: 'ESP32-S3-Zero',
       fwDevkitBtn: 'ESP32-S3-DevKit',
+      fwSuperMiniBtn: 'S3 SuperMini',
+      fwTDongleBtn: 'T-Dongle-S3',
+      fwPendriveBtn: 'Pendrive S3',
+      flashBrowserBtn: 'Flash via USB (Browser)',
       caseTitle: '3D-Printed Enclosure',
       caseDesc: 'Calibrated STL ready for slicing, or the parametric OpenSCAD source.',
       caseStlBtn: 'case.stl',
@@ -231,6 +241,7 @@ export const STRINGS: Record<Lang, SiteStrings> = {
     nav: {
       overview: 'Přehled',
       guide: 'Průvodce',
+      flash: 'Flasher',
       docs: 'Dokumentace',
       privacy: 'Soukromí',
       download: 'Stáhnout',
@@ -254,6 +265,10 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       fwDesc: 'Před stažením vyber přesný typ své desky.',
       fwZeroBtn: 'ESP32-S3-Zero',
       fwDevkitBtn: 'ESP32-S3-DevKit',
+      fwSuperMiniBtn: 'S3 SuperMini',
+      fwTDongleBtn: 'T-Dongle-S3',
+      fwPendriveBtn: 'Pendrive S3',
+      flashBrowserBtn: 'Flashnout přes USB (prohlížeč)',
       caseTitle: '3D tištěná krabička',
       caseDesc: 'Hotové STL do sliceru nebo parametrický zdroják v OpenSCADu.',
       caseStlBtn: 'case.stl',

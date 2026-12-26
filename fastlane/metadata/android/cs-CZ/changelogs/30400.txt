@@ -1,0 +1,4 @@
+- Přechod na plný 3-číselný SemVer (v0.4.0) včetně kontroly kompatibility aplikace a firmwaru.
+- Oprava přihlášení k Vaultwardenu/Bitwardenu (/identity/accounts/prelogin s fallbackem, automatické https:// a přesné chybové hlášky ErrorModel.Message).
+- Podpora mapy TwoFactorProviders2 a per-cipher klíčů při synchronizaci trezoru.
+- Experimentální Proximity Auto-Lock/Auto-Unlock skrytý pod Settings -> Security -> Experimental features.

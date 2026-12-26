@@ -1,0 +1,1 @@
+Wireless USB HID keyboard, touchpad, FIDO2 key & Vaultwarden typer for ESP32-S3

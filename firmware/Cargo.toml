@@ -7,6 +7,9 @@ edition = "2021"
 default = ["board-devkit"]
 board-devkit = []
 board-s3-zero = []
+board-supermini = []
+board-t-dongle-s3 = []
+board-pendrive-s3 = []
 
 [dependencies]
 esp-hal = { version = "~1.2.0", features = ["esp32s3", "unstable", "log-04"] }

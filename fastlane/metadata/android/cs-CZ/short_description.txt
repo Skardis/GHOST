@@ -1,0 +1,1 @@
+Bezdrátová USB HID klávesnice, touchpad, FIDO2 klíč a Vaultwarden pro ESP32-S3

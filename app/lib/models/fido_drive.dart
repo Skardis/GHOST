@@ -82,8 +82,22 @@ class OtaInfo {
 
   String get fwVersionString => '$fwMajor.$fwMinor.$fwPatch';
 
-  String get boardName =>
-      boardId == 1 ? 'ESP32-S3-Zero' : 'ESP32-S3-DevKitC-1';
+  String get boardName {
+    switch (boardId) {
+      case 0:
+        return 'ESP32-S3-DevKitC-1';
+      case 1:
+        return 'ESP32-S3-Zero';
+      case 2:
+        return 'ESP32-S3 SuperMini';
+      case 3:
+        return 'LILYGO T-Dongle-S3';
+      case 4:
+        return 'ThingPulse Pendrive S3';
+      default:
+        return 'ESP32-S3 (Board #$boardId)';
+    }
+  }
 
   String get slotName {
     if (activeSlot == 0) return 'ota_0';

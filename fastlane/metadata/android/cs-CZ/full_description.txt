@@ -1,0 +1,12 @@
+GHOST (Gateway HID Over Secure Tunnel) promění levný ESP32-S3 USB dongle v šifrovanou bezdrátovou klávesnici, jemný touchpad, FIDO2 klíč na passkeys a virtuální USB disk.
+
+Hlavní funkce:
+- Slepé psaní hesel a textu (Batch i Live klávesnice) s XKB rozloženími (US, CZ, SK, DE, UK a vlastní JSON).
+- Přímé napojení na Bitwarden a vlastní Vaultwarden (Argon2id/PBKDF2, per-cipher klíče).
+- Režimy Touchpad, Hybrid a Mouse s 12x High-Resolution scrollováním, 500 Hz interpolací, kinetic scroll a Mouse Jiggler.
+- Ovladač médií a prezentací (hlasitost systému i přehrávače, přetáčení, jas, stopky).
+- FIDO2 / CTAP2 security key až pro 50 residentních passkeys se schválením biometrikou a šifrovanou zálohou.
+- Quick Presety a 4x4, 4x2 i 2x2 widgety na plochu Androidu.
+- Volitelný GHOST Link (E2EE vzdálené psaní přes veřejný nebo vlastní server).
+- Interní USB FAT12/32 disk přes Wi-Fi SoftAP a bezpečné logy CRASH.TXT.
+- Bezdrátové dual-slot BLE OTA aktualizace firmwaru s SHA-256 kontrolou.

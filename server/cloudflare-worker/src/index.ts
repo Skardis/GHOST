@@ -27,8 +27,16 @@ const DOWNLOAD_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const ALLOWED_DOWNLOAD_ASSETS = new Set([
   'ghost-android.apk',
-  'ghost-s3-zero.bin',
   'ghost-devkit.bin',
+  'ghost-devkit-full.bin',
+  'ghost-s3-zero.bin',
+  'ghost-s3-zero-full.bin',
+  'ghost-supermini.bin',
+  'ghost-supermini-full.bin',
+  'ghost-t-dongle-s3.bin',
+  'ghost-t-dongle-s3-full.bin',
+  'ghost-pendrive-s3.bin',
+  'ghost-pendrive-s3-full.bin',
   'SHA256SUMS.txt',
   'SHA256SUMS-app.txt',
 ]);
@@ -106,11 +114,11 @@ async function fetchDownloadCatalog(env: Env): Promise<DownloadCatalogCache | nu
         tag,
       };
       if (name === 'ghost-android.apk' && !appTag) appTag = tag;
-      if ((name === 'ghost-s3-zero.bin' || name === 'ghost-devkit.bin') && !firmwareTag) {
+      if (name.startsWith('ghost-') && name.endsWith('.bin') && !firmwareTag) {
         firmwareTag = tag;
       }
     }
-    if (appTag && firmwareTag && assets['ghost-s3-zero.bin'] && assets['ghost-devkit.bin']) {
+    if (Object.keys(assets).length >= ALLOWED_DOWNLOAD_ASSETS.size) {
       break;
     }
   }

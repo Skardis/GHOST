@@ -187,6 +187,7 @@ class GitHubFirmwareRelease {
     required this.publishedAt,
     this.devkitAsset,
     this.s3ZeroAsset,
+    this.boardAssets = const {},
     this.checksumsAsset,
     this.isPreRelease = false,
   });
@@ -199,14 +200,28 @@ class GitHubFirmwareRelease {
   final DateTime? publishedAt;
   final GitHubReleaseAsset? devkitAsset;
   final GitHubReleaseAsset? s3ZeroAsset;
+  final Map<int, GitHubReleaseAsset> boardAssets;
   final GitHubReleaseAsset? checksumsAsset;
   final bool isPreRelease;
 
-  GitHubReleaseAsset? assetForBoard(int boardId) =>
-      boardId == 1 ? s3ZeroAsset : devkitAsset;
+  static const Map<int, String> boardAssetNames = {
+    0: 'ghost-devkit.bin',
+    1: 'ghost-s3-zero.bin',
+    2: 'ghost-supermini.bin',
+    3: 'ghost-t-dongle-s3.bin',
+    4: 'ghost-pendrive-s3.bin',
+  };
+
+  GitHubReleaseAsset? assetForBoard(int boardId) {
+    final fromMap = boardAssets[boardId];
+    if (fromMap != null) return fromMap;
+    if (boardId == 0) return devkitAsset;
+    if (boardId == 1) return s3ZeroAsset;
+    return null;
+  }
 
   String expectedAssetNameForBoard(int boardId) =>
-      boardId == 1 ? 'ghost-s3-zero.bin' : 'ghost-devkit.bin';
+      boardAssetNames[boardId] ?? 'ghost-devkit.bin';
 
   bool isNewerThan(int fwMajor, int fwMinor, [int fwPatch = 0]) {
     // Allow seamless one-time OTA migration from legacy 1.x..3.x versions onto 0.4.0+.
@@ -216,23 +231,27 @@ class GitHubFirmwareRelease {
     return version > FirmwareVersion(fwMajor, fwMinor, fwPatch);
   }
 
-  bool get hasAnyBinary => devkitAsset != null || s3ZeroAsset != null;
+  bool get hasAnyBinary =>
+      boardAssets.isNotEmpty || devkitAsset != null || s3ZeroAsset != null;
 
   static GitHubFirmwareRelease? fromGitHubJson(Map<String, dynamic> json) {
     final tagName = (json['tag_name'] as String?)?.trim() ?? '';
     final version = FirmwareVersion.tryParse(tagName);
     if (version == null) return null;
 
-    GitHubReleaseAsset? devkitAsset;
-    GitHubReleaseAsset? s3ZeroAsset;
+    final boardAssets = <int, GitHubReleaseAsset>{};
     GitHubReleaseAsset? checksumsAsset;
+
+    final byName = <String, int>{
+      for (final entry in boardAssetNames.entries)
+        entry.value.toLowerCase(): entry.key,
+    };
 
     for (final parsed in _parseReleaseAssets(json['assets'])) {
       final lower = parsed.name.toLowerCase();
-      if (lower == 'ghost-devkit.bin') {
-        devkitAsset = parsed;
-      } else if (lower == 'ghost-s3-zero.bin') {
-        s3ZeroAsset = parsed;
+      final mappedBoard = byName[lower];
+      if (mappedBoard != null) {
+        boardAssets[mappedBoard] = parsed;
       } else if (lower == 'sha256sums.txt') {
         checksumsAsset = parsed;
       }
@@ -248,8 +267,9 @@ class GitHubFirmwareRelease {
       body: (json['body'] as String?)?.trim() ?? '',
       htmlUrl: (json['html_url'] as String?)?.trim() ?? '',
       publishedAt: pubRaw != null ? DateTime.tryParse(pubRaw) : null,
-      devkitAsset: devkitAsset,
-      s3ZeroAsset: s3ZeroAsset,
+      devkitAsset: boardAssets[0],
+      s3ZeroAsset: boardAssets[1],
+      boardAssets: Map.unmodifiable(boardAssets),
       checksumsAsset: checksumsAsset,
       isPreRelease: json['prerelease'] == true,
     );

@@ -42,8 +42,7 @@ jobs:
         with:
           name: ghost-firmware-ota
           path: |
-            firmware/ota_images/ghost-devkit.bin
-            firmware/ota_images/ghost-s3-zero.bin
+            firmware/ota_images/ghost-*.bin
             firmware/ota_images/SHA256SUMS.txt
 
       - name: Check if GitHub Release already exists
@@ -63,8 +62,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            firmware/ota_images/ghost-devkit.bin
-            firmware/ota_images/ghost-s3-zero.bin
+            firmware/ota_images/ghost-*.bin
             firmware/ota_images/SHA256SUMS.txt
           prerelease: ${{ contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') || contains(github.ref_name, '-pre') }}
           make_latest: ${{ (contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') || contains(github.ref_name, '-pre')) && 'false' || 'true' }}

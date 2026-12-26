@@ -2,15 +2,19 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicU8, Ordering};
 use embassy_sync::blocking_mutex::{raw::CriticalSectionRawMutex, Mutex};
 use embassy_time::{Duration, Timer};
+#[cfg(not(feature = "board-t-dongle-s3"))]
 use esp_hal::{
     gpio::interconnect::PeripheralOutput,
     rmt::TxChannelCreator,
     time::Rate,
     Blocking,
 };
+#[cfg(not(feature = "board-t-dongle-s3"))]
 use esp_hal_smartled::{buffer_size, color_order, RmtSmartLeds, WS2812B_TIMING};
 use ghost_proto::command::{LedConfig, LedMode};
-use smart_leds::{SmartLedsWrite, RGB8};
+#[cfg(not(feature = "board-t-dongle-s3"))]
+use smart_leds::SmartLedsWrite;
+use smart_leds::RGB8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -81,6 +85,62 @@ fn scale_rgb(rgb: [u8; 3], brightness: u8, factor: u8) -> RGB8 {
     RGB8::new(ch(rgb[0]), ch(rgb[1]), ch(rgb[2]))
 }
 
+fn compute_led_color(cfg: LedConfig, state: LedState, usb_ready: bool, tick: u32) -> RGB8 {
+    let b = cfg.brightness;
+    let off = RGB8::new(0, 0, 0);
+
+    match (cfg.mode, state) {
+        // Off / Stealth mode: completely dark except physical BOOT pairing confirmation
+        (LedMode::Off, LedState::PairingWaitConfirm) => {
+            if tick % 4 < 2 {
+                scale_rgb(cfg.colors[4], b, 60)
+            } else {
+                off
+            }
+        }
+        (LedMode::Off, _) => off,
+
+        // ActivityOnly mode: dark while idle or connected, visible during typing/pairing/errors
+        (LedMode::ActivityOnly, LedState::Idle | LedState::Connected) => off,
+
+        // Active states
+        (_, LedState::Unpaired) => {
+            // Slow breathing pairing color
+            let phase = (tick % 40) as i32;
+            let tri = if phase < 20 { phase } else { 40 - phase };
+            let factor = (10 + tri * 4) as u8;
+            scale_rgb(cfg.colors[4], b, factor)
+        }
+        (_, LedState::PairingWaitConfirm) => {
+            if tick % 4 < 2 {
+                scale_rgb(cfg.colors[4], b, 100)
+            } else {
+                off
+            }
+        }
+        (_, LedState::Idle) => {
+            if usb_ready {
+                scale_rgb(cfg.colors[0], b, 35)
+            } else {
+                scale_rgb(cfg.colors[1], b, 35)
+            }
+        }
+        (_, LedState::Connected) => scale_rgb(cfg.colors[2], b, 75),
+        (_, LedState::Typing) => {
+            let factor = if tick % 2 == 0 { 100 } else { 40 };
+            scale_rgb(cfg.colors[3], b, factor)
+        }
+        (_, LedState::AuthError) => {
+            if tick % 4 < 2 {
+                scale_rgb(cfg.colors[5], b, 100)
+            } else {
+                off
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "board-t-dongle-s3"))]
 pub async fn run_led_loop<'d, Ch, P>(
     channel: Ch,
     pin: P,
@@ -106,62 +166,49 @@ pub async fn run_led_loop<'d, Ch, P>(
 
     let mut tick: u32 = 0;
     loop {
-        let state = current_led_state();
-        let cfg = get_led_config();
-        let b = cfg.brightness;
-        let off = RGB8::new(0, 0, 0);
-
-        let color = match (cfg.mode, state) {
-            // Off / Stealth mode: completely dark except physical BOOT pairing confirmation
-            (LedMode::Off, LedState::PairingWaitConfirm) => {
-                if tick % 4 < 2 {
-                    scale_rgb(cfg.colors[4], b, 60)
-                } else {
-                    off
-                }
-            }
-            (LedMode::Off, _) => off,
-
-            // ActivityOnly mode: dark while idle or connected, visible during typing/pairing/errors
-            (LedMode::ActivityOnly, LedState::Idle | LedState::Connected) => off,
-
-            // Active states
-            (_, LedState::Unpaired) => {
-                // Slow breathing pairing color
-                let phase = (tick % 40) as i32;
-                let tri = if phase < 20 { phase } else { 40 - phase };
-                let factor = (10 + tri * 4) as u8;
-                scale_rgb(cfg.colors[4], b, factor)
-            }
-            (_, LedState::PairingWaitConfirm) => {
-                if tick % 4 < 2 {
-                    scale_rgb(cfg.colors[4], b, 100)
-                } else {
-                    off
-                }
-            }
-            (_, LedState::Idle) => {
-                if usb_ready.load(Ordering::Relaxed) {
-                    scale_rgb(cfg.colors[0], b, 35)
-                } else {
-                    scale_rgb(cfg.colors[1], b, 35)
-                }
-            }
-            (_, LedState::Connected) => scale_rgb(cfg.colors[2], b, 75),
-            (_, LedState::Typing) => {
-                let factor = if tick % 2 == 0 { 100 } else { 40 };
-                scale_rgb(cfg.colors[3], b, factor)
-            }
-            (_, LedState::AuthError) => {
-                if tick % 4 < 2 {
-                    scale_rgb(cfg.colors[5], b, 100)
-                } else {
-                    off
-                }
-            }
-        };
-
+        let color = compute_led_color(
+            get_led_config(),
+            current_led_state(),
+            usb_ready.load(Ordering::Relaxed),
+            tick,
+        );
         let _ = led.write([color].into_iter());
+        tick = tick.wrapping_add(1);
+        Timer::after(Duration::from_millis(80)).await;
+    }
+}
+
+#[cfg(feature = "board-t-dongle-s3")]
+pub async fn run_apa102_led_loop<'d>(
+    mut data: esp_hal::gpio::Output<'d>,
+    mut clk: esp_hal::gpio::Output<'d>,
+    usb_ready: &'static core::sync::atomic::AtomicBool,
+) {
+    let mut write_byte = |b: u8| {
+        for bit in (0..8).rev() {
+            if (b >> bit) & 1 != 0 {
+                data.set_high();
+            } else {
+                data.set_low();
+            }
+            clk.set_high();
+            clk.set_low();
+        }
+    };
+
+    let mut tick: u32 = 0;
+    loop {
+        let color = compute_led_color(
+            get_led_config(),
+            current_led_state(),
+            usb_ready.load(Ordering::Relaxed),
+            tick,
+        );
+        // APA102 1-LED frame: start (4x 0x00), brightness+BGR (global max 0xFF), end (4x 0xFF)
+        let frame = [0x00, 0x00, 0x00, 0x00, 0xFF, color.b, color.g, color.r, 0xFF, 0xFF, 0xFF, 0xFF];
+        for byte in frame {
+            write_byte(byte);
+        }
         tick = tick.wrapping_add(1);
         Timer::after(Duration::from_millis(80)).await;
     }

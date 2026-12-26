@@ -1,0 +1,17 @@
+GHOST (Gateway HID Over Secure Tunnel) pairs with an inexpensive ESP32-S3 USB dongle to give you a pocketable, end-to-end encrypted wireless keyboard, high-resolution touchpad, FIDO2 passkey authenticator, and virtual USB drive.
+
+Key features:
+- Blind-type passwords and text (Batch & Live keyboard modes) with XKB layouts (US, CZ, SK, DE, UK, and custom JSON layouts).
+- Direct Bitwarden and self-hosted Vaultwarden client with Argon2id/PBKDF2 KDF and per-cipher decryption.
+- Touchpad, Hybrid, and Mouse modes with 12x USB HID high-resolution scrolling, 500 Hz interpolation, kinetic momentum, and Mouse Jiggler.
+- Media & Presenter remote with system volume, hold-to-seek arrows, active player shortcuts, display brightness, and presentation stopwatch.
+- FIDO2 / CTAP2 security key storing up to 50 resident passkeys on the dongle with biometric approval on your phone and encrypted backups.
+- Quick Presets with 4x4, 4x2, and 2x2 Android home screen widgets.
+- Optional GHOST Link E2EE remote blind-typing (public relay or self-hosted Rust / Cloudflare Worker).
+- Internal USB FAT12/32 drive over direct Wi-Fi SoftAP and privacy-safe CRASH.TXT diagnostics.
+- Dual-slot wireless BLE OTA firmware updates with SHA-256 verification.
+
+Security:
+- Passwords are never stored on the ESP32-S3 dongle.
+- Pairing requires physical BOOT button confirmation and 6-digit SAS verification.
+- Every BLE session uses fresh X25519 key exchange, HMAC-SHA256 mutual auth, and ChaCha20-Poly1305 AEAD encryption.
