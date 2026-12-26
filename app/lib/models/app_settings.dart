@@ -5,6 +5,7 @@ class AppSettings {
     this.bitwardenEnabled = false,
     this.bitwardenServerUrl = 'https://vault.bitwarden.com',
     this.allowSelfSignedCerts = false,
+    this.bitwardenBiometricEnabled = false,
     this.defaultLayoutId = 'us',
     this.enabledLayoutIds = BuiltInLayouts.defaultEnabledIds,
     this.pressEnterAfterTyping = true,
@@ -42,6 +43,7 @@ class AppSettings {
   final bool bitwardenEnabled;
   final String bitwardenServerUrl;
   final bool allowSelfSignedCerts;
+  final bool bitwardenBiometricEnabled;
   final String defaultLayoutId;
   final List<String> enabledLayoutIds;
   final bool pressEnterAfterTyping;
@@ -107,6 +109,7 @@ class AppSettings {
     bool? bitwardenEnabled,
     String? bitwardenServerUrl,
     bool? allowSelfSignedCerts,
+    bool? bitwardenBiometricEnabled,
     String? defaultLayoutId,
     List<String>? enabledLayoutIds,
     bool? pressEnterAfterTyping,
@@ -170,6 +173,8 @@ class AppSettings {
       bitwardenEnabled: bitwardenEnabled ?? this.bitwardenEnabled,
       bitwardenServerUrl: bitwardenServerUrl ?? this.bitwardenServerUrl,
       allowSelfSignedCerts: allowSelfSignedCerts ?? this.allowSelfSignedCerts,
+      bitwardenBiometricEnabled:
+          bitwardenBiometricEnabled ?? this.bitwardenBiometricEnabled,
       defaultLayoutId: defaultLayoutId ?? this.defaultLayoutId,
       enabledLayoutIds: enabledLayoutIds ?? this.enabledLayoutIds,
       pressEnterAfterTyping:

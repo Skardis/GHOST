@@ -179,4 +179,102 @@ void main() {
       );
     });
   });
+
+  group('BitwardenClient biometric session restore & refresh', () {
+    test('refreshes access token automatically on 401 during syncVault', () async {
+      final calls = <String>[];
+      var syncAttempt = 0;
+      final bw = BitwardenClient(
+        clientFactory: (_) => MockClient((req) async {
+          calls.add('${req.method} ${req.url.path}');
+          if (req.url.path == '/api/sync') {
+            syncAttempt++;
+            if (syncAttempt == 1) {
+              return http.Response('{"error":"unauthorized"}', 401);
+            }
+            expect(req.headers['Authorization'], 'Bearer new-access-token');
+            return http.Response(jsonEncode({'ciphers': []}), 200);
+          }
+          if (req.url.path == '/identity/connect/token') {
+            expect(req.body, contains('grant_type=refresh_token'));
+            expect(req.body, contains('refresh_token=old-refresh'));
+            return http.Response(
+              jsonEncode({
+                'access_token': 'new-access-token',
+                'refresh_token': 'new-refresh',
+              }),
+              200,
+            );
+          }
+          return http.Response('not found', 404);
+        }),
+      );
+
+      final fakeKey = base64Encode(List<int>.generate(64, (i) => i));
+      final res = await bw.restoreSessionAndSync(
+        serverUrl: 'https://vault.example.com',
+        allowSelfSigned: false,
+        vaultKeyBase64: fakeKey,
+        accessToken: 'expired-token',
+        refreshToken: 'old-refresh',
+        cachedSyncJson: jsonEncode({'ciphers': []}),
+      );
+
+      expect(res.offline, isFalse);
+      expect(bw.accessToken, 'new-access-token');
+      expect(bw.refreshToken, 'new-refresh');
+      expect(bw.isUnlocked, isTrue);
+      expect(calls, [
+        'GET /api/sync',
+        'POST /identity/connect/token',
+        'GET /api/sync',
+      ]);
+    });
+
+    test('falls back to offline cached sync JSON on network failure', () async {
+      final bw = BitwardenClient(
+        clientFactory: (_) => MockClient((req) async {
+          return http.Response('server error', 503);
+        }),
+      );
+
+      final fakeKey = base64Encode(List<int>.generate(64, (i) => i));
+      final res = await bw.restoreSessionAndSync(
+        serverUrl: 'https://vault.example.com',
+        allowSelfSigned: false,
+        vaultKeyBase64: fakeKey,
+        accessToken: 'tok',
+        refreshToken: 'ref',
+        cachedSyncJson: jsonEncode({'ciphers': []}),
+      );
+
+      expect(res.offline, isTrue);
+      expect(bw.isUnlocked, isTrue);
+    });
+
+    test('throws VaultSessionExpiredException when refresh token is rejected', () async {
+      final bw = BitwardenClient(
+        clientFactory: (_) => MockClient((req) async {
+          if (req.url.path == '/api/sync') {
+            return http.Response('unauthorized', 401);
+          }
+          return http.Response('{"error":"invalid_grant"}', 400);
+        }),
+      );
+
+      final fakeKey = base64Encode(List<int>.generate(64, (i) => i));
+      await expectLater(
+        bw.restoreSessionAndSync(
+          serverUrl: 'https://vault.example.com',
+          allowSelfSigned: false,
+          vaultKeyBase64: fakeKey,
+          accessToken: 'expired-tok',
+          refreshToken: 'revoked-ref',
+          cachedSyncJson: jsonEncode({'ciphers': []}),
+        ),
+        throwsA(isA<VaultSessionExpiredException>()),
+      );
+      expect(bw.isUnlocked, isFalse);
+    });
+  });
 }

@@ -4,6 +4,7 @@ import '../bitwarden/bw_client.dart';
 import '../hid/keymap.dart';
 import '../main.dart';
 import '../models/vault_item.dart';
+import '../services/biometric_service.dart';
 import '../state/app_controller.dart';
 
 class VaultScreen extends StatefulWidget {
@@ -21,7 +22,36 @@ class _VaultScreenState extends State<VaultScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   bool _loading = false;
   bool _obscureMaster = true;
+  bool _biometricSupported = false;
+  bool _enableBiometricOnLogin = false;
+  bool _showMasterFallback = false;
+  bool _autoPromptTriggered = false;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _emailCtrl.text = widget.controller.savedBitwardenEmail;
+    _enableBiometricOnLogin =
+        widget.controller.settings.bitwardenBiometricEnabled;
+    BiometricService.instance.isSupported().then((supported) {
+      if (!mounted) return;
+      setState(() => _biometricSupported = supported);
+    });
+    if (widget.controller.hasBiometricVaultSession &&
+        !widget.controller.vault.isUnlocked &&
+        !_autoPromptTriggered) {
+      _autoPromptTriggered = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            widget.controller.vault.isUnlocked ||
+            !widget.controller.hasBiometricVaultSession) {
+          return;
+        }
+        _unlockWithBiometrics();
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -30,6 +60,30 @@ class _VaultScreenState extends State<VaultScreen> {
     _passCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _unlockWithBiometrics() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final ok = await widget.controller.unlockVaultWithBiometrics();
+      if (!ok && mounted) {
+        setState(() => _error = null);
+      }
+    } on VaultSessionExpiredException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _showMasterFallback = true;
+        _error = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   Future<void> _unlock({String? twoFactorCode}) async {
@@ -42,7 +96,10 @@ class _VaultScreenState extends State<VaultScreen> {
         email: _emailCtrl.text,
         masterPassword: _passCtrl.text,
         twoFactorCode: twoFactorCode,
+        enableBiometric:
+            _biometricSupported ? _enableBiometricOnLogin : null,
       );
+      _showMasterFallback = false;
       _passCtrl.clear();
     } on TwoFactorRequiredException {
       if (!mounted) return;
@@ -129,6 +186,107 @@ class _VaultScreenState extends State<VaultScreen> {
     final pressEnter = widget.controller.settings.pressEnterAfterTyping;
 
     if (!vault.isUnlocked) {
+      final hasBio = widget.controller.hasBiometricVaultSession;
+      if (hasBio && !_showMasterFallback) {
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Center(
+                      child: Icon(
+                        Icons.fingerprint_rounded,
+                        size: 56,
+                        color: GhostColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Vault Locked',
+                      textAlign: TextAlign.center,
+                      style:
+                          TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 4),
+                    if (widget.controller.savedBitwardenEmail.isNotEmpty)
+                      Text(
+                        widget.controller.savedBitwardenEmail,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    const SizedBox(height: 2),
+                    Text(
+                      widget.controller.settings.bitwardenServerUrl,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: GhostColors.textSecondary,
+                      ),
+                    ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 14),
+                      Text(
+                        _error!,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: GhostColors.danger,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 20),
+                    FilledButton.icon(
+                      onPressed: _loading ? null : _unlockWithBiometrics,
+                      icon: _loading
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.fingerprint_rounded, size: 20),
+                      label: Text(
+                        _loading ? 'Unlocking...' : 'Unlock with Biometrics',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton(
+                      onPressed: _loading
+                          ? null
+                          : () => setState(() {
+                                _showMasterFallback = true;
+                                _error = null;
+                              }),
+                      child: const Text('Use Master Password'),
+                    ),
+                    const SizedBox(height: 4),
+                    TextButton(
+                      onPressed: _loading
+                          ? null
+                          : () async {
+                              await widget.controller.signOutVault();
+                              if (!mounted) return;
+                              setState(() {
+                                _showMasterFallback = false;
+                                _error = null;
+                              });
+                            },
+                      child: const Text(
+                        'Sign out',
+                        style: TextStyle(color: GhostColors.textSecondary),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+      }
+
       return ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -175,6 +333,24 @@ class _VaultScreenState extends State<VaultScreen> {
                       ),
                     ),
                   ),
+                  if (_biometricSupported &&
+                      !widget.controller.settings.bitwardenBiometricEnabled) ...[
+                    const SizedBox(height: 8),
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      value: _enableBiometricOnLogin,
+                      onChanged: _loading
+                          ? null
+                          : (val) => setState(
+                                () => _enableBiometricOnLogin = val ?? false,
+                              ),
+                      title: const Text(
+                        'Enable Fingerprint / Face ID unlock',
+                        style: TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ],
                   if (_error != null) ...[
                     const SizedBox(height: 12),
                     Text(
@@ -197,6 +373,22 @@ class _VaultScreenState extends State<VaultScreen> {
                         : const Icon(Icons.lock_open_rounded, size: 18),
                     label: Text(_loading ? 'Unlocking...' : 'Unlock & Sync'),
                   ),
+                  if (hasBio) ...[
+                    const SizedBox(height: 8),
+                    TextButton.icon(
+                      onPressed: _loading
+                          ? null
+                          : () {
+                              setState(() {
+                                _showMasterFallback = false;
+                                _error = null;
+                              });
+                              _unlockWithBiometrics();
+                            },
+                      icon: const Icon(Icons.fingerprint_rounded, size: 18),
+                      label: const Text('Unlock with Biometrics'),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -250,9 +442,52 @@ class _VaultScreenState extends State<VaultScreen> {
                 icon: const Icon(Icons.lock_outline_rounded),
                 onPressed: widget.controller.lockVault,
               ),
+              if (widget.controller.hasBiometricVaultSession)
+                PopupMenuButton<String>(
+                  tooltip: 'Vault options',
+                  onSelected: (value) async {
+                    if (value == 'signout') {
+                      await widget.controller.signOutVault();
+                      if (!mounted) return;
+                      setState(() {
+                        _showMasterFallback = false;
+                        _error = null;
+                      });
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'signout',
+                      child: Text('Sign out & forget biometric key'),
+                    ),
+                  ],
+                ),
             ],
           ),
         ),
+        if (widget.controller.vaultOfflineMode)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0x22F59E0B),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0x66F59E0B)),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.cloud_off_rounded, size: 16, color: Color(0xFFF59E0B)),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Cached offline vault. Tap Sync when online.',
+                    style: TextStyle(fontSize: 12, color: Color(0xFFFDE68A)),
+                  ),
+                ),
+              ],
+            ),
+          ),
         Expanded(
           child: filtered.isEmpty
               ? const Center(child: Text('No matching login items'))

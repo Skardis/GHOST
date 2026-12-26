@@ -1363,6 +1363,65 @@ class _SettingsScreenState extends State<SettingsScreen> {
               s.copyWith(allowSelfSignedCerts: val),
             ),
           ),
+          const SizedBox(height: 6),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Unlock Vault with Biometrics'),
+            subtitle: const Text(
+              'Use Fingerprint or Face ID instead of typing your Master Password every time. Stores the encrypted vault key in device Keystore (never your Master Password).',
+              style: TextStyle(
+                fontSize: 12,
+                color: GhostColors.textSecondary,
+              ),
+            ),
+            value: s.bitwardenBiometricEnabled,
+            onChanged: (val) async {
+              if (!val) {
+                await ctrl.updateSettings(
+                  s.copyWith(bitwardenBiometricEnabled: false),
+                );
+                return;
+              }
+              final supported = await BiometricService.instance.isSupported();
+              if (!supported) {
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'No biometrics or device lock screen configured on this device.',
+                    ),
+                  ),
+                );
+                return;
+              }
+              final ok = await BiometricService.instance.authenticate(
+                reason: 'Enable biometric unlock for Bitwarden Vault',
+              );
+              if (!ok) return;
+              await ctrl.updateSettings(
+                s.copyWith(bitwardenBiometricEnabled: true),
+              );
+            },
+          ),
+          if (ctrl.hasBiometricVaultSession) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: () async {
+                  await ctrl.signOutVault();
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Signed out and cleared biometric vault key.'),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.logout_rounded, size: 18),
+                label: const Text('Sign out & clear biometric key'),
+              ),
+            ),
+          ],
         ],
       ],
     );

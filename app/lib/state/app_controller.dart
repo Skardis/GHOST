@@ -21,6 +21,7 @@ import '../models/macro_preset.dart';
 import '../models/vault_item.dart';
 import '../protocol/fido_backup.dart';
 import '../protocol/ghost_session.dart';
+import '../services/biometric_service.dart';
 import '../services/firmware_update_service.dart';
 import '../services/native_bridge.dart';
 import '../services/proximity_bridge.dart';
@@ -81,6 +82,8 @@ class AppController extends ChangeNotifier {
   static const _prefBwEnabled = 'bw_enabled';
   static const _prefBwUrl = 'bw_server_url';
   static const _prefBwSelfSigned = 'bw_self_signed';
+  static const _prefBwBiometric = 'ghost_bw_biometric';
+  static const _prefBwEmail = 'ghost_bw_email';
   static const _prefLayoutId = 'default_layout';
   static const _prefEnabledLayouts = 'enabled_layout_ids';
   static const _prefCustomLayouts = 'custom_layouts_json';
@@ -116,6 +119,19 @@ class AppController extends ChangeNotifier {
   static const _prefProxWakeBeforeUnlock = 'ghost_prox_wake_before_unlock';
   static const _securePresetsKey = 'ghost_macro_presets_v1';
   static const _secureGithubTokenKey = 'ghost_github_pat';
+  static const _secureBwVaultKey = 'ghost_bw_vault_key_v1';
+  static const _secureBwAccessToken = 'ghost_bw_access_token_v1';
+  static const _secureBwRefreshToken = 'ghost_bw_refresh_token_v1';
+  static const _secureBwServerUrl = 'ghost_bw_server_url_v1';
+  static const _secureBwSyncCache = 'ghost_bw_sync_cache_v1';
+
+  String _savedBwEmail = '';
+  String get savedBitwardenEmail => _savedBwEmail;
+  bool _hasBiometricVaultSession = false;
+  bool get hasBiometricVaultSession =>
+      _settings.bitwardenBiometricEnabled && _hasBiometricVaultSession;
+  bool _vaultOfflineMode = false;
+  bool get vaultOfflineMode => _vaultOfflineMode;
 
   final ProximityEngine _proximityEngine = ProximityEngine();
   Timer? _proximityTimer;
@@ -465,6 +481,7 @@ class AppController extends ChangeNotifier {
       bitwardenServerUrl:
           prefs.getString(_prefBwUrl) ?? 'https://vault.bitwarden.com',
       allowSelfSignedCerts: prefs.getBool(_prefBwSelfSigned) ?? false,
+      bitwardenBiometricEnabled: prefs.getBool(_prefBwBiometric) ?? false,
       defaultLayoutId: defaultId,
       enabledLayoutIds: enabled,
       pressEnterAfterTyping: prefs.getBool(_prefPressEnter) ?? true,
@@ -538,6 +555,19 @@ class AppController extends ChangeNotifier {
     unawaited(_cleanupOldUpdateFiles());
     link.setAppVersion(_appVersion.toString());
     await link.init();
+    _savedBwEmail = (prefs.getString(_prefBwEmail) ?? '').trim();
+    try {
+      final storedKey = await _secureStorage.read(key: _secureBwVaultKey);
+      final storedUrl = await _secureStorage.read(key: _secureBwServerUrl);
+      final currentUrl =
+          BitwardenClient.normalizeServerUrl(_settings.bitwardenServerUrl);
+      _hasBiometricVaultSession = storedKey != null &&
+          storedKey.isNotEmpty &&
+          storedUrl != null &&
+          BitwardenClient.normalizeServerUrl(storedUrl) == currentUrl;
+    } catch (_) {
+      _hasBiometricVaultSession = false;
+    }
     try {
       final token = await _secureStorage.read(key: _secureGithubTokenKey);
       _githubToken = (token != null && token.trim().isNotEmpty)
@@ -571,6 +601,13 @@ class AppController extends ChangeNotifier {
 
   Future<void> updateSettings(AppSettings next) async {
     final disabledVault = _settings.bitwardenEnabled && !next.bitwardenEnabled;
+    final disabledBiometric =
+        _settings.bitwardenBiometricEnabled && !next.bitwardenBiometricEnabled;
+    final enabledBiometric =
+        !_settings.bitwardenBiometricEnabled && next.bitwardenBiometricEnabled;
+    final bwUrlChanged =
+        BitwardenClient.normalizeServerUrl(_settings.bitwardenServerUrl) !=
+            BitwardenClient.normalizeServerUrl(next.bitwardenServerUrl);
     final preReleaseChanged =
         _settings.includePreReleases != next.includePreReleases;
     final mousePerfChanged =
@@ -593,8 +630,14 @@ class AppController extends ChangeNotifier {
       defaultLayoutId: defaultId,
       keystrokeDelayMs: next.keystrokeDelayMs.clamp(2, 50),
     );
-    if (disabledVault) {
+    if (disabledVault || disabledBiometric || bwUrlChanged) {
+      unawaited(clearBiometricVaultSession());
+    } else if (enabledBiometric && vault.isUnlocked) {
+      unawaited(_saveBiometricVaultSession());
+    }
+    if (disabledVault || bwUrlChanged) {
       vault.lock();
+      _vaultOfflineMode = false;
     }
     notifyListeners();
 
@@ -602,6 +645,7 @@ class AppController extends ChangeNotifier {
     await prefs.setBool(_prefBwEnabled, _settings.bitwardenEnabled);
     await prefs.setString(_prefBwUrl, _settings.bitwardenServerUrl);
     await prefs.setBool(_prefBwSelfSigned, _settings.allowSelfSignedCerts);
+    await prefs.setBool(_prefBwBiometric, _settings.bitwardenBiometricEnabled);
     await prefs.setString(_prefLayoutId, _settings.defaultLayoutId);
     await prefs.setStringList(_prefEnabledLayouts, _settings.enabledLayoutIds);
     await prefs.setBool(_prefPressEnter, _settings.pressEnterAfterTyping);
@@ -2179,10 +2223,53 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<void> _saveBiometricVaultSession() async {
+    final keyB64 = vault.exportVaultKeyBase64();
+    if (keyB64 == null || keyB64.isEmpty) return;
+    final normalizedUrl =
+        BitwardenClient.normalizeServerUrl(_settings.bitwardenServerUrl);
+    try {
+      await _secureStorage.write(key: _secureBwVaultKey, value: keyB64);
+      await _secureStorage.write(
+        key: _secureBwAccessToken,
+        value: vault.accessToken,
+      );
+      await _secureStorage.write(
+        key: _secureBwRefreshToken,
+        value: vault.refreshToken,
+      );
+      await _secureStorage.write(key: _secureBwServerUrl, value: normalizedUrl);
+      if (vault.lastEncryptedSyncJson.isNotEmpty) {
+        await _secureStorage.write(
+          key: _secureBwSyncCache,
+          value: vault.lastEncryptedSyncJson,
+        );
+      }
+      _hasBiometricVaultSession = true;
+    } catch (_) {
+      // Keep running in RAM even if Keystore write fails.
+    }
+  }
+
+  Future<void> clearBiometricVaultSession() async {
+    _hasBiometricVaultSession = false;
+    try {
+      await _secureStorage.delete(key: _secureBwVaultKey);
+      await _secureStorage.delete(key: _secureBwAccessToken);
+      await _secureStorage.delete(key: _secureBwRefreshToken);
+      await _secureStorage.delete(key: _secureBwServerUrl);
+      await _secureStorage.delete(key: _secureBwSyncCache);
+    } catch (_) {
+      // Ignore secure storage cleanup errors.
+    }
+    notifyListeners();
+  }
+
   Future<void> loginAndSyncVault({
     required String email,
     required String masterPassword,
     String? twoFactorCode,
+    bool? enableBiometric,
   }) async {
     await vault.loginAndSync(
       serverUrl: _settings.bitwardenServerUrl,
@@ -2191,7 +2278,71 @@ class AppController extends ChangeNotifier {
       allowSelfSigned: _settings.allowSelfSignedCerts,
       twoFactorCode: twoFactorCode,
     );
+    _vaultOfflineMode = false;
+    _savedBwEmail = email.trim();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefBwEmail, _savedBwEmail);
+    if (enableBiometric == true && !_settings.bitwardenBiometricEnabled) {
+      _settings = _settings.copyWith(bitwardenBiometricEnabled: true);
+      await prefs.setBool(_prefBwBiometric, true);
+    }
+    if (_settings.bitwardenBiometricEnabled) {
+      await _saveBiometricVaultSession();
+    }
     notifyListeners();
+  }
+
+  Future<bool> unlockVaultWithBiometrics() async {
+    if (!hasBiometricVaultSession) return false;
+    final ok = await BiometricService.instance.authenticate(
+      reason: 'Unlock Bitwarden Vault',
+    );
+    if (!ok) return false;
+
+    String? vaultKey;
+    String? accessToken;
+    String? refreshToken;
+    String? storedUrl;
+    String? syncCache;
+    try {
+      vaultKey = await _secureStorage.read(key: _secureBwVaultKey);
+      accessToken = await _secureStorage.read(key: _secureBwAccessToken);
+      refreshToken = await _secureStorage.read(key: _secureBwRefreshToken);
+      storedUrl = await _secureStorage.read(key: _secureBwServerUrl);
+      syncCache = await _secureStorage.read(key: _secureBwSyncCache);
+    } catch (_) {
+      vaultKey = null;
+    }
+
+    final currentUrl =
+        BitwardenClient.normalizeServerUrl(_settings.bitwardenServerUrl);
+    if (vaultKey == null ||
+        vaultKey.isEmpty ||
+        storedUrl == null ||
+        BitwardenClient.normalizeServerUrl(storedUrl) != currentUrl) {
+      await clearBiometricVaultSession();
+      throw VaultSessionExpiredException(
+        'Biometric session expired. Please unlock with your Master Password.',
+      );
+    }
+
+    try {
+      final res = await vault.restoreSessionAndSync(
+        serverUrl: _settings.bitwardenServerUrl,
+        allowSelfSigned: _settings.allowSelfSignedCerts,
+        vaultKeyBase64: vaultKey,
+        accessToken: accessToken ?? '',
+        refreshToken: refreshToken ?? '',
+        cachedSyncJson: syncCache,
+      );
+      _vaultOfflineMode = res.offline;
+      await _saveBiometricVaultSession();
+      notifyListeners();
+      return true;
+    } on VaultSessionExpiredException {
+      await clearBiometricVaultSession();
+      rethrow;
+    }
   }
 
   Future<List<VaultLoginItem>> syncVault() async {
@@ -2199,6 +2350,10 @@ class AppController extends ChangeNotifier {
       serverUrl: _settings.bitwardenServerUrl,
       allowSelfSigned: _settings.allowSelfSignedCerts,
     );
+    _vaultOfflineMode = false;
+    if (_settings.bitwardenBiometricEnabled && vault.isUnlocked) {
+      unawaited(_saveBiometricVaultSession());
+    }
     notifyListeners();
     return items;
   }
@@ -2266,7 +2421,14 @@ class AppController extends ChangeNotifier {
 
   void lockVault() {
     vault.lock();
+    _vaultOfflineMode = false;
     notifyListeners();
+  }
+
+  Future<void> signOutVault() async {
+    vault.lock();
+    _vaultOfflineMode = false;
+    await clearBiometricVaultSession();
   }
 
   @override

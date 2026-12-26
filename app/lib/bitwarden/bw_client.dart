@@ -30,6 +30,16 @@ class TwoFactorRequiredException implements Exception {
   String toString() => 'Two-factor authentication required (providers: $providers)';
 }
 
+class VaultSessionExpiredException implements Exception {
+  VaultSessionExpiredException([
+    this.message = 'Session expired. Please sign in with your Master Password.',
+  ]);
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 class BitwardenClient {
   BitwardenClient({
     http.Client Function(bool allowSelfSigned)? clientFactory,
@@ -37,14 +47,30 @@ class BitwardenClient {
 
   final http.Client Function(bool allowSelfSigned) _clientFactory;
   String _accessToken = '';
+  String _refreshToken = '';
+  String _lastEncryptedSyncJson = '';
   StretchedKey? _vaultKey;
   List<VaultLoginItem> _cachedLogins = const [];
 
-  bool get isUnlocked => _accessToken.isNotEmpty && _vaultKey != null;
+  String get accessToken => _accessToken;
+  String get refreshToken => _refreshToken;
+  String get lastEncryptedSyncJson => _lastEncryptedSyncJson;
+
+  bool get isUnlocked =>
+      _vaultKey != null && (_accessToken.isNotEmpty || _cachedLogins.isNotEmpty);
   List<VaultLoginItem> get logins => _cachedLogins;
+
+  String? exportVaultKeyBase64() {
+    final key = _vaultKey;
+    if (key == null) return null;
+    final combined = <int>[...key.encKey, ...key.macKey];
+    return base64Encode(combined);
+  }
 
   void lock() {
     _accessToken = '';
+    _refreshToken = '';
+    _lastEncryptedSyncJson = '';
     _vaultKey?.zeroize();
     _vaultKey = null;
     _cachedLogins = const [];
@@ -256,6 +282,7 @@ class BitwardenClient {
       );
       symKeyBytes.fillRange(0, symKeyBytes.length, 0);
       _accessToken = token;
+      _refreshToken = (bodyJson['refresh_token'] as String?) ?? '';
     } finally {
       stretchedMaster.zeroize();
       client.close();
@@ -264,91 +291,221 @@ class BitwardenClient {
     await syncVault(serverUrl: serverUrl, allowSelfSigned: allowSelfSigned);
   }
 
+  Future<void> refreshAccessToken({
+    required String serverUrl,
+    required bool allowSelfSigned,
+  }) async {
+    if (_refreshToken.isEmpty) {
+      throw VaultSessionExpiredException();
+    }
+    final bases = resolveBases(serverUrl);
+    final client = _clientFactory(allowSelfSigned);
+    try {
+      final resp = await client.post(
+        Uri.parse('${bases.identityBase}/connect/token'),
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'Bitwarden-Client-Name': 'mobile',
+          'Bitwarden-Client-Version': '2024.12.0',
+        },
+        body: {
+          'grant_type': 'refresh_token',
+          'client_id': 'mobile',
+          'refresh_token': _refreshToken,
+        },
+      );
+      if (resp.statusCode == 400 || resp.statusCode == 401) {
+        throw VaultSessionExpiredException();
+      }
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw HttpException('Token refresh failed (${resp.statusCode}): ${resp.body}');
+      }
+      final bodyJson = jsonDecode(resp.body) as Map<String, dynamic>;
+      final token = bodyJson['access_token'] as String?;
+      if (token == null || token.isEmpty) {
+        throw VaultSessionExpiredException();
+      }
+      _accessToken = token;
+      final nextRefresh = bodyJson['refresh_token'] as String?;
+      if (nextRefresh != null && nextRefresh.isNotEmpty) {
+        _refreshToken = nextRefresh;
+      }
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<List<VaultLoginItem>> decryptSyncPayload(String rawJson) async {
+    final vaultKey = _vaultKey;
+    if (vaultKey == null) {
+      throw StateError('Vault is locked');
+    }
+
+    final data = jsonDecode(rawJson) as Map<String, dynamic>;
+    final ciphers = (data['ciphers'] as List<dynamic>?) ??
+        (data['Ciphers'] as List<dynamic>?) ??
+        const [];
+
+    final items = <VaultLoginItem>[];
+    for (final raw in ciphers) {
+      final c = raw as Map<String, dynamic>;
+      final type = (c['type'] ?? c['Type']) as int?;
+      final deletedDate = c['deletedDate'] ?? c['DeletedDate'];
+      if (type != 1 || deletedDate != null) continue; // Type 1 = Login
+
+      final loginObj = (c['login'] ?? c['Login']) as Map<String, dynamic>?;
+      if (loginObj == null) continue;
+
+      StretchedKey? cipherKey;
+      try {
+        final encCipherKey = (c['key'] ?? c['Key']) as String?;
+        if (encCipherKey != null && encCipherKey.isNotEmpty) {
+          final keyBytes = await BitwardenCrypto.decryptCipherBytes(encCipherKey, vaultKey);
+          if (keyBytes.length >= 64) {
+            cipherKey = StretchedKey(
+              encKey: keyBytes.sublist(0, 32),
+              macKey: keyBytes.sublist(32, 64),
+            );
+          }
+          keyBytes.fillRange(0, keyBytes.length, 0);
+        }
+        final activeKey = cipherKey ?? vaultKey;
+
+        final encName = (c['name'] ?? c['Name']) as String?;
+        final encUser = (loginObj['username'] ?? loginObj['Username']) as String?;
+        final encPass = (loginObj['password'] ?? loginObj['Password']) as String?;
+        final rawUris = (loginObj['uris'] ?? loginObj['Uris']) as List<dynamic>? ?? const [];
+
+        final name = (await BitwardenCrypto.decryptOptionalString(encName, activeKey)) ?? 'Unnamed';
+        final username = await BitwardenCrypto.decryptOptionalString(encUser, activeKey);
+        final password = await BitwardenCrypto.decryptOptionalString(encPass, activeKey);
+
+        final uris = <String>[];
+        for (final u in rawUris) {
+          final um = u as Map<String, dynamic>;
+          final dec = await BitwardenCrypto.decryptOptionalString(
+            (um['uri'] ?? um['Uri']) as String?,
+            activeKey,
+          );
+          if (dec != null && dec.isNotEmpty) uris.add(dec);
+        }
+
+        items.add(VaultLoginItem(
+          id: ((c['id'] ?? c['Id']) ?? '').toString(),
+          name: name,
+          username: username,
+          password: password,
+          uris: uris,
+        ));
+      } catch (_) {
+        // Skip unreadable organization items or unsupported cipher types without aborting sync
+        continue;
+      } finally {
+        cipherKey?.zeroize();
+      }
+    }
+
+    items.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return items;
+  }
+
+  Future<({bool offline})> restoreSessionAndSync({
+    required String serverUrl,
+    required bool allowSelfSigned,
+    required String vaultKeyBase64,
+    required String accessToken,
+    required String refreshToken,
+    String? cachedSyncJson,
+  }) async {
+    final rawKey = base64Decode(vaultKeyBase64);
+    if (rawKey.length < 64) {
+      rawKey.fillRange(0, rawKey.length, 0);
+      throw VaultSessionExpiredException('Stored vault key is invalid. Please sign in again.');
+    }
+
+    _vaultKey?.zeroize();
+    _vaultKey = StretchedKey(
+      encKey: rawKey.sublist(0, 32),
+      macKey: rawKey.sublist(32, 64),
+    );
+    rawKey.fillRange(0, rawKey.length, 0);
+    _accessToken = accessToken;
+    _refreshToken = refreshToken;
+    _lastEncryptedSyncJson = cachedSyncJson ?? '';
+    _cachedLogins = const [];
+
+    var cacheDecrypted = false;
+    if (cachedSyncJson != null && cachedSyncJson.isNotEmpty) {
+      try {
+        _cachedLogins = await decryptSyncPayload(cachedSyncJson);
+        cacheDecrypted = true;
+      } catch (_) {
+        _cachedLogins = const [];
+      }
+    }
+
+    try {
+      await syncVault(serverUrl: serverUrl, allowSelfSigned: allowSelfSigned);
+      return (offline: false);
+    } on VaultSessionExpiredException {
+      lock();
+      rethrow;
+    } catch (_) {
+      if (_cachedLogins.isNotEmpty || cacheDecrypted) {
+        return (offline: true);
+      }
+      lock();
+      rethrow;
+    }
+  }
+
   Future<List<VaultLoginItem>> syncVault({
     required String serverUrl,
     required bool allowSelfSigned,
   }) async {
-    final vaultKey = _vaultKey;
-    if (_accessToken.isEmpty || vaultKey == null) {
+    if (_vaultKey == null) {
       throw StateError('Vault is locked');
+    }
+    if (_accessToken.isEmpty) {
+      if (_refreshToken.isNotEmpty) {
+        await refreshAccessToken(
+          serverUrl: serverUrl,
+          allowSelfSigned: allowSelfSigned,
+        );
+      } else {
+        throw VaultSessionExpiredException();
+      }
     }
 
     final bases = resolveBases(serverUrl);
     final client = _clientFactory(allowSelfSigned);
     try {
-      final resp = await client.get(
+      var resp = await client.get(
         Uri.parse('${bases.apiBase}/sync'),
         headers: {'Authorization': 'Bearer $_accessToken'},
       );
+      if (resp.statusCode == 401) {
+        if (_refreshToken.isEmpty) {
+          throw VaultSessionExpiredException();
+        }
+        await refreshAccessToken(
+          serverUrl: serverUrl,
+          allowSelfSigned: allowSelfSigned,
+        );
+        resp = await client.get(
+          Uri.parse('${bases.apiBase}/sync'),
+          headers: {'Authorization': 'Bearer $_accessToken'},
+        );
+        if (resp.statusCode == 401) {
+          throw VaultSessionExpiredException();
+        }
+      }
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         throw HttpException('Sync failed (${resp.statusCode}): ${resp.body}');
       }
 
-      final data = jsonDecode(resp.body) as Map<String, dynamic>;
-      final ciphers = (data['ciphers'] as List<dynamic>?) ??
-          (data['Ciphers'] as List<dynamic>?) ??
-          const [];
-
-      final items = <VaultLoginItem>[];
-      for (final raw in ciphers) {
-        final c = raw as Map<String, dynamic>;
-        final type = (c['type'] ?? c['Type']) as int?;
-        final deletedDate = c['deletedDate'] ?? c['DeletedDate'];
-        if (type != 1 || deletedDate != null) continue; // Type 1 = Login
-
-        final loginObj = (c['login'] ?? c['Login']) as Map<String, dynamic>?;
-        if (loginObj == null) continue;
-
-        StretchedKey? cipherKey;
-        try {
-          final encCipherKey = (c['key'] ?? c['Key']) as String?;
-          if (encCipherKey != null && encCipherKey.isNotEmpty) {
-            final keyBytes = await BitwardenCrypto.decryptCipherBytes(encCipherKey, vaultKey);
-            if (keyBytes.length >= 64) {
-              cipherKey = StretchedKey(
-                encKey: keyBytes.sublist(0, 32),
-                macKey: keyBytes.sublist(32, 64),
-              );
-            }
-            keyBytes.fillRange(0, keyBytes.length, 0);
-          }
-          final activeKey = cipherKey ?? vaultKey;
-
-          final encName = (c['name'] ?? c['Name']) as String?;
-          final encUser = (loginObj['username'] ?? loginObj['Username']) as String?;
-          final encPass = (loginObj['password'] ?? loginObj['Password']) as String?;
-          final rawUris = (loginObj['uris'] ?? loginObj['Uris']) as List<dynamic>? ?? const [];
-
-          final name = (await BitwardenCrypto.decryptOptionalString(encName, activeKey)) ?? 'Unnamed';
-          final username = await BitwardenCrypto.decryptOptionalString(encUser, activeKey);
-          final password = await BitwardenCrypto.decryptOptionalString(encPass, activeKey);
-
-          final uris = <String>[];
-          for (final u in rawUris) {
-            final um = u as Map<String, dynamic>;
-            final dec = await BitwardenCrypto.decryptOptionalString(
-              (um['uri'] ?? um['Uri']) as String?,
-              activeKey,
-            );
-            if (dec != null && dec.isNotEmpty) uris.add(dec);
-          }
-
-          items.add(VaultLoginItem(
-            id: ((c['id'] ?? c['Id']) ?? '').toString(),
-            name: name,
-            username: username,
-            password: password,
-            uris: uris,
-          ));
-        } catch (_) {
-          // Skip unreadable organization items or unsupported cipher types without aborting sync
-          continue;
-        } finally {
-          cipherKey?.zeroize();
-        }
-      }
-
-      items.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      _lastEncryptedSyncJson = resp.body;
+      final items = await decryptSyncPayload(resp.body);
       _cachedLogins = items;
       return items;
     } finally {
