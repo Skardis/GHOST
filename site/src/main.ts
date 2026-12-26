@@ -27,6 +27,8 @@ let docActiveMatchIdx = -1;
 let downloadModalOpen = false;
 let mobileMenuOpen = false;
 let currentScrollU = 0;
+let calloutAlpha = 0;
+let lastCalloutTime = performance.now();
 let catalog: DownloadCatalog | null = null;
 
 const appRoot = document.getElementById('app')!;
@@ -145,20 +147,39 @@ function parseRoute(): { view: 'home' | 'guide' | 'flash' | 'docs'; slug: string
   return { view: 'home', slug: '' };
 }
 
+function smoothstep01(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 function updateCalloutPositions(callouts: ProjectedCallout[], explodeAmount: number): void {
   updateFooterPin();
-  const route = parseRoute();
-  const nearExplodeChapter = currentScrollU >= 0.64 && currentScrollU <= 0.87;
-  const showCallouts =
-    route.view === 'home' &&
-    !downloadModalOpen &&
-    nearExplodeChapter &&
-    explodeAmount > 0.58 &&
-    window.innerWidth >= 1024;
+  const now = performance.now();
+  const dt = Math.min(0.05, Math.max(0.001, (now - lastCalloutTime) / 1000));
+  lastCalloutTime = now;
 
-  const alpha = showCallouts ? Math.min(1, (explodeAmount - 0.58) / 0.32) : 0;
-  calloutLayer.style.display = alpha > 0.02 ? 'block' : 'none';
-  if (alpha <= 0.02) return;
+  const route = parseRoute();
+  const scrollWindow =
+    smoothstep01(0.61, 0.68, currentScrollU) *
+    (1 - smoothstep01(0.81, 0.89, currentScrollU));
+  const explodeFactor = smoothstep01(0.55, 0.86, explodeAmount);
+  const canShow =
+    route.view === 'home' && !downloadModalOpen && window.innerWidth >= 1024;
+  const targetAlpha = canShow ? Math.min(1, scrollWindow * explodeFactor) : 0;
+
+  const rate = targetAlpha < calloutAlpha ? 9.5 : 8.0;
+  calloutAlpha += (targetAlpha - calloutAlpha) * (1 - Math.exp(-dt * rate));
+  if (targetAlpha === 0 && calloutAlpha < 0.004) {
+    calloutAlpha = 0;
+  }
+
+  if (calloutAlpha <= 0.004) {
+    calloutLayer.style.display = 'none';
+    return;
+  }
+
+  calloutLayer.style.display = 'block';
+  const eased = calloutAlpha * calloutAlpha * (3 - 2 * calloutAlpha);
 
   const w = window.innerWidth;
   const h = window.innerHeight;
@@ -179,10 +200,14 @@ function updateCalloutPositions(callouts: ProjectedCallout[], explodeAmount: num
     const halo = calloutHalos[pt.id];
     const dot = calloutDots[pt.id];
     const t = cardTargets[pt.id];
+    const itemAlpha = pt.visible ? eased : 0;
+    const slideX = (t.left ? -1 : 1) * (1 - eased) * 16;
+    const scale = 0.96 + 0.04 * eased;
 
     card.style.left = `${t.cx}px`;
     card.style.top = `${t.cy}px`;
-    card.style.opacity = `${pt.visible ? alpha : 0}`;
+    card.style.transform = `translate3d(${slideX.toFixed(2)}px, 0, 0) scale(${scale.toFixed(4)})`;
+    card.style.opacity = `${itemAlpha}`;
 
     // Crisp 2-segment elbow polyline: card edge -> horizontal stub -> target dot
     const startX = t.left ? t.cx + cardW : t.cx;
@@ -190,15 +215,15 @@ function updateCalloutPositions(callouts: ProjectedCallout[], explodeAmount: num
     const elbowX = t.left ? startX + 30 : startX - 30;
     const elbowY = startY;
     line.setAttribute('points', `${startX},${startY} ${elbowX},${elbowY} ${pt.x},${pt.y}`);
-    line.setAttribute('opacity', `${pt.visible ? alpha : 0}`);
+    line.setAttribute('opacity', `${itemAlpha}`);
 
     halo.setAttribute('cx', `${pt.x}`);
     halo.setAttribute('cy', `${pt.y}`);
-    halo.setAttribute('opacity', `${pt.visible ? alpha : 0}`);
+    halo.setAttribute('opacity', `${itemAlpha}`);
 
     dot.setAttribute('cx', `${pt.x}`);
     dot.setAttribute('cy', `${pt.y}`);
-    dot.setAttribute('opacity', `${pt.visible ? alpha : 0}`);
+    dot.setAttribute('opacity', `${itemAlpha}`);
   }
 }
 
