@@ -128,7 +128,7 @@ export const STRINGS: Record<Lang, SiteStrings> = {
     hero: {
       title: 'Your phone becomes a hardware USB security key & wireless HID.',
       subtitle:
-        'Blind-type passwords, glide with 12x high-resolution scrolling, sign FIDO2 passkeys, and type remotely over an end-to-end encrypted tunnel — zero drivers on any PC.',
+        'Type passwords blindly, scroll smoothly with 12x high-resolution HID, confirm FIDO2 passkeys, and type remotely over an encrypted tunnel. No drivers needed on the PC.',
       ctaGuide: 'Start Interactive Guide',
       ctaDownload: 'Download',
       ctaDocs: 'Read Docs',
@@ -136,7 +136,7 @@ export const STRINGS: Record<Lang, SiteStrings> = {
     },
     downloadModal: {
       title: 'Download GHOST',
-      subtitle: 'Choose what you need — files download directly from this site.',
+      subtitle: 'Pick what you need. Files download directly from this site.',
       appTitle: 'Android App (.apk)',
       appDesc: 'Companion app for pairing, typing, touchpad, media remote, FIDO2, and OTA updates.',
       appBtn: 'Download APK',
@@ -158,7 +158,7 @@ export const STRINGS: Record<Lang, SiteStrings> = {
     chapters: {
       hid: {
         eyebrow: 'USB HID',
-        title: 'Feels like wired hardware. Works everywhere.',
+        title: 'Standard USB HID that works everywhere',
         body: 'Plugs into Windows, Linux, macOS, BIOS, or locked login screens as a composite USB keyboard, mouse, media remote, and optional mass storage drive.',
         bullets: [
           'Batch & Live Keyboard with XKB layouts (US, CZ, SK, DE, UK & custom JSON)',
@@ -169,13 +169,13 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       },
       security: {
         eyebrow: 'Security',
-        title: 'Encrypted end-to-end. Zero telemetry.',
+        title: 'End-to-end encrypted, no telemetry',
         body: 'Every command over Bluetooth LE is mutually authenticated with per-device keys and verified via a 6-digit SAS code on pairing. Optional GHOST Link lets trusted friends type through your dongle remotely without the relay ever seeing plaintext.',
         bullets: [
           'FIDO2 / CTAPHID resident passkeys (up to 50) with biometric approval',
           'Dual-slot BLE OTA updates with SHA-256 verification from GitHub Releases',
           'GHOST Link E2EE remote blind-typing (Cloudflare Worker or Rust self-host)',
-          'Privacy-safe crash diagnostics (CRASH.TXT) — never logs keystrokes',
+          'Crash logs (CRASH.TXT) that never log typed text',
         ],
       },
       build: {
@@ -188,8 +188,8 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       },
       next: {
         eyebrow: 'Explore',
-        title: 'Hands-on simulator & full engineering docs.',
-        body: 'Test every GHOST feature right in your browser before building, or dive into the firmware, protocol, and 3D case files.',
+        title: 'Interactive simulator and full docs',
+        body: 'Try GHOST features in your browser before building, or open the firmware, protocol, and 3D case documentation.',
         guideTitle: 'Playable Interactive Guide',
         guideDesc: '4 hands-on missions: Flash & Boot, SAS Pairing, Blind-Type, and live E2EE GHOST Link.',
         guideBtn: 'Launch Simulator',
@@ -209,7 +209,7 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       ledButtons: {
         title: 'WS2812 RGB + BOOT / RST',
         spec: 'Y = 15.45 mm from rear',
-        desc: 'Precision lid holes align directly with status LED, pairing/DFU BOOT button, and Reset.',
+        desc: 'Lid cutouts line up with the status LED, pairing/DFU BOOT button, and Reset.',
       },
       coupler: {
         title: 'DLTech010 USB-C Coupler',
@@ -217,8 +217,8 @@ export const STRINGS: Record<Lang, SiteStrings> = {
         desc: 'Coaxial male-to-male plug keeps the front flush for full engagement in recessed laptop ports.',
       },
       enclosure: {
-        title: '3D-Printed Rugged Case',
-        spec: 'PETG / PLA · 4x M2 screws',
+        title: '3D-Printed Case',
+        spec: 'PETG / PLA, 4x M2 screws',
         desc: 'Stepped front neck with reversible snap-on cap and crush-rib or foam-tape retention.',
       },
     },
@@ -231,7 +231,7 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       downloadScad: 'Download OpenSCAD (.scad)',
     },
     footer: {
-      tagline: 'Open-source wireless USB HID & security key suite.',
+      tagline: 'Open-source wireless USB HID and security key.',
       github: 'GitHub',
       releases: 'Releases',
       privacy: 'Privacy Policy',
@@ -249,7 +249,7 @@ export const STRINGS: Record<Lang, SiteStrings> = {
     hero: {
       title: 'Z mobilu hardwarový USB klíč a bezdrátové HID zařízení.',
       subtitle:
-        'Slepo-piš hesla, plynule scrolluj s 12x high-res přesností, potvrzuj FIDO2 passkeys a piš na dálku přes E2EE tunel — bez jakýchkoliv driverů v PC.',
+        'Piš hesla naslepo, scrolluj s 12x high-res přesností, potvrzuj FIDO2 passkeys a piš na dálku přes E2EE tunel, bez jakýchkoliv ovladačů v PC.',
       ctaGuide: 'Spustit interaktivní průvodce',
       ctaDownload: 'Stáhnout',
       ctaDocs: 'Otevřít dokumentaci',
@@ -257,7 +257,7 @@ export const STRINGS: Record<Lang, SiteStrings> = {
     },
     downloadModal: {
       title: 'Stáhnout GHOST',
-      subtitle: 'Vyber, co potřebuješ — soubory se stáhnou přímo odsud.',
+      subtitle: 'Vyber, co potřebuješ. Soubory se stáhnou přímo odsud.',
       appTitle: 'Android aplikace (.apk)',
       appDesc: 'Aplikace pro párování, psaní, touchpad, ovládání médií, FIDO2 i OTA aktualizace.',
       appBtn: 'Stáhnout APK',
@@ -279,7 +279,7 @@ export const STRINGS: Record<Lang, SiteStrings> = {
     chapters: {
       hid: {
         eyebrow: 'USB HID',
-        title: 'Chová se jako drátový hardware. Funguje všude.',
+        title: 'Standardní USB HID, které funguje všude',
         body: 'Připojuje se do Windows, Linuxu, macOS, BIOSu i zamčené obrazovky jako kompozitní USB klávesnice, myš, ovladač médií a volitelná flashka.',
         bullets: [
           'Batch i Live klávesnice s XKB rozloženími (US, CZ, SK, DE, UK a vlastní JSON)',
@@ -290,13 +290,13 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       },
       security: {
         eyebrow: 'Bezpečnost',
-        title: 'End-to-end šifrování. Nulová telemetrie.',
+        title: 'End-to-end šifrování bez telemetrie',
         body: 'Veškerá komunikace přes Bluetooth LE je ověřená per-device klíči a 6místným SAS kódem při párování. Volitelný GHOST Link umožní kamarádovi nebo IT technikovi psát přes tvůj dongle na dálku, aniž by relay server cokoliv přečetl.',
         bullets: [
           'FIDO2 / CTAPHID passkeys (až 50 klíčů) s potvrzením biometrikou',
           'Dual-slot BLE OTA aktualizace s SHA-256 kontrolou z GitHub Releases',
           'GHOST Link E2EE vzdálené psaní (Cloudflare Worker nebo vlastní Rust server)',
-          'Bezpečné crash logy (CRASH.TXT) — nikdy nezapisují psaný text',
+          'Crash logy (CRASH.TXT), které nikdy nezapisují psaný text',
         ],
       },
       build: {
@@ -309,7 +309,7 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       },
       next: {
         eyebrow: 'Další krok',
-        title: 'Hraný simulátor i kompletní dokumentace.',
+        title: 'Interaktivní simulátor a dokumentace',
         body: 'Projdi si funkce GHOST přímo v prohlížeči dřív, než začneš stavět, nebo si stáhni podklady pro 3D tisk a vlastní úpravy.',
         guideTitle: 'Interaktivní průvodce',
         guideDesc: '4 praktické mise: Flash & Boot, SAS párování, slepé psaní a živý E2EE GHOST Link.',
@@ -339,7 +339,7 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       },
       enclosure: {
         title: '3D tištěná krabička',
-        spec: 'PETG / PLA · 4x M2 šroubek',
+        spec: 'PETG / PLA, 4x M2 šroubek',
         desc: 'Osazený krček pro otočnou krytku a žebra (nebo pěnová páska) proti vysunutí redukce.',
       },
     },

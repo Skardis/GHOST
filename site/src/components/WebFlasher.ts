@@ -18,7 +18,7 @@ export const FLASHABLE_BOARDS: FlasherBoard[] = [
     slug: 'ghost-s3-zero',
     name: 'Waveshare ESP32-S3-Zero',
     formFactor: { en: 'Recommended DIY dongle', cz: 'Doporučený DIY dongle' },
-    ledSpec: 'WS2812B · GPIO21',
+    ledSpec: 'WS2812B / GPIO21',
     otaFile: 'ghost-s3-zero.bin',
     fullFile: 'ghost-s3-zero-full.bin',
   },
@@ -26,8 +26,8 @@ export const FLASHABLE_BOARDS: FlasherBoard[] = [
     id: 0,
     slug: 'ghost-devkit',
     name: 'ESP32-S3-DevKitC-1',
-    formFactor: { en: 'Dual USB-C dev board', cz: 'Vývojová deska (2× USB-C)' },
-    ledSpec: 'WS2812B · GPIO48',
+    formFactor: { en: 'Dual USB-C dev board', cz: 'Vývojová deska (2x USB-C)' },
+    ledSpec: 'WS2812B / GPIO48',
     otaFile: 'ghost-devkit.bin',
     fullFile: 'ghost-devkit-full.bin',
   },
@@ -36,7 +36,7 @@ export const FLASHABLE_BOARDS: FlasherBoard[] = [
     slug: 'ghost-supermini',
     name: 'ESP32-S3 SuperMini',
     formFactor: { en: 'Compact breakout', cz: 'Kompaktní modul' },
-    ledSpec: 'WS2812B · GPIO48',
+    ledSpec: 'WS2812B / GPIO48',
     otaFile: 'ghost-supermini.bin',
     fullFile: 'ghost-supermini-full.bin',
   },
@@ -45,7 +45,7 @@ export const FLASHABLE_BOARDS: FlasherBoard[] = [
     slug: 'ghost-t-dongle-s3',
     name: 'LILYGO T-Dongle-S3',
     formFactor: { en: 'USB-A stick', cz: 'USB-A flashka' },
-    ledSpec: 'APA102 · GPIO40/39',
+    ledSpec: 'APA102 / GPIO40/39',
     otaFile: 'ghost-t-dongle-s3.bin',
     fullFile: 'ghost-t-dongle-s3-full.bin',
   },
@@ -54,7 +54,7 @@ export const FLASHABLE_BOARDS: FlasherBoard[] = [
     slug: 'ghost-pendrive-s3',
     name: 'ThingPulse Pendrive S3',
     formFactor: { en: 'Native USB-C stick', cz: 'Nativní USB-C flashka' },
-    ledSpec: 'WS2812B · GPIO5',
+    ledSpec: 'WS2812B / GPIO5',
     otaFile: 'ghost-pendrive-s3.bin',
     fullFile: 'ghost-pendrive-s3-full.bin',
   },
@@ -326,7 +326,7 @@ export class WebFlasher {
       <div class="flasher-shell">
         <div class="flasher-head">
           <div>
-            <div class="eyebrow">${cz ? 'Prohlížečový USB Flasher · WebSerial' : 'Browser USB Flasher · WebSerial'}</div>
+            <div class="eyebrow">WebSerial USB Flasher</div>
             <h1>${cz ? 'Nahraj GHOST firmware bez instalace nástrojů' : 'Flash GHOST firmware straight from your browser'}</h1>
             <p class="muted">
               ${
@@ -346,8 +346,8 @@ export class WebFlasher {
             <strong>${cz ? 'WebSerial není dostupný:' : 'WebSerial unavailable:'}</strong>
             ${
               cz
-                ? ' Tento prohlížeč nepodporuje přímý přístup k USB sériovému portu. Otevři stránku v desktopovém <strong>Chrome, Edge nebo Brave</strong> — případně si stáhni <code>.bin</code> níže a nahraj ho přes <code>espflash</code>.'
-                : ' This browser does not support WebSerial. Open this page in desktop <strong>Chrome, Edge, or Brave</strong> — or download the <code>.bin</code> below and flash via <code>espflash</code>.'
+                ? ' Tento prohlížeč nepodporuje přímý přístup k USB sériovému portu. Otevři stránku v desktopovém <strong>Chrome, Edge nebo Brave</strong>, případně si stáhni <code>.bin</code> níže a nahraj ho přes <code>espflash</code>.'
+                : ' This browser does not support WebSerial. Open this page in desktop <strong>Chrome, Edge, or Brave</strong>, or download the <code>.bin</code> below and flash via <code>espflash</code>.'
             }
           </div>
         `
@@ -407,7 +407,7 @@ export class WebFlasher {
                   ? `Bude stažen a nahrán <code>${board.fullFile}</code> na adresu <code>0x0</code>. Potřebuješ jen soubor? `
                   : `Will download and flash <code>${board.fullFile}</code> at offset <code>0x0</code>. Just need the file? `
               }
-              <a href="${this.assetUrlFor(board.fullFile)}" download="${board.fullFile}">${cz ? 'Stáhnout -full.bin' : 'Download -full.bin'}</a> ·
+              <a href="${this.assetUrlFor(board.fullFile)}" download="${board.fullFile}">${cz ? 'Stáhnout -full.bin' : 'Download -full.bin'}</a> |
               <a href="${this.assetUrlFor(board.otaFile)}" download="${board.otaFile}">${cz ? 'Stáhnout OTA .bin' : 'Download OTA .bin'}</a>
             </p>
           `

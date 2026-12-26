@@ -155,7 +155,7 @@ export class InteractiveGuide {
 
         <footer class="guide-footer-nav">
           <button class="btn btn-ghost" id="guide-prev" ${this.state.active === 0 ? 'disabled' : ''}>
-            ← ${cz ? 'Předchozí' : 'Previous'}
+            ${cz ? 'Předchozí' : 'Previous'}
           </button>
           <span class="guide-tip">
             ${
@@ -169,7 +169,7 @@ export class InteractiveGuide {
             }
           </span>
           <button class="btn btn-primary" id="guide-next" ${this.state.active === TOTAL_MISSIONS - 1 ? 'disabled' : ''}>
-            ${cz ? 'Další mise' : 'Next Mission'} →
+            ${cz ? 'Další mise' : 'Next Mission'}
           </button>
         </footer>
       </div>
@@ -206,7 +206,7 @@ export class InteractiveGuide {
             </div>
             <div class="btn-row" style="margin-top:14px">
               <button class="btn ${s.bootHeld ? 'btn-accent' : 'btn-ghost'}" id="sim-boot">
-                ${s.bootHeld ? (cz ? '✓ BOOT podržen (DFU ready)' : '✓ BOOT active (DFU ready)') : cz ? '1. Podrž BOOT + připoj USB' : '1. Hold BOOT + plug USB'}
+                ${s.bootHeld ? (cz ? 'BOOT podržen (DFU ready)' : 'BOOT active (DFU ready)') : cz ? '1. Podrž BOOT + připoj USB' : '1. Hold BOOT + plug USB'}
               </button>
               <button class="btn btn-primary" id="sim-flash" ${!s.bootHeld || s.flashing ? 'disabled' : ''}>
                 ${s.flashing ? (cz ? 'Nahrávám...' : 'Flashing...') : cz ? '2. Flashovat firmware' : '2. Flash Firmware'}
@@ -214,7 +214,7 @@ export class InteractiveGuide {
             </div>
           </div>
           <div class="sim-terminal">
-            <div class="sim-term-bar"><span>espflash · ${s.board === 's3-zero' ? 'board-s3-zero' : 'board-devkit'}</span><span class="sim-led ${s.flashPct >= 100 ? 'ok' : s.bootHeld ? 'warn' : ''}"></span></div>
+            <div class="sim-term-bar"><span>espflash - ${s.board === 's3-zero' ? 'board-s3-zero' : 'board-devkit'}</span><span class="sim-led ${s.flashPct >= 100 ? 'ok' : s.bootHeld ? 'warn' : ''}"></span></div>
             <div class="sim-term-body">
               ${
                 !s.bootHeld && s.flashPct === 0
@@ -223,7 +223,7 @@ export class InteractiveGuide {
                     ? `<span class="ok">$ ROM download mode detected on /dev/ttyACM0</span>`
                     : `<div>$ writing ${escapeHtml(s.flashStage)}</div>
                        <div class="sim-bar"><div class="sim-bar-fill" style="width:${s.flashPct}%"></div></div>
-                       <div>${s.flashPct}% ${s.flashPct >= 100 ? '<span class="ok">— Verified &amp; BLE advertising GHOST-CA78!</span>' : ''}</div>`
+                       <div>${s.flashPct}% ${s.flashPct >= 100 ? '<span class="ok">- Verified, BLE advertising GHOST-CA78</span>' : ''}</div>`
               }
             </div>
           </div>
@@ -246,7 +246,7 @@ export class InteractiveGuide {
             </div>
             <div class="btn-row" style="margin-top:14px">
               <button class="btn btn-danger" id="sim-reject" ${!s.scanned ? 'disabled' : ''}>${cz ? 'Odmítnout (kódy nesedí)' : 'Reject (Mismatch)'}</button>
-              <button class="btn btn-primary" id="sim-confirm-sas" ${!s.scanned || s.mitmDemo ? 'disabled' : ''}>${cz ? '✓ Potvrdit shodu' : '✓ Confirm SAS Match'}</button>
+              <button class="btn btn-primary" id="sim-confirm-sas" ${!s.scanned || s.mitmDemo ? 'disabled' : ''}>${cz ? 'Potvrdit shodu' : 'Confirm SAS Match'}</button>
             </div>
           </div>
           <div class="sas-pair">
@@ -271,7 +271,7 @@ export class InteractiveGuide {
         <div class="mission-grid">
           <div>
             <h2>${cz ? 'Mise 3: Slepé psaní, layouty a Quick Preset' : 'Mission 3: Blind-type, layouts & Quick Preset'}</h2>
-            <p class="muted">${cz ? 'Napiš vlastní text nebo spusť login preset jedním klepnutím — všimni si, jak layout správně mapuje Z/Y i speciální znaky.' : 'Type custom text or run a 1-tap login preset — notice how layout profiles map Z/Y and special symbols.'}</p>
+            <p class="muted">${cz ? 'Napiš vlastní text nebo spusť login preset jedním klepnutím. Všimni si, jak layout správně mapuje Z/Y i speciální znaky.' : 'Type custom text or run a 1-tap login preset. Notice how layout profiles map Z/Y and special symbols.'}</p>
             <div class="btn-row">
               <button class="chip ${s.layout === 'cz_qwertz' ? 'active' : ''}" data-layout="cz_qwertz">CZ QWERTZ</button>
               <button class="chip ${s.layout === 'us' ? 'active' : ''}" data-layout="us">US QWERTY</button>
@@ -299,7 +299,7 @@ export class InteractiveGuide {
       <div class="mission-grid">
         <div>
           <h2>${cz ? 'Mise 4: GHOST Link E2EE vzdálený tunel' : 'Mission 4: GHOST Link E2EE remote tunnel'}</h2>
-          <p class="muted">${cz ? 'Napiš tajný údaj u Alice a pošli ho Bobovi. Relay server přeposílá pouze nečitelné bajty — rozšifruje je až Bobův telefon a odešle přes USB dongle.' : 'Send a secret from Alice to Bob. The relay server only sees opaque ciphertext — Bob’s phone decrypts it and blind-types through his USB dongle.'}</p>
+          <p class="muted">${cz ? 'Napiš text u Alice a pošli ho Bobovi. Relay server přeposílá jen zašifrované bajty, rozšifruje je až Bobův telefon a odešle přes USB dongle.' : 'Send a secret from Alice to Bob. The relay server only sees encrypted bytes. Bob\'s phone decrypts them and types through his USB dongle.'}</p>
           <div class="input-inline">
             <input id="sim-link-input" type="text" value="${escapeHtml(s.linkSecret)}" />
             <button class="btn btn-primary" id="sim-link-send">${cz ? 'Zašifrovat &amp; poslat' : 'Encrypt &amp; Send'}</button>
@@ -315,8 +315,8 @@ export class InteractiveGuide {
             <code>${s.linkCipher ? escapeHtml(s.linkCipher) : cz ? 'čeká na zašifrovaný rámec...' : 'waiting for ciphertext...'}</code>
           </div>
           <div class="e2ee-node ok">
-            <small>Bob → USB PC</small>
-            <strong>${s.linkDelivered ? escapeHtml(s.linkDelivered) : '—'}</strong>
+            <small>Bob -&gt; USB PC</small>
+            <strong>${s.linkDelivered ? escapeHtml(s.linkDelivered) : '-'}</strong>
           </div>
         </div>
       </div>

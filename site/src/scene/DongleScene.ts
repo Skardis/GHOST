@@ -1213,7 +1213,7 @@ export class DongleScene {
     };
 
     const keys: PoseKey[] = [
-      // 0.00: Hero — assembled right-of-center
+      // 0.00: Hero - assembled right-of-center
       {
         u: 0.0,
         px: mobile ? 0 : 1.65,
@@ -1228,7 +1228,7 @@ export class DongleScene {
         lidOpacity: 1,
         ledHex: 0x38bdf8,
       },
-      // 0.25: Wireless HID — shifts left, cap off showing USB-C plug
+      // 0.25: Wireless HID - shifts left, cap off showing USB-C plug
       {
         u: 0.25,
         px: mobile ? 0 : -1.85,
@@ -1243,7 +1243,7 @@ export class DongleScene {
         lidOpacity: 1,
         ledHex: 0x34d399,
       },
-      // 0.41: Arriving at Security — lid stays fully solid until snapped into position
+      // 0.41: Arriving at Security - lid stays fully solid until snapped into position
       {
         u: 0.41,
         px: mobile ? 0 : 1.85,
@@ -1303,7 +1303,7 @@ export class DongleScene {
         lidOpacity: 1.0,
         ledHex: 0x38bdf8,
       },
-      // 0.75: Build Your Own — Centered Exploded View (fits cleanly between outer callouts)
+      // 0.75: Build Your Own - Centered Exploded View (fits cleanly between outer callouts)
       {
         u: 0.75,
         px: 0,
@@ -1318,7 +1318,7 @@ export class DongleScene {
         lidOpacity: 1.0,
         ledHex: 0x38bdf8,
       },
-      // 1.00: Final Hub — calmly re-assembled low-center/right (clamped end pose)
+      // 1.00: Final Hub - calmly re-assembled low-center/right (clamped end pose)
       {
         u: 1.0,
         px: mobile ? 0 : 0.0,

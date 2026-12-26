@@ -360,7 +360,7 @@ function renderFooter(): string {
   return `
     <div class="footer-slot">
       <footer class="site-footer">
-        <div><strong>GHOST</strong> · ${f.tagline}</div>
+        <div><strong>GHOST</strong> - ${f.tagline}</div>
         <div class="footer-links">
           <a href="${GITHUB_URL}" target="_blank" rel="noopener">${f.github}</a>
           <a href="${RELEASES_URL}" target="_blank" rel="noopener">${f.releases}</a>
