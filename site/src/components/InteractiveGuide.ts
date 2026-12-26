@@ -314,8 +314,8 @@ export class InteractiveGuide {
     return `
       <div class="mission-grid">
         <div>
-          <h2>${cz ? 'Mise 4: GHOST Link E2EE vzdálený tunel' : 'Mission 4: GHOST Link E2EE remote tunnel'}</h2>
-          <p class="muted">${cz ? 'Napiš text u Alice a pošli ho Bobovi. Relay server přeposílá jen zašifrované bajty, rozšifruje je až Bobův telefon a odešle přes USB dongle.' : 'Send a secret from Alice to Bob. The relay server only sees encrypted bytes. Bob\'s phone decrypts them and types through his USB dongle.'}</p>
+          <h2>${cz ? 'Mise 4: GHOST Link (přihlášení kamaráda bez sdílení hesla)' : 'Mission 4: GHOST Link (log a friend in without sharing the password)'}</h2>
+          <p class="muted">${cz ? 'Sdílíte s kamarádem účet (např. Netflix nebo HBO) a nechceš mu heslo jen tak říkat ani posílat v chatu? Oba se spojíte přes GHOST Link a ty ho přihlásíš na dálku přes jeho dongle. Relay server vidí jen zašifrované bajty a kamarád heslo vůbec neuvidí.' : 'Sharing an account like Netflix or HBO with a friend and do not want to tell them your password or paste it in chat? Connect via GHOST Link and log them in remotely through their dongle. The relay only sees encrypted bytes and your friend never sees the password.'}</p>
           <div class="input-inline">
             <input id="sim-link-input" type="text" value="${escapeHtml(s.linkSecret)}" />
             <button class="btn btn-primary" id="sim-link-send">${cz ? 'Zašifrovat &amp; poslat' : 'Encrypt &amp; Send'}</button>
@@ -333,7 +333,7 @@ export class InteractiveGuide {
           </div>
           <div class="e2ee-node ok">
             <small>Bob -&gt; USB PC</small>
-            <strong>${s.linkDelivered ? escapeHtml(s.linkDelivered) : '-'}</strong>
+            <strong>${s.linkDelivered ? `•••••••••••• (${cz ? 'napsáno do PC přes USB' : 'typed into PC via USB'})` : '-'}</strong>
           </div>
         </div>
       </div>

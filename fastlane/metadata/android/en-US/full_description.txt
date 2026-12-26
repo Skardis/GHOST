@@ -7,7 +7,7 @@ Key features:
 - Media & Presenter remote with system volume, hold-to-seek arrows, active player shortcuts, display brightness, and presentation stopwatch.
 - FIDO2 / CTAP2 security key storing up to 50 resident passkeys on the dongle with biometric approval on your phone and encrypted backups.
 - Quick Presets with 4x4, 4x2, and 2x2 Android home screen widgets.
-- Optional GHOST Link E2EE remote blind-typing (public relay or self-hosted Rust / Cloudflare Worker).
+- Optional GHOST Link: log friends into shared accounts (Netflix, HBO, etc.) remotely without telling them your password (E2EE public relay or self-hosted Rust / Cloudflare Worker).
 - Internal USB FAT12/32 drive over direct Wi-Fi SoftAP and privacy-safe CRASH.TXT diagnostics.
 - Dual-slot wireless BLE OTA firmware updates with SHA-256 verification.
 

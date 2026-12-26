@@ -175,11 +175,11 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       security: {
         eyebrow: 'Security',
         title: 'End-to-end encrypted, no telemetry',
-        body: 'Every command over Bluetooth LE is mutually authenticated with per-device keys and verified via a 6-digit SAS code on pairing. Optional GHOST Link lets trusted friends type through your dongle remotely without the relay ever seeing plaintext.',
+        body: 'Every command over Bluetooth LE is mutually authenticated with per-device keys and verified via a 6-digit SAS code on pairing. With optional GHOST Link, you can log a friend into a shared account (like Netflix or HBO) or type credentials remotely through their dongle without ever telling them your password or sending it over chat.',
         bullets: [
           'FIDO2 / CTAPHID resident passkeys (up to 50) with biometric approval',
           'Dual-slot BLE OTA updates with SHA-256 verification from GitHub Releases',
-          'GHOST Link E2EE remote blind-typing (Cloudflare Worker or Rust self-host)',
+          'GHOST Link: log friends into shared accounts (Netflix, HBO, etc.) without revealing the password (E2EE relay or self-host)',
           'Crash logs (CRASH.TXT) that never log typed text',
         ],
       },
@@ -301,11 +301,11 @@ export const STRINGS: Record<Lang, SiteStrings> = {
       security: {
         eyebrow: 'Bezpečnost',
         title: 'End-to-end šifrování bez telemetrie',
-        body: 'Veškerá komunikace přes Bluetooth LE je ověřená per-device klíči a 6místným SAS kódem při párování. Volitelný GHOST Link umožní kamarádovi nebo IT technikovi psát přes tvůj dongle na dálku, aniž by relay server cokoliv přečetl.',
+        body: 'Veškerá komunikace přes Bluetooth LE je ověřená per-device klíči a 6místným SAS kódem při párování. S volitelným GHOST Linkem můžeš na dálku přihlásit kamaráda do sdíleného účtu (např. Netflix, HBO) nebo mu zadat heslo přes jeho dongle, aniž bys mu ho musel říkat nebo posílat v chatu.',
         bullets: [
           'FIDO2 / CTAPHID passkeys (až 50 klíčů) s potvrzením biometrikou',
           'Dual-slot BLE OTA aktualizace s SHA-256 kontrolou z GitHub Releases',
-          'GHOST Link E2EE vzdálené psaní (Cloudflare Worker nebo vlastní Rust server)',
+          'GHOST Link: přihlášení kamaráda do sdíleného účtu (Netflix, HBO apod.) bez prozrazení hesla (E2EE relay nebo vlastní server)',
           'Crash logy (CRASH.TXT), které nikdy nezapisují psaný text',
         ],
       },

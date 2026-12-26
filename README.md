@@ -13,7 +13,7 @@ Docs, 3D case view, and browser Web Flasher: [ghost.martinskarda.cz](https://gho
 - **FIDO2 / CTAP2 Passkeys:** Up to 50 resident keys on the dongle with phone biometric approval and passphrase-encrypted backup/restore.
 - **Presets & Widgets:** Multi-step macros and `4x4`, `4x2`, or `2x2` Android home screen widgets.
 - **USB Storage & Diagnostics:** On-demand virtual FAT12/32 drive over direct Wi-Fi SoftAP and `CRASH.TXT` logs (typed text is never logged).
-- **GHOST Link (optional):** Remote blind typing over the internet via the public relay or your own Rust / Cloudflare Worker server.
+- **GHOST Link (optional):** Log friends into shared accounts (Netflix, HBO, etc.) or type credentials remotely through their dongle without telling them the password. End-to-end encrypted over the public relay or your own Rust / Cloudflare Worker server.
 - **Dual-slot BLE OTA:** `SHA-256` verified firmware updates from GitHub Releases with app/firmware version compatibility checks.
 - **Proximity Auto-Lock (experimental):** Optional BLE RSSI auto-lock/unlock under Settings -> Security -> Experimental features (off by default).
 

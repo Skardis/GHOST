@@ -36,7 +36,7 @@ export const DOC_SECTIONS: DocSection[] = [
         <div class="doc-grid-3">
           <div class="doc-card"><h4>Phone App (Flutter)</h4><p>Stores encrypted presets, Bitwarden/Vaultwarden access, XKB keyboard maps, FIDO2 approval UI, and sends authenticated commands over BLE.</p></div>
           <div class="doc-card"><h4>ESP32-S3 Dongle (Rust)</h4><p>No-std Embassy firmware exposing USB Boot Keyboard, Mouse + 12x Hi-Res Scroll + Media, FIDO2/CTAPHID, and optional FAT12/32 USB Mass Storage.</p></div>
-          <div class="doc-card"><h4>GHOST Link (Optional)</h4><p>End-to-end encrypted remote blind-typing relay (Cloudflare Worker + D1/Durable Objects or self-hosted Rust binary). The relay never sees plaintext.</p></div>
+          <div class="doc-card"><h4>GHOST Link (Optional)</h4><p>Log a friend into a shared account (Netflix, HBO, etc.) or help remotely without revealing your password. End-to-end encrypted via Cloudflare Worker or self-hosted Rust relay.</p></div>
         </div>
         <h3>Security guarantees</h3>
         <ul>
@@ -51,7 +51,7 @@ export const DOC_SECTIONS: DocSection[] = [
         <div class="doc-grid-3">
           <div class="doc-card"><h4>Mobilní apka (Flutter)</h4><p>Uchovává šifrované presety, napojení na Bitwarden/Vaultwarden, XKB mapy klávesnic, schvalování FIDO2 a posílá šifrované příkazy přes BLE.</p></div>
           <div class="doc-card"><h4>ESP32-S3 dongle (Rust)</h4><p>Firmware v Rustu (Embassy) vystavuje USB klávesnici, myš s 12x high-res scrollem a médii, FIDO2/CTAPHID a volitelnou FAT12/32 flashku.</p></div>
-          <div class="doc-card"><h4>GHOST Link (volitelný)</h4><p>E2EE vzdálené psaní přes relay server (Cloudflare Worker + D1/Durable Objects nebo vlastní Rust server). Relay nikdy nevidí čistý text.</p></div>
+          <div class="doc-card"><h4>GHOST Link (volitelný)</h4><p>Přihlas kamaráda do sdíleného účtu (Netflix, HBO apod.) nebo mu pomoz na dálku, aniž bys mu řekl heslo. End-to-end šifrované přes Cloudflare Worker nebo vlastní Rust server.</p></div>
         </div>
         <h3>Bezpečnostní záruky</h3>
         <ul>
@@ -270,7 +270,7 @@ cargo espflash flash --release --no-default-features --features board-devkit \\
     keywords: 'ghost link relay self-host cloudflare worker d1 durable objects rust resend version policy',
     html: {
       en: `
-        <p><strong>GHOST Link</strong> lets a trusted friend or IT engineer blind-type through your connected dongle over the internet. Everything is end-to-end encrypted between the two phones, so the relay only forwards encrypted data.</p>
+        <p><strong>GHOST Link</strong> lets you log a friend into a shared account (such as Netflix, HBO, or Spotify) or let an IT engineer enter credentials remotely through your connected dongle, without ever telling anyone the password or sending it over chat. Everything is end-to-end encrypted between the two phones, so neither the relay nor the other person sees the plaintext password.</p>
         <h3>Option 1: Cloudflare Worker (free tier)</h3>
         <pre><code>cd server/cloudflare-worker
 npm install
@@ -295,7 +295,7 @@ GHOST_ACCESS_KEY="ghost_your_secret" cargo run --release -- --bind 0.0.0.0:8787<
         </table>
       `,
       cz: `
-        <p><strong>GHOST Link</strong> umožní kamarádovi nebo IT technikovi psát přes tvůj připojený dongle na dálku. Vše je šifrované end-to-end mezi oběma telefony, takže server přeposílá jen zašifrovaná data.</p>
+        <p><strong>GHOST Link</strong> slouží hlavně pro situace, kdy sdílíte účet (např. Netflix, HBO nebo Spotify) a nechceš kamarádovi heslo jen tak říkat nebo posílat v chatu, případně pro vzdálenou IT podporu. Oba se propojíte a jeden může druhého na dálku přihlásit přes jeho připojený dongle. Vše je šifrované end-to-end mezi telefony, takže heslo nevidí ani server, ani druhý člověk.</p>
         <h3>Varianta 1: Cloudflare Worker (zdarma)</h3>
         <pre><code>cd server/cloudflare-worker
 npm install

@@ -7,6 +7,6 @@ Hlavní funkce:
 - Ovladač médií a prezentací (hlasitost systému i přehrávače, přetáčení, jas, stopky).
 - FIDO2 / CTAP2 security key až pro 50 residentních passkeys se schválením biometrikou a šifrovanou zálohou.
 - Quick Presety a 4x4, 4x2 i 2x2 widgety na plochu Androidu.
-- Volitelný GHOST Link (E2EE vzdálené psaní přes veřejný nebo vlastní server).
+- Volitelný GHOST Link: přihlášení kamaráda do sdíleného účtu (Netflix, HBO apod.) na dálku bez prozrazení hesla (E2EE veřejný nebo vlastní server).
 - Interní USB FAT12/32 disk přes Wi-Fi SoftAP a bezpečné logy CRASH.TXT.
 - Bezdrátové dual-slot BLE OTA aktualizace firmwaru s SHA-256 kontrolou.
