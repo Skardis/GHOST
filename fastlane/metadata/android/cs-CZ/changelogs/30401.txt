@@ -1,0 +1,4 @@
+- Podpora firmwaru pro 5 desek ESP32-S3 (DevKitC-1, Waveshare S3-Zero, SuperMini, LILYGO T-Dongle-S3, ThingPulse Pendrive S3)
+- Sloučené 4 MB flash obrazy (*-full.bin) pro prohlížečový WebSerial flasher
+- Přidána licence MIT, konfigurace Obtainium a metadata pro F-Droid / Fastlane
+- Zjednodušený README a dokumentace

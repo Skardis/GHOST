@@ -1,0 +1,4 @@
+- Added firmware support for 5 ESP32-S3 boards (DevKitC-1, Waveshare S3-Zero, SuperMini, LILYGO T-Dongle-S3, ThingPulse Pendrive S3)
+- Added merged 4 MB full flash images (*-full.bin) for the browser WebSerial flasher
+- Added MIT license, Obtainium config, and F-Droid / Fastlane store metadata
+- Cleaned up README wording and documentation
