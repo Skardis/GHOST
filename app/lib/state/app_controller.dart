@@ -190,7 +190,7 @@ class AppController extends ChangeNotifier {
   String? _githubToken;
   bool get hasGithubToken => _githubToken != null && _githubToken!.isNotEmpty;
 
-  AppVersion _appVersion = const AppVersion(0, 4, 1);
+  AppVersion _appVersion = const AppVersion(0, 4, 2);
   AppVersion get appVersion => _appVersion;
   GitHubAppRelease? _latestAppRelease;
   GitHubAppRelease? get latestAppRelease => _latestAppRelease;

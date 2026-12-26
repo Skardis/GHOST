@@ -1,0 +1,3 @@
+- Added Android Foreground Service and WakeLock so GHOST Link hosting stays alive in the background and with the screen locked
+- Added persistent GHOST Link notification with a Disconnect button
+- Kept BLE auto-connect monitor active while hosting a GHOST Link session

@@ -1,0 +1,3 @@
+- Přidána Android Foreground Service a WakeLock, aby hostování GHOST Linku zůstalo aktivní i na pozadí a se zamčeným displejem
+- Přidána trvalá notifikace GHOST Link s tlačítkem Disconnect
+- BLE auto-connect monitor zůstává aktivní po dobu hostování GHOST Link relace

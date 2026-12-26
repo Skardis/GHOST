@@ -4,7 +4,7 @@ Open-source ESP32-S3 USB dongle written in `no_std` Rust with a Flutter companio
 
 Docs, 3D case view, and browser Web Flasher: [ghost.martinskarda.cz](https://ghost.martinskarda.cz) | [ghost.martinskarda.com](https://ghost.martinskarda.com)
 
-## Features (v0.4.1)
+## Features (v0.4.2)
 
 - **Keyboard (Batch & Live):** Types passwords and text using XKB layouts (`US`, `CZ`, `SK`, `DE`, `UK`, or custom JSON). Supports sticky modifiers (`Ctrl`, `Alt`, `Win`, `Shift`), arrows, nav keys, `F1-F12`, and Android Share Target (Share -> Type via GHOST).
 - **Bitwarden / Vaultwarden:** Direct login with PBKDF2/Argon2id, 2FA (`TwoFactorProviders` and `TwoFactorProviders2`), per-cipher keys, and optional self-signed TLS certs.
