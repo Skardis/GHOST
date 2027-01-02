@@ -357,6 +357,9 @@ mod tests {
             id: "1".into(),
             name: "Login".into(),
             layout_id: None,
+            target_type: Default::default(),
+            target_id: None,
+            target_label: None,
             steps: vec![
                 PresetStep {
                     kind: PresetStepKind::Text,

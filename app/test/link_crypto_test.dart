@@ -167,4 +167,94 @@ void main() {
     expect(bare.code, 'ABCD-EFGH');
     expect(bare.serverUrl, isNull);
   });
+
+  test('TYPE_TEXT payload roundtrip with UTF-8 diacritics and size limit', () {
+    final payload = LinkE2eeSession.encodeTypeText(
+      'Příliš žluťoučký kůň',
+      pressEnter: true,
+      delayMs: 20,
+    );
+    final decoded = LinkE2eeSession.decodeTypeText(payload);
+    expect(decoded.text, 'Příliš žluťoučký kůň');
+    expect(decoded.pressEnter, isTrue);
+    expect(decoded.delayMs, 20);
+
+    expect(
+      () => LinkE2eeSession.encodeTypeText('a' * 4100),
+      throwsArgumentError,
+    );
+  });
+
+  test('CONSUMER_KEY and MOUSE_REPORT payload roundtrip', () {
+    final media = LinkE2eeSession.encodeConsumerKey(0x00CD);
+    expect(LinkE2eeSession.decodeConsumerKey(media), 0x00CD);
+    final volUp = LinkE2eeSession.encodeConsumerKey(0x00E9);
+    expect(LinkE2eeSession.decodeConsumerKey(volUp), 0x00E9);
+
+    final mouse = LinkE2eeSession.encodeMouseReport(
+      buttons: 0x05,
+      dx: -42,
+      dy: 17,
+      wheel: -3,
+      pan: 8,
+    );
+    final decoded = LinkE2eeSession.decodeMouseReport(mouse);
+    expect(decoded.buttons, 0x05);
+    expect(decoded.dx, -42);
+    expect(decoded.dy, 17);
+    expect(decoded.wheel, -3);
+    expect(decoded.pan, 8);
+  });
+
+  test('LinkCapabilities backward compatibility and LinkDevice parsing', () {
+    final legacy = LinkCapabilities.fromJson({
+      'v': 1,
+      'scopes': ['type'],
+      'dongleName': 'GHOST-1234',
+      'usbReady': true,
+      'defaultLayout': 'us',
+    });
+    expect(legacy.directInputReady, isFalse);
+    expect(legacy.platform, 'unknown');
+    expect(legacy.supportsText, isFalse);
+    expect(legacy.permissionNote, isNull);
+
+    const full = LinkCapabilities(
+      version: 2,
+      scopes: ['type', 'text', 'media', 'mouse'],
+      dongleName: 'MacBook',
+      usbReady: false,
+      defaultLayout: 'cz_qwertz',
+      directInputReady: true,
+      platform: 'macos',
+      supportsText: true,
+      supportsMedia: true,
+      supportsMouse: true,
+      permissionNote: 'Accessibility required',
+    );
+    final roundtrip = LinkCapabilities.fromJson(full.toJson());
+    expect(roundtrip.directInputReady, isTrue);
+    expect(roundtrip.platform, 'macos');
+    expect(roundtrip.supportsText, isTrue);
+    expect(roundtrip.supportsMedia, isTrue);
+    expect(roundtrip.supportsMouse, isTrue);
+    expect(roundtrip.permissionNote, 'Accessibility required');
+
+    final dev = LinkDevice.fromJson({
+      'id': 'dev-1',
+      'name': 'Work PC',
+      'platform': 'linux',
+      'publicKey': 'pk',
+      'allowDirectInput': true,
+      'online': true,
+      'hosting': false,
+      'directInputReady': true,
+      'lastSeenAt': 100,
+      'createdAt': 50,
+    });
+    expect(dev.isDesktop, isTrue);
+    expect(dev.canReceiveCommands, isTrue);
+    final offline = dev.copyWith(online: false);
+    expect(offline.canReceiveCommands, isFalse);
+  });
 }

@@ -15,6 +15,9 @@ class LinkMsgType {
   static const int capabilities = 0x04;
   static const int ping = 0x05;
   static const int close = 0x06;
+  static const int typeText = 0x07;
+  static const int consumerKey = 0x08;
+  static const int mouseReport = 0x09;
 }
 
 class LinkAckStatus {
@@ -24,14 +27,18 @@ class LinkAckStatus {
   static const int busy = 3;
   static const int denied = 4;
   static const int error = 5;
+  static const int directInputDisabled = 6;
+  static const int permissionRequired = 7;
 
   static String label(int code) => switch (code) {
-        ok => 'Typed on remote PC',
+        ok => 'Sent to remote device',
         noDongle => 'Host has no GHOST Dongle connected',
         usbNotReady => 'Remote dongle USB HID is not connected to PC',
-        busy => 'Remote dongle is busy',
+        busy => 'Remote device is busy',
         denied => 'Permission denied by host',
-        _ => 'Remote typing error',
+        directInputDisabled => 'Direct input is disabled on target device',
+        permissionRequired => 'Target device requires OS Accessibility permission',
+        _ => 'Remote command error',
       };
 }
 
@@ -529,6 +536,88 @@ class LinkE2eeSession {
     final status = payload[8];
     final detail = payload.length > 9 ? utf8.decode(payload.sublist(9)) : '';
     return (reqCounter: reqCounter, status: status, detail: detail);
+  }
+
+  static Uint8List encodeTypeText(
+    String text, {
+    bool pressEnter = false,
+    int delayMs = 12,
+  }) {
+    final encoded = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'text': text,
+          'pressEnter': pressEnter,
+          'delayMs': delayMs.clamp(2, 100),
+        }),
+      ),
+    );
+    if (encoded.length > 4096) {
+      throw ArgumentError('TYPE_TEXT payload exceeds 4096 byte limit');
+    }
+    return encoded;
+  }
+
+  static ({String text, bool pressEnter, int delayMs}) decodeTypeText(
+    Uint8List payload,
+  ) {
+    if (payload.isEmpty || payload.length > 4096) {
+      throw const FormatException('Invalid TYPE_TEXT payload size');
+    }
+    final map = jsonDecode(utf8.decode(payload)) as Map<String, dynamic>;
+    final text = map['text'];
+    if (text is! String) {
+      throw const FormatException('TYPE_TEXT missing string text');
+    }
+    return (
+      text: text,
+      pressEnter: (map['pressEnter'] as bool?) ?? false,
+      delayMs: ((map['delayMs'] as num?)?.toInt() ?? 12).clamp(2, 100),
+    );
+  }
+
+  static Uint8List encodeConsumerKey(int usageId) {
+    final v = usageId & 0xFFFF;
+    return Uint8List.fromList([v & 0xFF, (v >> 8) & 0xFF]);
+  }
+
+  static int decodeConsumerKey(Uint8List payload) {
+    if (payload.length != 2) {
+      throw const FormatException('CONSUMER_KEY payload must be 2 bytes');
+    }
+    return payload[0] | (payload[1] << 8);
+  }
+
+  static Uint8List encodeMouseReport({
+    required int buttons,
+    int dx = 0,
+    int dy = 0,
+    int wheel = 0,
+    int pan = 0,
+  }) {
+    return Uint8List.fromList([
+      buttons & 0x07,
+      dx.clamp(-127, 127) & 0xFF,
+      dy.clamp(-127, 127) & 0xFF,
+      wheel.clamp(-127, 127) & 0xFF,
+      pan.clamp(-127, 127) & 0xFF,
+    ]);
+  }
+
+  static ({int buttons, int dx, int dy, int wheel, int pan}) decodeMouseReport(
+    Uint8List payload,
+  ) {
+    if (payload.length != 5) {
+      throw const FormatException('MOUSE_REPORT payload must be 5 bytes');
+    }
+    int toI8(int b) => b >= 128 ? b - 256 : b;
+    return (
+      buttons: payload[0] & 0x07,
+      dx: toI8(payload[1]),
+      dy: toI8(payload[2]),
+      wheel: toI8(payload[3]),
+      pan: toI8(payload[4]),
+    );
   }
 
   static Uint8List encodeCapabilities(LinkCapabilities caps) {

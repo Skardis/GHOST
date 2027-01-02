@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
@@ -12,10 +14,15 @@ use crate::models::{DesktopSettings, MacroPreset, PairedDevice};
 
 const SERVICE_NAME: &str = "dev.ghost.desktop";
 const FALLBACK_SECRETS_FILE: &str = "secrets.json";
+pub const BOOT_LINK_SECRET_KEYS: &[&str] = &["link_auth_token_v1", "link_ed25519_seed_v1"];
+const BOOT_LINK_SECRETS_FILE: &str = "boot_link_secrets.json";
 
 #[derive(Debug, Clone)]
 pub struct AppStorage {
     data_dir: PathBuf,
+    prefer_boot_file: bool,
+    use_keyring: bool,
+    boot_mirror_enabled: Arc<AtomicBool>,
 }
 
 impl AppStorage {
@@ -23,11 +30,29 @@ impl AppStorage {
         let dirs = ProjectDirs::from("dev", "ghost", "GHOST")
             .context("Unable to resolve user data directory")?;
         let data_dir = dirs.data_local_dir().to_path_buf();
-        fs::create_dir_all(&data_dir)?;
-        Ok(Self { data_dir })
+        Self::from_dir(data_dir, false, true)
     }
 
-    #[allow(dead_code)]
+    pub fn open_headless() -> Result<Self> {
+        let dirs = ProjectDirs::from("dev", "ghost", "GHOST")
+            .context("Unable to resolve user data directory")?;
+        let data_dir = dirs.data_local_dir().to_path_buf();
+        Self::from_dir(data_dir, true, true)
+    }
+
+    fn from_dir(data_dir: PathBuf, prefer_boot_file: bool, use_keyring: bool) -> Result<Self> {
+        fs::create_dir_all(&data_dir)?;
+        let temp = Self {
+            data_dir,
+            prefer_boot_file,
+            use_keyring,
+            boot_mirror_enabled: Arc::new(AtomicBool::new(false)),
+        };
+        let mirror = temp.load_settings().boot_unlock_enabled;
+        temp.boot_mirror_enabled.store(mirror, Ordering::Relaxed);
+        Ok(temp)
+    }
+
     pub fn data_dir(&self) -> &PathBuf {
         &self.data_dir
     }
@@ -95,40 +120,131 @@ impl AppStorage {
         Ok(())
     }
 
-    pub fn set_secret(&self, key: &str, val: &str) -> Result<()> {
-        if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, key) {
-            if entry.set_password(val).is_ok() {
-                // Clean any stale fallback entry for the same key.
-                let mut map = self.read_fallback_map();
-                if map.remove(key).is_some() {
-                    let _ = self.write_fallback_map(&map);
+    fn is_boot_link_key(key: &str) -> bool {
+        BOOT_LINK_SECRET_KEYS.contains(&key)
+    }
+
+    fn boot_secrets_path(&self) -> PathBuf {
+        self.data_dir.join(BOOT_LINK_SECRETS_FILE)
+    }
+
+    fn read_boot_map(&self) -> HashMap<String, String> {
+        let path = self.boot_secrets_path();
+        let Ok(raw) = fs::read_to_string(path) else {
+            return HashMap::new();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    fn write_boot_map(&self, map: &HashMap<String, String>) -> Result<()> {
+        let path = self.boot_secrets_path();
+        if map.is_empty() {
+            if path.exists() {
+                let _ = fs::remove_file(&path);
+            }
+            return Ok(());
+        }
+        let json = serde_json::to_string(map)?;
+        fs::write(&path, json)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+
+    pub fn set_boot_link_mirror(&self, enabled: bool) -> Result<()> {
+        self.boot_mirror_enabled.store(enabled, Ordering::Relaxed);
+        if enabled {
+            let mut map = self.read_boot_map();
+            for key in BOOT_LINK_SECRET_KEYS {
+                if let Some(val) = self.get_secret(key) {
+                    if !val.is_empty() {
+                        map.insert((*key).to_string(), val);
+                    }
                 }
-                return Ok(());
+            }
+            self.write_boot_map(&map)?;
+        } else {
+            let path = self.boot_secrets_path();
+            if path.exists() {
+                fs::remove_file(&path)?;
             }
         }
-        let mut map = self.read_fallback_map();
-        map.insert(key.to_string(), val.to_string());
-        self.write_fallback_map(&map)
+        Ok(())
+    }
+
+    pub fn set_secret(&self, key: &str, val: &str) -> Result<()> {
+        let mut stored = false;
+        if self.use_keyring {
+            if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, key) {
+                if entry.set_password(val).is_ok() {
+                    // Clean any stale fallback entry for the same key.
+                    let mut map = self.read_fallback_map();
+                    if map.remove(key).is_some() {
+                        let _ = self.write_fallback_map(&map);
+                    }
+                    stored = true;
+                }
+            }
+        }
+        if !stored {
+            let mut map = self.read_fallback_map();
+            map.insert(key.to_string(), val.to_string());
+            self.write_fallback_map(&map)?;
+        }
+        if Self::is_boot_link_key(key) && self.boot_mirror_enabled.load(Ordering::Relaxed) {
+            let mut bmap = self.read_boot_map();
+            bmap.insert(key.to_string(), val.to_string());
+            let _ = self.write_boot_map(&bmap);
+        }
+        Ok(())
     }
 
     pub fn get_secret(&self, key: &str) -> Option<String> {
-        if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, key) {
-            if let Ok(secret) = entry.get_password() {
-                if !secret.is_empty() {
-                    return Some(secret);
+        if self.prefer_boot_file && Self::is_boot_link_key(key) {
+            if let Some(val) = self.read_boot_map().get(key).cloned() {
+                if !val.is_empty() {
+                    return Some(val);
                 }
             }
         }
-        self.read_fallback_map().get(key).cloned()
+        if self.use_keyring {
+            if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, key) {
+                if let Ok(secret) = entry.get_password() {
+                    if !secret.is_empty() {
+                        return Some(secret);
+                    }
+                }
+            }
+        }
+        if let Some(val) = self.read_fallback_map().get(key).cloned() {
+            if !val.is_empty() {
+                return Some(val);
+            }
+        }
+        if Self::is_boot_link_key(key) {
+            return self.read_boot_map().get(key).cloned().filter(|v| !v.is_empty());
+        }
+        None
     }
 
     pub fn delete_secret(&self, key: &str) {
-        if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, key) {
-            let _ = entry.delete_credential();
+        if self.use_keyring {
+            if let Ok(entry) = keyring::Entry::new(SERVICE_NAME, key) {
+                let _ = entry.delete_credential();
+            }
         }
         let mut map = self.read_fallback_map();
         if map.remove(key).is_some() {
             let _ = self.write_fallback_map(&map);
+        }
+        if Self::is_boot_link_key(key) {
+            let mut bmap = self.read_boot_map();
+            if bmap.remove(key).is_some() {
+                let _ = self.write_boot_map(&bmap);
+            }
         }
     }
 
@@ -170,5 +286,44 @@ impl AppStorage {
         self.get_secret("github_pat")
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boot_link_mirror_only_stores_link_keys_with_0600() {
+        let dir = std::env::temp_dir().join(format!("ghost-storage-test-{}", uuid::Uuid::new_v4()));
+        let storage = AppStorage::from_dir(dir.clone(), false, false).unwrap();
+
+        storage.set_secret("link_auth_token_v1", "tok-123").unwrap();
+        storage.set_secret("link_ed25519_seed_v1", "seed-xyz").unwrap();
+        storage.set_secret("github_pat", "ghp-secret").unwrap();
+
+        storage.set_boot_link_mirror(true).unwrap();
+        let boot_path = storage.boot_secrets_path();
+        assert!(boot_path.exists());
+        let raw = fs::read_to_string(&boot_path).unwrap();
+        let map: HashMap<String, String> = serde_json::from_str(&raw).unwrap();
+        assert_eq!(map.get("link_auth_token_v1").map(String::as_str), Some("tok-123"));
+        assert_eq!(map.get("link_ed25519_seed_v1").map(String::as_str), Some("seed-xyz"));
+        assert!(!map.contains_key("github_pat"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&boot_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Headless reader prefers boot file directly.
+        let headless = AppStorage::from_dir(dir.clone(), true, false).unwrap();
+        assert_eq!(headless.get_secret("link_auth_token_v1").as_deref(), Some("tok-123"));
+
+        storage.set_boot_link_mirror(false).unwrap();
+        assert!(!boot_path.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

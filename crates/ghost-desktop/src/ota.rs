@@ -72,7 +72,11 @@ pub fn current_desktop_asset_name() -> &'static str {
     if cfg!(target_os = "windows") {
         "ghost-desktop-windows-x86_64.zip"
     } else if cfg!(target_os = "macos") {
-        "ghost-desktop-macos-arm64.tar.gz"
+        if cfg!(target_arch = "aarch64") {
+            "ghost-desktop-macos-arm64.tar.gz"
+        } else {
+            "ghost-desktop-macos-x86_64.tar.gz"
+        }
     } else {
         "ghost-desktop-linux-x86_64.tar.gz"
     }

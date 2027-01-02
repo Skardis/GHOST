@@ -1,0 +1,4 @@
+- Multi-device GHOST Link: přímé E2EE ovládání vlastních PC i Android telefonů bez donglu a výběr cílového zařízení u presetů
+- Desktop aplikace GHOST (GPUI) pro Linux, Windows a macOS s novým minimalistickým UI bez nutnosti scrollování
+- Headless režim na pozadí (autostart) a volitelné odemykání na přihlašovací obrazovce GDM od startu PC (Linux)
+- USB Remote Wakeup na firmwaru (probuzení uspaného PC klávesou, ne jigglerem) a vylepšený Live mód klávesnice (slovo zůstává viditelné do mezerníku/Enteru)

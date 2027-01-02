@@ -1,0 +1,3 @@
+<resources>
+    <string name="ghost_accessibility_description">Allows GHOST Link to type text and press navigation keys on this phone when you send commands from your own PC or another GHOST device. GHOST never reads or logs your screen.</string>
+</resources>

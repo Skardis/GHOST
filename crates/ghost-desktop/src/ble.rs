@@ -11,13 +11,16 @@ use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures::StreamExt;
 use ghost_proto::{
     command::{
-        decode_response, encode_set_led_config, encode_type_keystrokes, AckResponse, AckStatus,
-        FidoDecision, Keystroke, LedConfig, LedMode, Response, CMD_ABORT, CMD_FIDO_DELETE_CRED,
-        CMD_FIDO_EXPORT_STATE, CMD_FIDO_IMPORT_CRED, CMD_FIDO_IMPORT_STATE, CMD_FIDO_LIST_INFO,
-        CMD_FIDO_LIST_SLOTS, CMD_FIDO_READ_CRED, CMD_FIDO_RESPONSE, CMD_FIDO_SET_PIN,
-        CMD_FIDO_SET_UV_CONFIG, CMD_GET_LED_CONFIG, CMD_OTA_ABORT, CMD_OTA_BEGIN, CMD_OTA_CHUNK,
-        CMD_OTA_FINISH, CMD_OTA_INFO, CMD_PING, CMD_RESET_DONGLE, MAX_KEYSTROKES, RSP_FIDO_CRED,
-        RSP_FIDO_SLOTS, RSP_FIDO_STATE,
+        decode_response, encode_consumer_key, encode_delete_paired_device,
+        encode_list_paired_devices, encode_mouse_report, encode_set_led_config,
+        encode_set_usb_identity, encode_type_keystrokes, AckResponse, AckStatus, FidoDecision,
+        Keystroke, LedConfig, LedMode, MouseReport, Response, UsbIdentityConfig, UsbProfile,
+        CMD_ABORT, CMD_FIDO_DELETE_CRED, CMD_FIDO_EXPORT_STATE, CMD_FIDO_IMPORT_CRED,
+        CMD_FIDO_IMPORT_STATE, CMD_FIDO_LIST_INFO, CMD_FIDO_LIST_SLOTS, CMD_FIDO_READ_CRED,
+        CMD_FIDO_RESPONSE, CMD_FIDO_SET_PIN, CMD_FIDO_SET_UV_CONFIG, CMD_GET_LED_CONFIG,
+        CMD_GET_USB_IDENTITY, CMD_OTA_ABORT, CMD_OTA_BEGIN, CMD_OTA_CHUNK, CMD_OTA_FINISH,
+        CMD_OTA_INFO, CMD_PING, CMD_RESET_DONGLE, MAX_KEYSTROKES, RSP_FIDO_CRED, RSP_FIDO_SLOTS,
+        RSP_FIDO_STATE, RSP_PAIRED_DEVICES,
     },
     crypto::{
         MSG_AUTH_RESULT, MSG_PAIR_COMPLETE, MSG_PAIR_REPLY, MSG_SERVER_DATA, MSG_SERVER_HELLO,
@@ -32,8 +35,8 @@ use uuid::Uuid;
 use zeroize::Zeroize;
 
 use crate::models::{
-    DiscoveredDevice, FidoBackupStateModel, FidoInfoModel, FidoPromptEvent, FidoResidentCredModel,
-    LedConfigModel, OtaInfoModel,
+    DiscoveredDevice, DonglePairedSlot, FidoBackupStateModel, FidoInfoModel, FidoPromptEvent,
+    FidoResidentCredModel, LedConfigModel, OtaInfoModel, UsbIdentityModel,
 };
 
 #[derive(Debug, Clone)]
@@ -340,7 +343,7 @@ impl BleManager {
         rand::rngs::OsRng.fill_bytes(&mut c_sk);
         rand::rngs::OsRng.fill_bytes(&mut c_nonce);
 
-        let client_hello = ClientSession::build_client_hello(&c_sk, &c_nonce);
+        let client_hello = ClientSession::build_client_hello_v2(&c_sk, &c_nonce, psk);
         {
             let mut hs = conn.handshake_rx.lock().await;
             while hs.try_recv().is_ok() {}
@@ -941,6 +944,116 @@ impl BleManager {
     pub async fn reset_dongle(&self, device_id: &str, flags: u8) -> Result<AckResponse> {
         let conn = self.get_conn(device_id).await?;
         self.send_encrypted_ack(&conn, &[CMD_RESET_DONGLE, flags], Duration::from_secs(10))
+            .await
+    }
+
+    pub async fn send_consumer_key(&self, device_id: &str, usage_id: u16) -> Result<AckResponse> {
+        let conn = self.get_conn(device_id).await?;
+        let payload = encode_consumer_key(usage_id);
+        self.send_encrypted_ack(&conn, &payload, Duration::from_secs(5))
+            .await
+    }
+
+    pub async fn send_mouse_report(&self, device_id: &str, report: MouseReport) -> Result<()> {
+        let conn = self.get_conn(device_id).await?;
+        let payload = encode_mouse_report(&report);
+        let msg = {
+            let mut sess = conn.session.lock().await;
+            let mut buf = [0u8; MAX_MSG_LEN];
+            let n = sess
+                .encrypt_client_data(&payload, &mut buf)
+                .map_err(|e| anyhow::anyhow!("Encrypt mouse report failed: {e:?}"))?;
+            buf[..n].to_vec()
+        };
+        Self::send_framed(&conn, &msg).await
+    }
+
+    pub async fn list_paired_devices(
+        &self,
+        device_id: &str,
+    ) -> Result<(u8, [u8; 8], Vec<DonglePairedSlot>)> {
+        let conn = self.get_conn(device_id).await?;
+        let mut offset = 0u8;
+        let mut max_slots = 60u8;
+        let mut current_key_id = [0u8; 8];
+        let mut out = Vec::new();
+        loop {
+            let req = encode_list_paired_devices(offset);
+            let raw = self
+                .send_encrypted_raw(&conn, &req, Duration::from_secs(8))
+                .await?;
+            if raw.len() < 13 || raw[0] != RSP_PAIRED_DEVICES {
+                bail!("Unexpected paired devices response");
+            }
+            let total = raw[1];
+            max_slots = raw[2].max(max_slots);
+            current_key_id.copy_from_slice(&raw[4..12]);
+            let count = raw[12] as usize;
+            let mut pos = 13usize;
+            for _ in 0..count {
+                if pos + 9 > raw.len() {
+                    break;
+                }
+                let mut kid = [0u8; 8];
+                kid.copy_from_slice(&raw[pos..pos + 8]);
+                pos += 8;
+                let nlen = raw[pos] as usize;
+                pos += 1;
+                if pos + nlen > raw.len() {
+                    break;
+                }
+                let name = String::from_utf8_lossy(&raw[pos..pos + nlen]).to_string();
+                pos += nlen;
+                out.push(DonglePairedSlot { key_id: kid, name });
+            }
+            if count == 0 || out.len() >= total as usize {
+                break;
+            }
+            offset = out.len().min(u8::MAX as usize) as u8;
+        }
+        Ok((max_slots, current_key_id, out))
+    }
+
+    pub async fn delete_paired_device(
+        &self,
+        device_id: &str,
+        key_id: [u8; 8],
+    ) -> Result<AckResponse> {
+        let conn = self.get_conn(device_id).await?;
+        let req = encode_delete_paired_device(&key_id);
+        self.send_encrypted_ack(&conn, &req, Duration::from_secs(8))
+            .await
+    }
+
+    pub async fn get_usb_identity(&self, device_id: &str) -> Result<UsbIdentityModel> {
+        let conn = self.get_conn(device_id).await?;
+        let raw = self
+            .send_encrypted_raw(&conn, &[CMD_GET_USB_IDENTITY], Duration::from_secs(8))
+            .await?;
+        match decode_response(&raw) {
+            Ok(Response::UsbIdentity(cfg)) => Ok(UsbIdentityModel {
+                stealth: cfg.profile == UsbProfile::StealthKeyboard,
+                hide_fido_in_stealth: cfg.hide_fido_in_stealth,
+            }),
+            _ => bail!("Unexpected USB identity response"),
+        }
+    }
+
+    pub async fn set_usb_identity(
+        &self,
+        device_id: &str,
+        cfg: UsbIdentityModel,
+    ) -> Result<AckResponse> {
+        let conn = self.get_conn(device_id).await?;
+        let req = encode_set_usb_identity(&UsbIdentityConfig {
+            profile: if cfg.stealth {
+                UsbProfile::StealthKeyboard
+            } else {
+                UsbProfile::Normal
+            },
+            hide_fido_in_stealth: cfg.hide_fido_in_stealth,
+        });
+        self.send_encrypted_ack(&conn, &req, Duration::from_secs(8))
             .await
     }
 }

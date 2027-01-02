@@ -60,6 +60,7 @@ struct CipherPayload {
 struct LoginPayload {
     username: Option<String>,
     password: Option<String>,
+    totp: Option<String>,
     #[serde(default)]
     uris: Vec<UriPayload>,
 }
@@ -250,6 +251,12 @@ impl BitwardenClient {
                 .as_deref()
                 .and_then(|s| decrypt_enc_string(s, sym).ok())
                 .unwrap_or_default();
+            let totp = login
+                .totp
+                .as_deref()
+                .and_then(|s| decrypt_enc_string(s, sym).ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
             let mut uris = Vec::new();
             for u in login.uris {
                 if let Some(raw_uri) = u.uri {
@@ -266,6 +273,7 @@ impl BitwardenClient {
                 username,
                 password,
                 uris,
+                totp,
             });
         }
 

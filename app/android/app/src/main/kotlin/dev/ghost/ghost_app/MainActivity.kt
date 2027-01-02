@@ -44,6 +44,7 @@ class MainActivity : FlutterFragmentActivity() {
         private const val NETWORK_CHANNEL = "dev.ghost.ghost_app/network"
         private const val PROXIMITY_CHANNEL = "dev.ghost.ghost_app/proximity"
         private const val LINK_CHANNEL = "dev.ghost.ghost_app/link"
+        private const val LOCAL_INPUT_CHANNEL = "dev.ghost.ghost_app/local_input"
         private const val GYRO_CTRL_CHANNEL = "dev.ghost.ghost_app/gyro_ctrl"
         private const val GYRO_STREAM_CHANNEL = "dev.ghost.ghost_app/gyro_stream"
         private const val REQ_PICK_FILE = 4101
@@ -560,6 +561,122 @@ class MainActivity : FlutterFragmentActivity() {
         }
         linkMethodChannel = lChannel
         activeLinkChannel = lChannel
+
+        // 7b. Local Direct Input (AccessibilityService + AudioManager)
+        MethodChannel(messenger, LOCAL_INPUT_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isAccessibilityEnabled" -> {
+                    result.success(GhostInputAccessibilityService.isServiceEnabled(this))
+                }
+
+                "isServiceConnected" -> {
+                    result.success(GhostInputAccessibilityService.instance != null)
+                }
+
+                "getDeviceModel" -> {
+                    val mfg = (Build.MANUFACTURER ?: "").trim()
+                    val model = (Build.MODEL ?: "").trim()
+                    val display = when {
+                        model.isEmpty() -> if (mfg.isNotEmpty()) mfg else "Android Phone"
+                        mfg.isEmpty() -> model
+                        model.startsWith(mfg, ignoreCase = true) -> model
+                        else -> "$mfg $model"
+                    }
+                    result.success(display)
+                }
+
+                "openAccessibilitySettings" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+
+                "openAppDetailsSettings" -> {
+                    try {
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:$packageName")
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+
+                "typeText" -> {
+                    val svc = GhostInputAccessibilityService.instance
+                    if (svc == null) {
+                        result.success(
+                            mapOf(
+                                "ok" to false,
+                                "code" to "permission_required",
+                                "detail" to "Enable GHOST Direct Input in Android Accessibility settings"
+                            )
+                        )
+                        return@setMethodCallHandler
+                    }
+                    val text = call.argument<String>("text") ?: ""
+                    val pressEnter = call.argument<Boolean>("pressEnter") ?: false
+                    val (ok, detail) = svc.typeText(text, pressEnter)
+                    result.success(
+                        mapOf(
+                            "ok" to ok,
+                            "code" to if (ok) "ok" else "error",
+                            "detail" to detail
+                        )
+                    )
+                }
+
+                "sendKeystrokes" -> {
+                    val svc = GhostInputAccessibilityService.instance
+                    if (svc == null) {
+                        result.success(
+                            mapOf(
+                                "ok" to false,
+                                "code" to "permission_required",
+                                "detail" to "Enable GHOST Direct Input in Android Accessibility settings"
+                            )
+                        )
+                        return@setMethodCallHandler
+                    }
+                    val bytes = call.argument<ByteArray>("bytes") ?: ByteArray(0)
+                    val pairs = ArrayList<Pair<Int, Int>>(bytes.size / 2)
+                    var i = 0
+                    while (i + 1 < bytes.size) {
+                        pairs.add((bytes[i].toInt() and 0xFF) to (bytes[i + 1].toInt() and 0xFF))
+                        i += 2
+                    }
+                    val (ok, detail) = svc.executeKeystrokes(pairs)
+                    result.success(
+                        mapOf(
+                            "ok" to ok,
+                            "code" to if (ok) "ok" else "error",
+                            "detail" to detail
+                        )
+                    )
+                }
+
+                "sendConsumerKey" -> {
+                    val usageId = call.argument<Int>("usageId") ?: 0
+                    val (ok, detail) = GhostInputAccessibilityService.dispatchConsumerKey(this, usageId)
+                    result.success(
+                        mapOf(
+                            "ok" to ok,
+                            "code" to if (ok) "ok" else "error",
+                            "detail" to detail
+                        )
+                    )
+                }
+
+                else -> result.notImplemented()
+            }
+        }
 
         // 8. Gyroscope Air Mouse channels
         MethodChannel(messenger, GYRO_CTRL_CHANNEL).setMethodCallHandler { call, result ->

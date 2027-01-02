@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=GHOST
+Comment=Wireless USB HID, Passkey & Multi-Device Input
+Exec=ghost-desktop
+Icon=dev.ghost.desktop
+StartupWMClass=dev.ghost.desktop
+Terminal=false
+Categories=Utility;Security;

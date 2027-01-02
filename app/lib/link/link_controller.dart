@@ -5,9 +5,11 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
 
 import '../hid/keymap.dart';
 import '../services/link_foreground_bridge.dart';
+import '../services/local_input_bridge.dart';
 import 'link_api.dart';
 import 'link_crypto.dart';
 import 'link_models.dart';
@@ -25,6 +27,24 @@ typedef RemoteTypeCallback = Future<({int status, String detail})> Function(
   int delayMs,
 );
 
+typedef RemoteTypeTextCallback = Future<({int status, String detail})> Function(
+  String text,
+  bool pressEnter,
+  int delayMs,
+);
+
+typedef RemoteConsumerKeyCallback = Future<({int status, String detail})> Function(
+  int usageId,
+);
+
+typedef RemoteMouseReportCallback = Future<({int status, String detail})> Function(
+  int buttons,
+  int dx,
+  int dy,
+  int wheel,
+  int pan,
+);
+
 typedef RemoteAbortCallback = Future<void> Function();
 
 typedef DongleStatusCallback = ({
@@ -34,6 +54,16 @@ typedef DongleStatusCallback = ({
   String defaultLayout,
 }) Function();
 
+typedef DirectInputStatusCallback = ({
+  bool enabled,
+  bool ready,
+  String platform,
+  bool supportsText,
+  bool supportsMedia,
+  bool supportsMouse,
+  String? permissionNote,
+}) Function();
+
 class LinkController extends ChangeNotifier {
   LinkController({
     LinkApiClient? api,
@@ -41,9 +71,14 @@ class LinkController extends ChangeNotifier {
     required this.onRemoteTypeKeystrokes,
     required this.onRemoteAbort,
     required this.readDongleStatus,
+    this.onRemoteTypeText,
+    this.onRemoteConsumerKey,
+    this.onRemoteMouseReport,
+    this.readDirectInputStatus,
   })  : _api = api ?? LinkApiClient(),
         _secureStorage = secureStorage ?? const FlutterSecureStorage();
 
+  static const _uuid = Uuid();
   static const defaultServerUrl = 'https://ghost.martinskarda.cz';
   static const _defaultPublicHosts = {
     'ghost.martinskarda.cz',
@@ -56,6 +91,9 @@ class LinkController extends ChangeNotifier {
 
   static const _prefServerUrl = 'ghost_link_server_url';
   static const _prefGuestName = 'ghost_link_guest_name';
+  static const _prefDeviceId = 'ghost_link_device_id_v1';
+  static const _prefDeviceName = 'ghost_link_device_name_v1';
+  static const _prefAllowDirectInput = 'ghost_link_allow_direct_input_v1';
   static const _secureAuthTokenKey = 'ghost_link_auth_token_v1';
   static const _secureAccessKeyKey = 'ghost_link_access_key_v1';
 
@@ -64,6 +102,10 @@ class LinkController extends ChangeNotifier {
   final RemoteTypeCallback onRemoteTypeKeystrokes;
   final RemoteAbortCallback onRemoteAbort;
   final DongleStatusCallback readDongleStatus;
+  final RemoteTypeTextCallback? onRemoteTypeText;
+  final RemoteConsumerKeyCallback? onRemoteConsumerKey;
+  final RemoteMouseReportCallback? onRemoteMouseReport;
+  final DirectInputStatusCallback? readDirectInputStatus;
 
   LinkIdentity? _identity;
   LinkIdentity? get identity => _identity;
@@ -115,6 +157,31 @@ class LinkController extends ChangeNotifier {
   List<LinkFriendRequest> _outgoingRequests = const [];
   List<LinkFriendRequest> get outgoingRequests => _outgoingRequests;
 
+  String _deviceId = '';
+  String get deviceId => _deviceId;
+
+  String _deviceName = 'Android Phone';
+  String get deviceName => _deviceName;
+
+  bool _allowDirectInput = true;
+  bool get allowDirectInput => _allowDirectInput;
+
+  bool _directInputAccessibilityReady = false;
+  bool get directInputAccessibilityReady => _directInputAccessibilityReady;
+
+  bool get isDirectInputReady {
+    final cb = readDirectInputStatus;
+    if (cb != null) {
+      return cb().ready;
+    }
+    return _allowDirectInput && _directInputAccessibilityReady;
+  }
+
+  List<LinkDevice> _myDevices = const [];
+  List<LinkDevice> get myDevices => _myDevices;
+  List<LinkDevice> get otherDevices =>
+      _myDevices.where((d) => d.id != _deviceId).toList(growable: false);
+
   String? _pendingVerificationEmail;
   String? get pendingVerificationEmail => _pendingVerificationEmail;
 
@@ -156,6 +223,12 @@ class LinkController extends ChangeNotifier {
   bool get activeSessionApproved => _activeSessionApproved;
   bool _activeIsGuest = false;
   bool get activeIsGuest => _activeIsGuest;
+  bool _activeIsOwnDevice = false;
+  bool get activeIsOwnDevice => _activeIsOwnDevice;
+  String? _activeTargetDeviceId;
+  String? get activeTargetDeviceId => _activeTargetDeviceId;
+  Completer<void>? _sessionReadyCompleter;
+  Completer<LinkCapabilities>? _capabilitiesWaiter;
 
   LinkRoomCreated? _activeRoom;
   LinkRoomCreated? get activeRoom => _activeRoom;
@@ -228,6 +301,14 @@ class LinkController extends ChangeNotifier {
     ).toUri().toString();
   }
 
+  static String _currentPlatform() {
+    if (Platform.isAndroid) return 'android';
+    if (Platform.isIOS) return 'ios';
+    if (Platform.isMacOS) return 'macos';
+    if (Platform.isWindows) return 'windows';
+    return 'linux';
+  }
+
   Future<void> init() async {
     _identity = await LinkIdentity.loadOrCreate(secureStorage: _secureStorage);
     LinkForegroundBridge.instance.onDisconnectRequested = () {
@@ -239,9 +320,28 @@ class LinkController extends ChangeNotifier {
       _serverUrl =
           (savedUrl != null && savedUrl.isNotEmpty) ? savedUrl : defaultServerUrl;
       _guestDisplayName = prefs.getString(_prefGuestName) ?? 'GHOST Guest';
+      var savedDeviceId = prefs.getString(_prefDeviceId)?.trim() ?? '';
+      if (savedDeviceId.isEmpty) {
+        savedDeviceId = _uuid.v4();
+        await prefs.setString(_prefDeviceId, savedDeviceId);
+      }
+      _deviceId = savedDeviceId;
+
+      var savedDeviceName = prefs.getString(_prefDeviceName)?.trim() ?? '';
+      if (savedDeviceName.isEmpty) {
+        final model = await LocalInputBridge.instance.getDeviceModel();
+        savedDeviceName = model ??
+            (Platform.isAndroid ? 'Android Phone' : Platform.localHostname);
+        await prefs.setString(_prefDeviceName, savedDeviceName);
+      }
+      _deviceName = savedDeviceName;
+      _allowDirectInput = prefs.getBool(_prefAllowDirectInput) ?? true;
     } catch (_) {
       _serverUrl = defaultServerUrl;
+      if (_deviceId.isEmpty) _deviceId = _uuid.v4();
     }
+
+    await refreshDirectInputStatus(notify: false);
 
     try {
       final savedKey = await _secureStorage.read(key: _secureAccessKeyKey);
@@ -254,6 +354,23 @@ class LinkController extends ChangeNotifier {
     } catch (_) {}
 
     notifyListeners();
+  }
+
+  Future<void> refreshDirectInputStatus({bool notify = true}) async {
+    final ready = await LocalInputBridge.instance.isAccessibilityEnabled();
+    final changed = ready != _directInputAccessibilityReady;
+    _directInputAccessibilityReady = ready;
+    if (changed) {
+      sendPresenceUpdate();
+      if (_activeRole == LinkRole.host &&
+          _phase == LinkConnectionPhase.connected &&
+          (_e2ee?.isReady ?? false)) {
+        unawaited(_sendCapabilitiesFrame());
+      }
+      if (notify && !_disposed) {
+        notifyListeners();
+      }
+    }
   }
 
   bool _handleApiError(Object error) {
@@ -282,7 +399,11 @@ class LinkController extends ChangeNotifier {
     if (tok == null || _serverUrl.isEmpty) return;
     try {
       _currentUser = await _api.me(_serverUrl, tok);
-      await refreshFriends();
+      await _registerCurrentDevice();
+      await Future.wait([
+        refreshFriends(),
+        refreshMyDevices().catchError((_) {}),
+      ]);
       unawaited(_connectInboxWs());
     } on LinkApiException catch (e) {
       if (_handleApiError(e)) return;
@@ -362,8 +483,98 @@ class LinkController extends ChangeNotifier {
     _authToken = token;
     _currentUser = user;
     await _secureStorage.write(key: _secureAuthTokenKey, value: token);
-    await refreshFriends();
+    await _registerCurrentDevice();
+    await Future.wait([
+      refreshFriends(),
+      refreshMyDevices().catchError((_) {}),
+    ]);
     unawaited(_connectInboxWs());
+  }
+
+  Future<void> _registerCurrentDevice() async {
+    final tok = _authToken;
+    final id = _identity;
+    if (tok == null || id == null || _serverUrl.isEmpty || _deviceId.isEmpty) {
+      return;
+    }
+    try {
+      await _api.registerDevice(
+        _serverUrl,
+        tok,
+        deviceId: _deviceId,
+        name: _deviceName,
+        platform: _currentPlatform(),
+        publicKey: id.publicKeyBase64,
+        allowDirectInput: _allowDirectInput,
+      );
+    } on LinkApiException catch (e) {
+      _handleApiError(e);
+    } catch (_) {}
+  }
+
+  Future<void> refreshMyDevices() async {
+    final tok = _authToken;
+    if (tok == null || _serverUrl.isEmpty) return;
+    try {
+      _myDevices = await _api.listDevices(_serverUrl, tok);
+      notifyListeners();
+    } catch (e) {
+      _handleApiError(e);
+      rethrow;
+    }
+  }
+
+  Future<void> setAllowDirectInput(bool enabled) async {
+    _allowDirectInput = enabled;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefAllowDirectInput, enabled);
+    } catch (_) {}
+    sendPresenceUpdate();
+    if (_activeRole == LinkRole.host &&
+        _phase == LinkConnectionPhase.connected &&
+        (_e2ee?.isReady ?? false)) {
+      unawaited(_sendCapabilitiesFrame());
+    }
+    final tok = _authToken;
+    if (tok != null && _deviceId.isNotEmpty) {
+      unawaited(
+        _api
+            .updateDevice(
+              _serverUrl,
+              tok,
+              _deviceId,
+              allowDirectInput: enabled,
+            )
+            .then((_) => refreshMyDevices())
+            .catchError((_) {}),
+      );
+    }
+    notifyListeners();
+  }
+
+  Future<void> renameDevice(String targetDeviceId, String newName) async {
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty) return;
+    if (targetDeviceId == _deviceId) {
+      _deviceName = trimmed;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_prefDeviceName, trimmed);
+      } catch (_) {}
+      notifyListeners();
+    }
+    final tok = _authToken;
+    if (tok == null) return;
+    await _api.updateDevice(_serverUrl, tok, targetDeviceId, name: trimmed);
+    await refreshMyDevices();
+  }
+
+  Future<void> removeDevice(String targetDeviceId) async {
+    final tok = _authToken;
+    if (tok == null) return;
+    await _api.deleteDevice(_serverUrl, tok, targetDeviceId);
+    await refreshMyDevices();
   }
 
   Future<void> register({
@@ -490,6 +701,7 @@ class LinkController extends ChangeNotifier {
     _friends = const [];
     _incomingRequests = const [];
     _outgoingRequests = const [];
+    _myDevices = const [];
     try {
       await _secureStorage.delete(key: _secureAuthTokenKey);
     } catch (_) {}
@@ -590,6 +802,7 @@ class LinkController extends ChangeNotifier {
         't': 'presence',
         'hosting': effectiveHosting,
         if (effectiveHosting) 'dongleName': st.dongleName,
+        'directInputReady': isDirectInputReady,
       }));
     } catch (_) {}
   }
@@ -617,7 +830,11 @@ class LinkController extends ChangeNotifier {
     if (_inboxWs != null) return;
     _inboxConnecting = true;
     try {
-      final ws = await _api.connectInboxWs(_serverUrl, tok);
+      final ws = await _api.connectInboxWs(
+        _serverUrl,
+        tok,
+        deviceId: _deviceId.isNotEmpty ? _deviceId : null,
+      );
       if (_disposed || _authToken != tok) {
         unawaited(ws.close());
         return;
@@ -631,6 +848,7 @@ class LinkController extends ChangeNotifier {
       sendPresenceUpdate();
       if (syncAfterConnect) {
         unawaited(refreshFriends().catchError((_) {}));
+        unawaited(refreshMyDevices().catchError((_) {}));
       }
       notifyListeners();
     } catch (_) {
@@ -731,7 +949,10 @@ class LinkController extends ChangeNotifier {
           _lastSyncAt == null ||
           DateTime.now().difference(_lastSyncAt!) >= minInterval;
       if (shouldRefresh) {
-        await refreshFriends().catchError((_) {});
+        await Future.wait([
+          refreshFriends().catchError((_) {}),
+          refreshMyDevices().catchError((_) {}),
+        ]);
       }
     } finally {
       _syncInFlight = false;
@@ -747,6 +968,7 @@ class LinkController extends ChangeNotifier {
 
   Future<void> onAppResumed() async {
     _appInForeground = true;
+    unawaited(refreshDirectInputStatus());
     final awayFor =
         _pausedAt == null ? Duration.zero : DateTime.now().difference(_pausedAt!);
     _pausedAt = null;
@@ -805,6 +1027,46 @@ class LinkController extends ChangeNotifier {
         break;
       case 'friend_update':
         unawaited(refreshFriends().catchError((_) {}));
+        break;
+      case 'devices_changed':
+        unawaited(refreshMyDevices().catchError((_) {}));
+        break;
+      case 'device_presence_update':
+        final devId = (msg['deviceId'] as String?) ?? '';
+        if (devId.isEmpty) break;
+        final online = msg['online'] == true;
+        final hosting = msg['hosting'] == true;
+        final dongleName = msg['dongleName'] as String?;
+        final directReady = msg['directInputReady'] == true;
+        var changed = false;
+        _myDevices = [
+          for (final d in _myDevices)
+            if (d.id == devId)
+              (() {
+                changed = true;
+                return d.copyWith(
+                  online: online,
+                  hosting: hosting,
+                  dongleName: hosting ? dongleName : null,
+                  clearDongleName: !hosting,
+                  directInputReady: directReady,
+                );
+              })()
+            else
+              d,
+        ];
+        if (changed) {
+          notifyListeners();
+        }
+        break;
+      case 'device_session_incoming':
+        final incoming = LinkIncomingDeviceSession.fromJson(msg);
+        if (incoming.sessionId.isEmpty || incoming.hostToken.isEmpty) break;
+        if (incoming.targetDeviceId.isNotEmpty &&
+            incoming.targetDeviceId != _deviceId) {
+          break;
+        }
+        unawaited(_acceptAndHostOwnDeviceSession(incoming));
         break;
       case 'presence_update':
         final uid = (msg['userId'] as String?) ?? '';
@@ -974,6 +1236,54 @@ class LinkController extends ChangeNotifier {
           ? 'Trusted friend $peerName connected automatically'
           : 'Connected with $peerName',
     );
+  }
+
+  Future<void> _acceptAndHostOwnDeviceSession(
+    LinkIncomingDeviceSession incoming,
+  ) async {
+    if (_disposed) return;
+    if (incoming.sourcePublicKey.isEmpty) return;
+
+    var trusted = _myDevices.any((d) => d.publicKey == incoming.sourcePublicKey);
+    if (!trusted) {
+      try {
+        await refreshMyDevices();
+      } catch (_) {}
+      trusted = _myDevices.any((d) => d.publicKey == incoming.sourcePublicKey);
+    }
+    if (!trusted) {
+      _statusEvents.add('Rejected untrusted device session request');
+      return;
+    }
+
+    await _teardownActiveSession(notifyServer: true);
+    final id = _identity ??= await LinkIdentity.loadOrCreate(
+      secureStorage: _secureStorage,
+    );
+    _activeRole = LinkRole.host;
+    _activeSessionId = incoming.sessionId;
+    _activeSessionToken = incoming.hostToken;
+    _activePeerName = incoming.sourceName;
+    _activeExpectedPeerPubKey = incoming.sourcePublicKey;
+    _activeSessionApproved = true;
+    _activeIsGuest = false;
+    _activeIsOwnDevice = true;
+    _activeTargetDeviceId = incoming.sourceDeviceId;
+    _blindPacketsTyped = 0;
+    _phase = LinkConnectionPhase.handshaking;
+    _e2ee = await LinkE2eeSession.create(
+      sessionId: incoming.sessionId,
+      role: LinkRole.host,
+      identity: id,
+    );
+    notifyListeners();
+
+    await _connectSessionWs(
+      sessionId: incoming.sessionId,
+      token: incoming.hostToken,
+      role: 'host',
+    );
+    _statusEvents.add('Connected with your device ${incoming.sourceName}');
   }
 
   /// Host explicitly invites a specific friend to type on the local dongle.
@@ -1213,6 +1523,95 @@ class LinkController extends ChangeNotifier {
     }
   }
 
+  /// Connects directly to one of the user's own registered devices (PC or phone).
+  Future<void> connectToOwnDevice(
+    LinkDevice device, {
+    Duration waitTimeout = const Duration(seconds: 10),
+  }) async {
+    if (_activeRole == LinkRole.client &&
+        _phase == LinkConnectionPhase.connected &&
+        _activeTargetDeviceId == device.id &&
+        isSessionE2eeReady) {
+      return;
+    }
+
+    final tok = _authToken;
+    if (tok == null) throw StateError('Sign in first');
+    final id = _identity ??= await LinkIdentity.loadOrCreate(
+      secureStorage: _secureStorage,
+    );
+
+    _setBusy(true);
+    try {
+      await _teardownActiveSession(notifyServer: true);
+      await _connectInboxWs();
+
+      final sess = await _api.createDeviceSession(
+        _serverUrl,
+        tok,
+        targetDeviceId: device.id,
+        sourceDeviceId: _deviceId.isNotEmpty ? _deviceId : null,
+        scopes: const ['type', 'text', 'media', 'mouse'],
+      );
+
+      final readyCompleter = Completer<void>();
+      final capsWaiter = Completer<LinkCapabilities>();
+      _sessionReadyCompleter = readyCompleter;
+      _capabilitiesWaiter = capsWaiter;
+
+      _activeRole = LinkRole.client;
+      _activeSessionId = sess.sessionId;
+      _activeSessionToken = sess.clientToken;
+      _activePeerName = device.name;
+      _activeExpectedPeerPubKey = device.publicKey;
+      _activeSessionApproved = true;
+      _activeIsGuest = false;
+      _activeIsOwnDevice = true;
+      _activeTargetDeviceId = device.id;
+      _remoteCapabilities = null;
+      _phase = LinkConnectionPhase.handshaking;
+      _e2ee = await LinkE2eeSession.create(
+        sessionId: sess.sessionId,
+        role: LinkRole.client,
+        identity: id,
+      );
+      notifyListeners();
+
+      await _connectSessionWs(
+        sessionId: sess.sessionId,
+        token: sess.clientToken,
+        role: 'client',
+      );
+
+      await readyCompleter.future.timeout(
+        waitTimeout,
+        onTimeout: () => throw TimeoutException(
+          'Timed out waiting for ${device.name} to respond',
+        ),
+      );
+      if (_remoteCapabilities == null) {
+        await capsWaiter.future
+            .timeout(const Duration(milliseconds: 1500))
+            .catchError((_) => const LinkCapabilities(
+                  version: 1,
+                  scopes: ['type'],
+                  dongleName: '',
+                  usbReady: false,
+                  defaultLayout: 'us',
+                ));
+      }
+    } catch (e) {
+      _handleApiError(e);
+      if (_activeTargetDeviceId == device.id &&
+          _phase != LinkConnectionPhase.connected) {
+        await _teardownActiveSession(notifyServer: true);
+      }
+      rethrow;
+    } finally {
+      _setBusy(false);
+    }
+  }
+
   /// Client connects to a friend's GHOST Dongle.
   Future<void> connectToFriend(LinkFriend friend) async {
     final tok = _authToken;
@@ -1389,12 +1788,22 @@ class LinkController extends ChangeNotifier {
       } else {
         _activeSessionApproved = true;
         _phase = LinkConnectionPhase.connected;
+        final ready = _sessionReadyCompleter;
+        if (ready != null && !ready.isCompleted) {
+          ready.complete();
+        }
+        _sessionReadyCompleter = null;
         notifyListeners();
         if (_activeRole == LinkRole.host) {
           await _sendCapabilitiesFrame();
         }
       }
     } catch (e) {
+      final ready = _sessionReadyCompleter;
+      if (ready != null && !ready.isCompleted) {
+        ready.completeError(e);
+      }
+      _sessionReadyCompleter = null;
       _lastError = 'E2EE verification failed: $e';
       _statusEvents.add(_lastError!);
       await disconnectActiveSession();
@@ -1406,12 +1815,36 @@ class LinkController extends ChangeNotifier {
     final ws = _sessionWs;
     if (e2ee == null || !e2ee.isReady || ws == null) return;
     final st = readDongleStatus();
+    final direct = readDirectInputStatus?.call() ??
+        (
+          enabled: _allowDirectInput,
+          ready: _allowDirectInput && _directInputAccessibilityReady,
+          platform: _currentPlatform(),
+          supportsText: _allowDirectInput && _directInputAccessibilityReady,
+          supportsMedia: _allowDirectInput && Platform.isAndroid,
+          supportsMouse: false,
+          permissionNote: Platform.isAndroid && !_directInputAccessibilityReady
+              ? 'Enable GHOST Direct Input in Android Accessibility settings'
+              : null,
+        );
+    final scopes = <String>[
+      if (st.hasDongle || direct.ready) 'type',
+      if (direct.supportsText || st.hasDongle) 'text',
+      if (direct.supportsMedia || st.hasDongle) 'media',
+      if (direct.supportsMouse || st.hasDongle) 'mouse',
+    ];
     final caps = LinkCapabilities(
-      version: 1,
-      scopes: st.hasDongle ? const ['type'] : const [],
-      dongleName: st.dongleName,
+      version: 2,
+      scopes: scopes,
+      dongleName: st.hasDongle ? st.dongleName : '',
       usbReady: st.usbReady,
       defaultLayout: st.defaultLayout,
+      directInputReady: direct.ready,
+      platform: direct.platform,
+      supportsText: direct.supportsText,
+      supportsMedia: direct.supportsMedia,
+      supportsMouse: direct.supportsMouse,
+      permissionNote: direct.permissionNote,
     );
     final payload = LinkE2eeSession.encodeCapabilities(caps);
     try {
@@ -1478,6 +1911,78 @@ class LinkController extends ChangeNotifier {
           await _sendAck(counter, LinkAckStatus.error, e.toString());
         }
         break;
+      case LinkMsgType.typeText:
+        if (!_activeSessionApproved) {
+          await _sendAck(counter, LinkAckStatus.denied, 'Awaiting host approval');
+          return;
+        }
+        final handler = onRemoteTypeText;
+        if (handler == null) {
+          await _sendAck(counter, LinkAckStatus.denied, 'Direct text input not supported');
+          return;
+        }
+        try {
+          final parsed = LinkE2eeSession.decodeTypeText(payload);
+          final res = await handler(
+            parsed.text,
+            parsed.pressEnter,
+            parsed.delayMs,
+          );
+          if (res.status == LinkAckStatus.ok) {
+            _blindPacketsTyped += 1;
+            notifyListeners();
+          }
+          await _sendAck(counter, res.status, res.detail);
+        } catch (e) {
+          await _sendAck(counter, LinkAckStatus.error, e.toString());
+        }
+        break;
+      case LinkMsgType.consumerKey:
+        if (!_activeSessionApproved) {
+          await _sendAck(counter, LinkAckStatus.denied, 'Awaiting host approval');
+          return;
+        }
+        final handler = onRemoteConsumerKey;
+        if (handler == null) {
+          await _sendAck(counter, LinkAckStatus.denied, 'Media keys not supported');
+          return;
+        }
+        try {
+          final usageId = LinkE2eeSession.decodeConsumerKey(payload);
+          final res = await handler(usageId);
+          if (res.status == LinkAckStatus.ok) {
+            _blindPacketsTyped += 1;
+            notifyListeners();
+          }
+          await _sendAck(counter, res.status, res.detail);
+        } catch (e) {
+          await _sendAck(counter, LinkAckStatus.error, e.toString());
+        }
+        break;
+      case LinkMsgType.mouseReport:
+        if (!_activeSessionApproved) {
+          await _sendAck(counter, LinkAckStatus.denied, 'Awaiting host approval');
+          return;
+        }
+        final handler = onRemoteMouseReport;
+        if (handler == null) {
+          await _sendAck(counter, LinkAckStatus.denied, 'Mouse control not supported');
+          return;
+        }
+        try {
+          final rep = LinkE2eeSession.decodeMouseReport(payload);
+          final res = await handler(
+            rep.buttons,
+            rep.dx,
+            rep.dy,
+            rep.wheel,
+            rep.pan,
+          );
+          await _sendAck(counter, res.status, res.detail);
+        } catch (e) {
+          await _sendAck(counter, LinkAckStatus.error, e.toString());
+        }
+        break;
       case LinkMsgType.abortTyping:
         if (_activeSessionApproved) {
           await onRemoteAbort();
@@ -1501,7 +2006,13 @@ class LinkController extends ChangeNotifier {
     switch (msgType) {
       case LinkMsgType.capabilities:
         try {
-          _remoteCapabilities = LinkE2eeSession.decodeCapabilities(payload);
+          final caps = LinkE2eeSession.decodeCapabilities(payload);
+          _remoteCapabilities = caps;
+          final waiter = _capabilitiesWaiter;
+          if (waiter != null && !waiter.isCompleted) {
+            waiter.complete(caps);
+          }
+          _capabilitiesWaiter = null;
           notifyListeners();
         } catch (_) {}
         break;
@@ -1534,9 +2045,11 @@ class LinkController extends ChangeNotifier {
     }
   }
 
-  Future<({int status, String detail})> sendRemoteKeystrokes(
-    List<HidKeystroke> keystrokes, {
-    required int delayMs,
+  Future<({int status, String detail})> _sendEncryptedAndWaitAck(
+    int msgType,
+    Uint8List payload, {
+    Duration timeout = const Duration(seconds: 15),
+    String timeoutMessage = 'Timed out waiting for remote device confirmation',
   }) async {
     final e2ee = _e2ee;
     final ws = _sessionWs;
@@ -1545,14 +2058,13 @@ class LinkController extends ChangeNotifier {
         e2ee == null ||
         !e2ee.isReady ||
         ws == null) {
+      zeroizeBytes(payload);
       throw StateError('Remote E2EE tunnel is not connected');
     }
 
-    final payload =
-        LinkE2eeSession.encodeTypeKeystrokes(keystrokes, delayMs: delayMs);
     late Map<String, dynamic> env;
     try {
-      env = await e2ee.encryptEnvelope(LinkMsgType.typeKeystrokes, payload);
+      env = await e2ee.encryptEnvelope(msgType, payload);
     } finally {
       zeroizeBytes(payload);
     }
@@ -1563,11 +2075,73 @@ class LinkController extends ChangeNotifier {
     ws.add(jsonEncode(env));
 
     return completer.future.timeout(
-      const Duration(seconds: 15),
+      timeout,
       onTimeout: () {
         _pendingAcks.remove(counter);
-        throw TimeoutException('Timed out waiting for remote dongle confirmation');
+        throw TimeoutException(timeoutMessage);
       },
+    );
+  }
+
+  Future<({int status, String detail})> sendRemoteKeystrokes(
+    List<HidKeystroke> keystrokes, {
+    required int delayMs,
+  }) {
+    final payload =
+        LinkE2eeSession.encodeTypeKeystrokes(keystrokes, delayMs: delayMs);
+    return _sendEncryptedAndWaitAck(
+      LinkMsgType.typeKeystrokes,
+      payload,
+      timeoutMessage: 'Timed out waiting for remote dongle confirmation',
+    );
+  }
+
+  Future<({int status, String detail})> sendRemoteText(
+    String text, {
+    bool pressEnter = false,
+    int delayMs = 12,
+  }) {
+    final payload = LinkE2eeSession.encodeTypeText(
+      text,
+      pressEnter: pressEnter,
+      delayMs: delayMs,
+    );
+    return _sendEncryptedAndWaitAck(
+      LinkMsgType.typeText,
+      payload,
+      timeoutMessage: 'Timed out waiting for remote device to type text',
+    );
+  }
+
+  Future<({int status, String detail})> sendRemoteConsumerKey(int usageId) {
+    final payload = LinkE2eeSession.encodeConsumerKey(usageId);
+    return _sendEncryptedAndWaitAck(
+      LinkMsgType.consumerKey,
+      payload,
+      timeout: const Duration(seconds: 8),
+      timeoutMessage: 'Timed out waiting for remote media key confirmation',
+    );
+  }
+
+  Future<({int status, String detail})> sendRemoteMouseReport({
+    required int buttons,
+    int dx = 0,
+    int dy = 0,
+    int wheel = 0,
+    int pan = 0,
+  }) {
+    final payload = LinkE2eeSession.encodeMouseReport(
+      buttons: buttons,
+      dx: dx,
+      dy: dy,
+      wheel: wheel,
+      pan: pan,
+    );
+    return _sendEncryptedAndWaitAck(
+      LinkMsgType.mouseReport,
+      payload,
+      timeout: const Duration(seconds: 5),
+      timeoutMessage: 'Timed out waiting for remote mouse confirmation',
     );
   }
 
@@ -1596,6 +2170,16 @@ class LinkController extends ChangeNotifier {
       _pendingFriendApproval!.complete((status: 'cancelled', updated: null));
       _pendingFriendApproval = null;
     }
+
+    if (_sessionReadyCompleter != null && !_sessionReadyCompleter!.isCompleted) {
+      _sessionReadyCompleter!.completeError(StateError('Session closed'));
+    }
+    _sessionReadyCompleter = null;
+
+    if (_capabilitiesWaiter != null && !_capabilitiesWaiter!.isCompleted) {
+      _capabilitiesWaiter!.completeError(StateError('Session closed'));
+    }
+    _capabilitiesWaiter = null;
 
     for (final c in _pendingAcks.values) {
       if (!c.isCompleted) {
@@ -1647,6 +2231,8 @@ class LinkController extends ChangeNotifier {
     _activeExpectedPeerPubKey = null;
     _activeSessionApproved = false;
     _activeIsGuest = false;
+    _activeIsOwnDevice = false;
+    _activeTargetDeviceId = null;
     _activeRoom = null;
     _remoteCapabilities = null;
     _blindPacketsTyped = 0;
@@ -1657,10 +2243,13 @@ class LinkController extends ChangeNotifier {
   void _syncHostForegroundService() {
     if (!_disposed && isHostingLive) {
       const title = 'GHOST Link active';
+      final hasDongle = readDongleStatus().hasDongle;
       final String body;
       if (_phase == LinkConnectionPhase.connected) {
         final typed = _blindPacketsTyped > 0 ? ' ($_blindPacketsTyped typed)' : '';
-        body = 'Hosting dongle for ${_activePeerName ?? 'friend'}$typed';
+        body = hasDongle
+            ? 'Hosting dongle for ${_activePeerName ?? 'friend'}$typed'
+            : 'Direct Input active for ${_activePeerName ?? 'your device'}$typed';
       } else if (_phase == LinkConnectionPhase.awaitingApproval) {
         body = 'Approval requested by ${_activePeerName ?? 'guest'}';
       } else if (_activeRoom != null) {

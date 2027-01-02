@@ -1,0 +1,4 @@
+- Multi-device GHOST Link: direct E2EE control of your own PCs and Android phones without a dongle, plus per-preset target routing
+- GHOST Desktop app (GPUI) for Linux, Windows, and macOS with a compact minimalist UI designed to fit without scrolling
+- Headless background daemon (autostart) and optional pre-login GDM unlock on Linux
+- Firmware USB Remote Wakeup (wakes sleeping PCs on key press, not Mouse Jiggler) and improved Live keyboard mode (word stays visible until Space/Enter)

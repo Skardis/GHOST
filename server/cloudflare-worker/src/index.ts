@@ -14,7 +14,15 @@ import {
   validateEd25519Pub,
   verifyPassword,
 } from './auth';
-import { Env, PresenceStatus, SessionRow, UserDto } from './types';
+import {
+  DevicePlatform,
+  Env,
+  InboxStatusResponse,
+  PresenceStatus,
+  SessionRow,
+  UserDeviceDto,
+  UserDto,
+} from './types';
 import { checkClientVersion, resolveVersionPolicy } from './version';
 
 export { InboxHub } from './inbox_do';
@@ -308,20 +316,126 @@ async function requireUser(
   return { user, token };
 }
 
-async function notifyUserInbox(env: Env, userId: string, payload: unknown): Promise<void> {
+let devicesTableEnsured = false;
+
+async function ensureDevicesTable(env: Env): Promise<void> {
+  if (devicesTableEnsured) return;
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS user_devices (
+       id TEXT PRIMARY KEY,
+       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+       name TEXT NOT NULL,
+       platform TEXT NOT NULL,
+       public_key TEXT NOT NULL,
+       allow_direct_input INTEGER NOT NULL DEFAULT 1,
+       last_seen_at INTEGER NOT NULL,
+       created_at INTEGER NOT NULL
+     )`,
+  ).run();
+  await env.DB.prepare(
+    `CREATE INDEX IF NOT EXISTS idx_user_devices_user ON user_devices(user_id)`,
+  ).run();
+  devicesTableEnsured = true;
+}
+
+function normalizePlatform(raw: unknown): DevicePlatform {
+  if (typeof raw !== 'string') return 'unknown';
+  const v = raw.trim().toLowerCase();
+  if (v === 'linux' || v === 'windows' || v === 'macos' || v === 'android' || v === 'ios') {
+    return v;
+  }
+  return 'unknown';
+}
+
+function sanitizeDeviceId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length < 4 || trimmed.length > 64) return null;
+  if (!/^[A-Za-z0-9_-]+$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+interface UserDeviceRow {
+  id: string;
+  user_id: string;
+  name: string;
+  platform: string;
+  public_key: string;
+  allow_direct_input: number;
+  last_seen_at: number;
+  created_at: number;
+}
+
+function toUserDeviceDto(
+  row: UserDeviceRow,
+  status: InboxStatusResponse,
+): UserDeviceDto {
+  const live = status.devices?.[row.id];
+  return {
+    id: row.id,
+    name: row.name,
+    platform: normalizePlatform(row.platform),
+    publicKey: row.public_key,
+    allowDirectInput: row.allow_direct_input !== 0,
+    online: live?.online ?? false,
+    hosting: live?.hosting ?? false,
+    dongleName: live?.dongleName ?? null,
+    directInputReady: live?.directInputReady ?? false,
+    lastSeenAt: row.last_seen_at,
+    createdAt: row.created_at,
+  };
+}
+
+async function notifyUserInbox(
+  env: Env,
+  userId: string,
+  payload: unknown,
+  targetDeviceId?: string,
+): Promise<void> {
   const id = env.INBOX_HUB.idFromName(userId);
   const stub = env.INBOX_HUB.get(id);
-  await stub.fetch('https://do.internal/notify', {
+  const targetUrl = targetDeviceId
+    ? `https://do.internal/notify?targetDeviceId=${encodeURIComponent(targetDeviceId)}`
+    : 'https://do.internal/notify';
+  await stub.fetch(targetUrl, {
     method: 'POST',
     body: JSON.stringify(payload),
   });
 }
 
-async function getUserPresence(env: Env, userId: string): Promise<PresenceStatus> {
+async function disconnectUserDevice(
+  env: Env,
+  userId: string,
+  targetDeviceId: string,
+): Promise<void> {
+  const id = env.INBOX_HUB.idFromName(userId);
+  const stub = env.INBOX_HUB.get(id);
+  await stub.fetch(
+    `https://do.internal/disconnect-device?targetDeviceId=${encodeURIComponent(targetDeviceId)}`,
+    { method: 'POST' },
+  );
+}
+
+async function getInboxStatus(env: Env, userId: string): Promise<InboxStatusResponse> {
   const id = env.INBOX_HUB.idFromName(userId);
   const stub = env.INBOX_HUB.get(id);
   const res = await stub.fetch('https://do.internal/status');
-  return (await res.json()) as PresenceStatus;
+  const data = (await res.json()) as Partial<InboxStatusResponse>;
+  return {
+    online: Boolean(data.online),
+    hosting: Boolean(data.hosting),
+    hostingDongleName: data.hostingDongleName ?? null,
+    devices: data.devices ?? {},
+  };
+}
+
+async function getUserPresence(env: Env, userId: string): Promise<PresenceStatus> {
+  const full = await getInboxStatus(env, userId);
+  return {
+    online: full.online,
+    hosting: full.hosting,
+    hostingDongleName: full.hostingDongleName,
+  };
 }
 
 function parseScopes(raw: string): string[] {
@@ -791,6 +905,244 @@ export default {
         const tHash = await hashToken(auth.token);
         await env.DB.prepare('DELETE FROM auth_tokens WHERE token_hash = ?1').bind(tHash).run();
         return jsonResp({ ok: true });
+      }
+
+      if (method === 'POST' && path === '/api/v1/devices/register') {
+        const auth = await requireUser(env, request);
+        if (auth instanceof Response) return auth;
+        await ensureDevicesTable(env);
+        const body = await readJsonBody(request);
+        if (body instanceof Response) return body;
+
+        const rawId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+        const deviceId = rawId.length > 0 ? sanitizeDeviceId(rawId) : crypto.randomUUID();
+        if (!deviceId) {
+          return errResp(400, 'INVALID_DEVICE_ID', 'deviceId must be 4..64 chars [A-Za-z0-9_-]');
+        }
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        if (!name || name.length > 64) {
+          return errResp(400, 'INVALID_NAME', 'name must be 1..64 characters');
+        }
+        const platform = normalizePlatform(body.platform);
+        const publicKey =
+          typeof body.publicKey === 'string' ? validateEd25519Pub(body.publicKey) : null;
+        if (!publicKey) {
+          return errResp(400, 'INVALID_PUBLIC_KEY', 'Invalid Ed25519 public key');
+        }
+        const allowDirectInput = body.allowDirectInput === undefined ? true : Boolean(body.allowDirectInput);
+
+        const existing = await env.DB.prepare('SELECT user_id FROM user_devices WHERE id = ?1')
+          .bind(deviceId)
+          .first<{ user_id: string }>();
+        if (existing && existing.user_id !== auth.user.id) {
+          return errResp(403, 'FORBIDDEN', 'Device ID belongs to another account');
+        }
+
+        const now = nowUnix();
+        await env.DB.prepare(
+          `INSERT INTO user_devices (id, user_id, name, platform, public_key, allow_direct_input, last_seen_at, created_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name,
+             platform = excluded.platform,
+             public_key = excluded.public_key,
+             allow_direct_input = excluded.allow_direct_input,
+             last_seen_at = excluded.last_seen_at`,
+        )
+          .bind(deviceId, auth.user.id, name, platform, publicKey, allowDirectInput ? 1 : 0, now)
+          .run();
+
+        const row = await env.DB.prepare('SELECT * FROM user_devices WHERE id = ?1')
+          .bind(deviceId)
+          .first<UserDeviceRow>();
+        const status = await getInboxStatus(env, auth.user.id);
+        await notifyUserInbox(env, auth.user.id, { t: 'devices_changed' });
+        return jsonResp({ device: row ? toUserDeviceDto(row, status) : null });
+      }
+
+      if (method === 'GET' && path === '/api/v1/devices') {
+        const auth = await requireUser(env, request);
+        if (auth instanceof Response) return auth;
+        await ensureDevicesTable(env);
+
+        const { results } = await env.DB.prepare(
+          'SELECT * FROM user_devices WHERE user_id = ?1 ORDER BY last_seen_at DESC',
+        )
+          .bind(auth.user.id)
+          .all<UserDeviceRow>();
+        const status = await getInboxStatus(env, auth.user.id);
+        return jsonResp({
+          devices: results.map((r) => toUserDeviceDto(r, status)),
+        });
+      }
+
+      const deviceMatch = path.match(/^\/api\/v1\/devices\/([^/]+)$/);
+      if (deviceMatch && (method === 'PATCH' || method === 'DELETE')) {
+        const auth = await requireUser(env, request);
+        if (auth instanceof Response) return auth;
+        await ensureDevicesTable(env);
+        const deviceId = decodeURIComponent(deviceMatch[1]).trim();
+        const existing = await env.DB.prepare(
+          'SELECT * FROM user_devices WHERE id = ?1 AND user_id = ?2',
+        )
+          .bind(deviceId, auth.user.id)
+          .first<UserDeviceRow>();
+        if (!existing) {
+          return errResp(404, 'DEVICE_NOT_FOUND', 'Device not found');
+        }
+
+        if (method === 'DELETE') {
+          await env.DB.prepare('DELETE FROM user_devices WHERE id = ?1 AND user_id = ?2')
+            .bind(deviceId, auth.user.id)
+            .run();
+          await disconnectUserDevice(env, auth.user.id, deviceId).catch(() => {});
+          await notifyUserInbox(env, auth.user.id, { t: 'devices_changed' });
+          return jsonResp({ ok: true });
+        }
+
+        const body = await readJsonBody(request);
+        if (body instanceof Response) return body;
+        let nextName = existing.name;
+        if (typeof body.name === 'string') {
+          const t = body.name.trim();
+          if (!t || t.length > 64) {
+            return errResp(400, 'INVALID_NAME', 'name must be 1..64 characters');
+          }
+          nextName = t;
+        }
+        const nextAllow =
+          typeof body.allowDirectInput === 'boolean'
+            ? body.allowDirectInput
+            : existing.allow_direct_input !== 0;
+
+        await env.DB.prepare(
+          'UPDATE user_devices SET name = ?1, allow_direct_input = ?2 WHERE id = ?3 AND user_id = ?4',
+        )
+          .bind(nextName, nextAllow ? 1 : 0, deviceId, auth.user.id)
+          .run();
+        const updated = await env.DB.prepare(
+          'SELECT * FROM user_devices WHERE id = ?1 AND user_id = ?2',
+        )
+          .bind(deviceId, auth.user.id)
+          .first<UserDeviceRow>();
+        const status = await getInboxStatus(env, auth.user.id);
+        await notifyUserInbox(env, auth.user.id, { t: 'devices_changed' });
+        return jsonResp({ device: updated ? toUserDeviceDto(updated, status) : null });
+      }
+
+      if (method === 'POST' && path === '/api/v1/sessions/device') {
+        const auth = await requireUser(env, request);
+        if (auth instanceof Response) return auth;
+        await ensureDevicesTable(env);
+        const body = await readJsonBody(request);
+        if (body instanceof Response) return body;
+
+        const targetDeviceId =
+          typeof body.targetDeviceId === 'string' ? body.targetDeviceId.trim() : '';
+        const sourceDeviceId =
+          typeof body.sourceDeviceId === 'string' ? body.sourceDeviceId.trim() : '';
+        if (!targetDeviceId) {
+          return errResp(400, 'INVALID_TARGET', 'targetDeviceId is required');
+        }
+        if (sourceDeviceId && sourceDeviceId === targetDeviceId) {
+          return errResp(400, 'INVALID_TARGET', 'Cannot connect a device to itself');
+        }
+
+        const rawScopes =
+          Array.isArray(body.scopes) && body.scopes.length > 0
+            ? body.scopes
+            : ['type', 'text', 'media', 'mouse'];
+        const scopes = sanitizeScopes(rawScopes);
+
+        const target = await env.DB.prepare(
+          'SELECT * FROM user_devices WHERE id = ?1 AND user_id = ?2',
+        )
+          .bind(targetDeviceId, auth.user.id)
+          .first<UserDeviceRow>();
+        if (!target) {
+          return errResp(404, 'DEVICE_NOT_FOUND', 'Target device not found');
+        }
+
+        let sourceName = auth.user.name;
+        let sourcePlatform: DevicePlatform = 'unknown';
+        let sourcePublicKey = auth.user.publicKey;
+        if (sourceDeviceId) {
+          const src = await env.DB.prepare(
+            'SELECT * FROM user_devices WHERE id = ?1 AND user_id = ?2',
+          )
+            .bind(sourceDeviceId, auth.user.id)
+            .first<UserDeviceRow>();
+          if (src) {
+            sourceName = src.name;
+            sourcePlatform = normalizePlatform(src.platform);
+            sourcePublicKey = src.public_key;
+          }
+        }
+
+        const sessionId = crypto.randomUUID();
+        const hostToken = generateToken();
+        const clientToken = generateToken();
+        const hostTokenHash = await hashToken(hostToken);
+        const clientTokenHash = await hashToken(clientToken);
+        const now = nowUnix();
+        const expiresAt = now + FRIEND_SESSION_TTL_SECS;
+
+        await env.DB.prepare(
+          `INSERT INTO sessions (
+             id, kind, host_user_id, client_user_id, host_name, host_public_key,
+             client_name, client_public_key, host_token_hash, client_token_hash,
+             scopes, status, auto_approved, expires_at, created_at
+           ) VALUES (?1, 'device', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'approved', 1, ?11, ?12)`,
+        )
+          .bind(
+            sessionId,
+            auth.user.id,
+            auth.user.id,
+            target.name,
+            target.public_key,
+            sourceName,
+            sourcePublicKey,
+            hostTokenHash,
+            clientTokenHash,
+            JSON.stringify(scopes),
+            expiresAt,
+            now,
+          )
+          .run();
+
+        await notifyUserInbox(
+          env,
+          auth.user.id,
+          {
+            t: 'device_session_incoming',
+            sessionId,
+            hostToken,
+            sourceDeviceId: sourceDeviceId || null,
+            sourceName,
+            sourcePlatform,
+            sourcePublicKey,
+            targetDeviceId: target.id,
+            scopes,
+            expiresAt,
+          },
+          target.id,
+        );
+
+        return jsonResp(
+          {
+            sessionId,
+            status: 'approved',
+            autoApproved: true,
+            clientToken,
+            hostName: target.name,
+            hostPublicKey: target.public_key,
+            targetDeviceId: target.id,
+            targetPlatform: normalizePlatform(target.platform),
+            scopes,
+            expiresAt,
+          },
+          201,
+        );
       }
 
       if (method === 'GET' && path === '/api/v1/friends') {
@@ -1474,9 +1826,23 @@ export default {
         if (!token) return errResp(401, 'UNAUTHORIZED', 'Missing token');
         const user = await authenticateBearer(env, token);
         if (!user) return errResp(401, 'UNAUTHORIZED', 'Invalid auth token');
+        const rawDeviceId = url.searchParams.get('deviceId')?.trim() ?? '';
+        const deviceId = rawDeviceId.length > 0 ? sanitizeDeviceId(rawDeviceId) : null;
+        if (deviceId) {
+          await ensureDevicesTable(env);
+          await env.DB.prepare(
+            'UPDATE user_devices SET last_seen_at = ?1 WHERE id = ?2 AND user_id = ?3',
+          )
+            .bind(nowUnix(), deviceId, user.id)
+            .run()
+            .catch(() => {});
+        }
         const doId = env.INBOX_HUB.idFromName(user.id);
         const doUrl = new URL(request.url);
         doUrl.searchParams.set('userId', user.id);
+        if (deviceId) {
+          doUrl.searchParams.set('deviceId', deviceId);
+        }
         return env.INBOX_HUB.get(doId).fetch(new Request(doUrl.toString(), request));
       }
 

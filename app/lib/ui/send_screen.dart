@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../hid/keymap.dart';
+import '../hid/live_typing.dart';
 import '../l10n/ghost_l10n.dart';
 import '../main.dart';
 import '../models/ghost_device.dart';
@@ -36,6 +37,7 @@ class _SendScreenState extends State<SendScreen> {
   );
   final FocusNode _liveFocusNode = FocusNode();
   bool _resettingLive = false;
+  String _liveSentWord = '';
   bool _hideLiveLog = true;
   final List<String> _liveRecentLabels = [];
   final List<HidKeystroke> _liveQueue = [];
@@ -158,11 +160,13 @@ class _SendScreenState extends State<SendScreen> {
     });
   }
 
-  void _resetLiveField() {
+  void _resetLiveField({String word = ''}) {
+    _liveSentWord = word;
     _resettingLive = true;
-    _liveCtrl.value = const TextEditingValue(
-      text: _liveSentinel,
-      selection: TextSelection.collapsed(offset: 1),
+    final full = '$_liveSentinel$word';
+    _liveCtrl.value = TextEditingValue(
+      text: full,
+      selection: TextSelection.collapsed(offset: full.length),
     );
     _resettingLive = false;
   }
@@ -205,40 +209,35 @@ class _SendScreenState extends State<SendScreen> {
   void _onLiveChanged(String val) {
     if (_resettingLive) return;
     final mods = _activeModBits;
-    if (val.isEmpty) {
-      _enqueueLiveKeystrokes([HidKeystroke(mods, 0x2A)]); // Backspace
-      _recordLiveLabel('${_formatModPrefix(mods)}⌫');
-      _consumeLatchedModifiers();
-      _resetLiveField();
-      return;
+    final edit = computeLiveTypingEdit(
+      previousWord: _liveSentWord,
+      rawFieldValue: val,
+      activeModifiers: mods,
+      layout: _effectiveLayout,
+      sentinel: _liveSentinel,
+    );
+    _liveSentWord = edit.nextWord;
+    if (edit.keystrokes.isNotEmpty) {
+      _enqueueLiveKeystrokes(edit.keystrokes);
     }
-    final added = val.startsWith(_liveSentinel) ? val.substring(1) : val;
-    if (added.isEmpty) {
-      _resetLiveField();
-      return;
+    if (edit.logLabel != null && edit.logLabel!.isNotEmpty) {
+      _recordLiveLabel(
+        mods != 0 ? '${_formatModPrefix(mods)}${edit.logLabel}' : edit.logLabel!,
+      );
     }
-    final encoded = HidKeymap.encodeText(added, _effectiveLayout);
-    if (encoded.keystrokes.isNotEmpty) {
-      final ks = List<HidKeystroke>.from(encoded.keystrokes);
-      if (mods != 0) {
-        final first = ks.first;
-        ks[0] = HidKeystroke(first.modifier | mods, first.keycode);
-      }
-      _enqueueLiveKeystrokes(ks);
-      if (mods != 0) {
-        _recordLiveLabel('${_formatModPrefix(mods)}$added');
-      } else {
-        _recordLiveLabel(added);
-      }
+    if (edit.consumeModifiers) {
       _consumeLatchedModifiers();
     }
-    _resetLiveField();
+    if (edit.resetField) {
+      _resetLiveField(word: edit.nextWord);
+    }
   }
 
   void _onLiveSubmitted(String _) {
     final mods = _activeModBits;
     _enqueueLiveKeystrokes([HidKeystroke(mods, 0x28)]); // Enter
-    _recordLiveLabel('${_formatModPrefix(mods)}↵');
+    final word = _liveSentWord;
+    _recordLiveLabel('${_formatModPrefix(mods)}${word.isNotEmpty ? '$word↵' : '↵'}');
     _consumeLatchedModifiers();
     _resetLiveField();
     _liveFocusNode.requestFocus();
@@ -250,6 +249,13 @@ class _SendScreenState extends State<SendScreen> {
     _enqueueLiveKeystrokes([HidKeystroke(mods, keycode)]);
     _recordLiveLabel('${_formatModPrefix(mods)}$label');
     _consumeLatchedModifiers();
+    if (keycode == 0x2A && mods == 0 && _liveSentWord.isNotEmpty) {
+      final runes = _liveSentWord.runes.toList();
+      final popped = String.fromCharCodes(runes.sublist(0, runes.length - 1));
+      _resetLiveField(word: popped);
+    } else if (_liveSentWord.isNotEmpty) {
+      _resetLiveField();
+    }
   }
 
   KeyboardLayoutProfile get _effectiveLayout {
@@ -388,7 +394,10 @@ class _SendScreenState extends State<SendScreen> {
                 label: context.l10n.t('type_mode_batch'),
                 icon: Icons.text_fields_rounded,
                 selected: _mode == _TypeMode.batch,
-                onTap: () => setState(() => _mode = _TypeMode.batch),
+                onTap: () {
+                  if (_liveSentWord.isNotEmpty) _resetLiveField();
+                  setState(() => _mode = _TypeMode.batch);
+                },
               ),
               _TypeModeTab(
                 label: context.l10n.t('type_mode_live'),

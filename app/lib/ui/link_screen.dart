@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,7 @@ import '../link/link_crypto.dart';
 import '../link/link_models.dart';
 import '../l10n/ghost_l10n.dart';
 import '../main.dart';
+import '../services/local_input_bridge.dart';
 import '../state/app_controller.dart';
 import 'settings_screen.dart';
 import 'widgets/layout_selector.dart';
@@ -292,35 +294,99 @@ class _LinkScreenState extends State<LinkScreen> {
     );
   }
 
+  Future<void> _showRenameDeviceDialog(
+    LinkController link,
+    String deviceId,
+    String currentName,
+  ) async {
+    final nameCtrl = TextEditingController(text: currentName);
+    final submitted = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Rename Device'),
+        content: TextField(
+          controller: nameCtrl,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Device Name'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, nameCtrl.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    nameCtrl.dispose();
+    if (submitted == null || submitted.isEmpty || submitted == currentName) {
+      return;
+    }
+    try {
+      await link.renameDevice(deviceId, submitted);
+      _snack('Device renamed to $submitted');
+    } catch (e) {
+      _snack(e.toString());
+    }
+  }
+
   Future<void> _sendRemoteText() async {
     final text = _remoteTextCtrl.text;
     if (text.isEmpty) return;
 
     final ctrl = widget.controller;
-    final remoteDefaultId = ctrl.link.remoteCapabilities?.defaultLayout;
-    final activeLayoutId = _selectedLayoutId ??
-        (remoteDefaultId != null &&
-                ctrl.enabledLayouts.any((l) => l.id == remoteDefaultId)
-            ? remoteDefaultId
-            : ctrl.defaultLayout.id);
-    final layout = ctrl.layoutById(activeLayoutId);
-    final encoded = HidKeymap.encodeText(text, layout, pressEnter: _pressEnter);
+    final caps = ctrl.link.remoteCapabilities;
+    final useDirectText = caps?.supportsText == true;
 
-    if (encoded.hasUnmappable) {
-      _snack(
-        'Unsupported character(s) for ${layout.name}: ${encoded.unmappableChars.join(' ')}',
-      );
-      return;
-    }
-    if (encoded.keystrokes.length > 512) {
-      _snack('Text exceeds 512 keystroke limit (${encoded.keystrokes.length})');
+    if (!useDirectText) {
+      final remoteDefaultId = caps?.defaultLayout;
+      final activeLayoutId = _selectedLayoutId ??
+          (remoteDefaultId != null &&
+                  ctrl.enabledLayouts.any((l) => l.id == remoteDefaultId)
+              ? remoteDefaultId
+              : ctrl.defaultLayout.id);
+      final layout = ctrl.layoutById(activeLayoutId);
+      final encoded = HidKeymap.encodeText(text, layout, pressEnter: _pressEnter);
+
+      if (encoded.hasUnmappable) {
+        _snack(
+          'Unsupported character(s) for ${layout.name}: ${encoded.unmappableChars.join(' ')}',
+        );
+        return;
+      }
+      if (encoded.keystrokes.length > 512) {
+        _snack('Text exceeds 512 keystroke limit (${encoded.keystrokes.length})');
+        return;
+      }
+
+      setState(() => _sendingRemote = true);
+      try {
+        final res = await ctrl.link.sendRemoteKeystrokes(
+          encoded.keystrokes,
+          delayMs: ctrl.settings.keystrokeDelayMs,
+        );
+        if (res.status == LinkAckStatus.ok && _clearAfterSend) {
+          _remoteTextCtrl.clear();
+        }
+        _snack(
+          res.detail.isNotEmpty ? res.detail : LinkAckStatus.label(res.status),
+        );
+      } catch (e) {
+        _snack(e.toString());
+      } finally {
+        if (mounted) setState(() => _sendingRemote = false);
+      }
       return;
     }
 
     setState(() => _sendingRemote = true);
     try {
-      final res = await ctrl.link.sendRemoteKeystrokes(
-        encoded.keystrokes,
+      final res = await ctrl.link.sendRemoteText(
+        text,
+        pressEnter: _pressEnter,
         delayMs: ctrl.settings.keystrokeDelayMs,
       );
       if (res.status == LinkAckStatus.ok && _clearAfterSend) {
@@ -331,6 +397,19 @@ class _LinkScreenState extends State<LinkScreen> {
       _snack(e.toString());
     } finally {
       if (mounted) setState(() => _sendingRemote = false);
+    }
+  }
+
+  Future<void> _sendRemoteMedia(LinkController link, int usageId) async {
+    try {
+      final res = await link.sendRemoteConsumerKey(usageId);
+      if (res.status != LinkAckStatus.ok) {
+        _snack(
+          res.detail.isNotEmpty ? res.detail : LinkAckStatus.label(res.status),
+        );
+      }
+    } catch (e) {
+      _snack(e.toString());
     }
   }
 
@@ -382,8 +461,8 @@ class _LinkScreenState extends State<LinkScreen> {
                   ),
                   ButtonSegment(
                     value: 1,
-                    icon: Icon(Icons.group_outlined, size: 18),
-                    label: Text('Friends'),
+                    icon: Icon(Icons.devices_rounded, size: 18),
+                    label: Text('Devices & Friends'),
                   ),
                   ButtonSegment(
                     value: 2,
@@ -761,10 +840,56 @@ class _LinkScreenState extends State<LinkScreen> {
     }
 
     final hasDongle = widget.controller.connectedDevices.isNotEmpty;
+    final otherDevices = link.otherDevices;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _buildThisDeviceCard(link),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'My Devices',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: GhostColors.textSecondary,
+                ),
+              ),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Refresh devices & friends',
+              onPressed: () async {
+                try {
+                  await Future.wait([
+                    link.refreshMyDevices(),
+                    link.refreshFriends(),
+                  ]);
+                } catch (e) {
+                  _snack(e.toString());
+                }
+              },
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        if (otherDevices.isEmpty)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(14),
+              child: Text(
+                'No other devices linked yet. Sign in to this account on ghost-desktop (PC) or another phone to control it directly without a dongle.',
+                style: TextStyle(fontSize: 12, color: GhostColors.textSecondary),
+              ),
+            ),
+          )
+        else
+          for (final dev in otherDevices) _buildOwnDeviceCard(link, dev),
+        const SizedBox(height: 14),
         Card(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -824,9 +949,16 @@ class _LinkScreenState extends State<LinkScreen> {
             const SizedBox(width: 8),
             IconButton.outlined(
               tooltip: 'Refresh friends',
-              onPressed: () => link.refreshFriends().catchError((e) {
-                _snack(e.toString());
-              }),
+              onPressed: () async {
+                try {
+                  await Future.wait([
+                    link.refreshMyDevices(),
+                    link.refreshFriends(),
+                  ]);
+                } catch (e) {
+                  _snack(e.toString());
+                }
+              },
               icon: const Icon(Icons.refresh_rounded),
             ),
           ],
@@ -898,6 +1030,221 @@ class _LinkScreenState extends State<LinkScreen> {
           for (final f in link.friends)
             _buildFriendCard(link, f, hasDongle),
       ],
+    );
+  }
+
+  IconData _platformIcon(String platform) => switch (platform) {
+        'linux' => Icons.laptop_rounded,
+        'windows' => Icons.desktop_windows_rounded,
+        'macos' => Icons.laptop_mac_rounded,
+        'android' => Icons.phone_android_rounded,
+        'ios' => Icons.phone_iphone_rounded,
+        _ => Icons.devices_other_rounded,
+      };
+
+  Widget _buildThisDeviceCard(LinkController link) {
+    final accReady = link.directInputAccessibilityReady;
+    final isAndroid = Platform.isAndroid;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  isAndroid
+                      ? Icons.phone_android_rounded
+                      : Icons.devices_rounded,
+                  size: 20,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'This Device · ${link.deviceName}',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        link.isDirectInputReady
+                            ? 'Direct Input Ready (text & media)'
+                            : (isAndroid && !accReady
+                                ? 'Accessibility permission required for typing'
+                                : (link.allowDirectInput
+                                    ? 'Media keys ready'
+                                    : 'Direct Input disabled')),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: link.isDirectInputReady
+                              ? GhostColors.ready
+                              : (isAndroid && !accReady
+                                  ? GhostColors.warning
+                                  : GhostColors.textSecondary),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Rename this device',
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                  onPressed: link.deviceId.isEmpty
+                      ? null
+                      : () => _showRenameDeviceDialog(
+                            link,
+                            link.deviceId,
+                            link.deviceName,
+                          ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text(
+                'Allow Direct Input from My Other Devices',
+                style: TextStyle(fontSize: 13),
+              ),
+              subtitle: const Text(
+                'Let your PC or other phones type and control media here without a dongle.',
+                style: TextStyle(fontSize: 11, color: GhostColors.textSecondary),
+              ),
+              value: link.allowDirectInput,
+              onChanged: link.setAllowDirectInput,
+            ),
+            if (isAndroid && link.allowDirectInput && !accReady) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: () async {
+                      await LocalInputBridge.instance
+                          .openAccessibilitySettings();
+                    },
+                    icon: const Icon(Icons.accessibility_new_rounded, size: 16),
+                    label: const Text('Open Accessibility Settings'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await LocalInputBridge.instance.openAppDetailsSettings();
+                    },
+                    icon: const Icon(Icons.info_outline_rounded, size: 16),
+                    label: const Text('App Info (Android 13+)'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'On Android 13+, if the Accessibility toggle is greyed out, open App Info, tap the 3-dot menu, and select "Allow restricted settings".',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: GhostColors.textSecondary,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOwnDeviceCard(LinkController link, LinkDevice dev) {
+    final badges = <String>[];
+    if (dev.directInputReady) badges.add('Direct Input');
+    if (dev.hosting) {
+      badges.add('Dongle: ${dev.dongleName ?? "Ready"}');
+    }
+    final statusText = dev.online
+        ? (badges.isEmpty ? 'Online' : badges.join(' · '))
+        : 'Offline';
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Card(
+        child: ListTile(
+          leading: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Icon(_platformIcon(dev.platform), size: 26),
+              Positioned(
+                right: -2,
+                bottom: -2,
+                child: Container(
+                  width: 9,
+                  height: 9,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: dev.canReceiveCommands
+                        ? GhostColors.ready
+                        : (dev.online
+                            ? GhostColors.warning
+                            : GhostColors.textSecondary),
+                    border: Border.all(color: GhostColors.surface, width: 1.5),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          title: Text(
+            dev.name,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          ),
+          subtitle: Text(
+            '${dev.platform.toUpperCase()} · $statusText',
+            style: TextStyle(
+              fontSize: 12,
+              color: dev.canReceiveCommands
+                  ? GhostColors.ready
+                  : GhostColors.textSecondary,
+            ),
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              FilledButton(
+                onPressed: (!dev.online || link.busy)
+                    ? null
+                    : () async {
+                        try {
+                          await link.connectToOwnDevice(dev);
+                        } catch (e) {
+                          _snack(e.toString());
+                        }
+                      },
+                child: const Text('Connect'),
+              ),
+              PopupMenuButton<String>(
+                onSelected: (action) async {
+                  if (action == 'rename') {
+                    await _showRenameDeviceDialog(link, dev.id, dev.name);
+                  } else if (action == 'remove') {
+                    try {
+                      await link.removeDevice(dev.id);
+                    } catch (e) {
+                      _snack(e.toString());
+                    }
+                  }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'rename', child: Text('Rename')),
+                  PopupMenuItem(value: 'remove', child: Text('Remove')),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -1385,16 +1732,46 @@ class _LinkScreenState extends State<LinkScreen> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                if (caps != null)
-                  Text(
-                    'Dongle: ${caps.dongleName} · USB ${caps.usbReady ? "Ready" : "Not Connected"}',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: caps.usbReady
-                          ? GhostColors.ready
-                          : GhostColors.warning,
+                if (caps != null) ...[
+                  if (caps.dongleName.isNotEmpty)
+                    Text(
+                      'Dongle: ${caps.dongleName} · USB ${caps.usbReady ? "Ready" : "Not Connected"}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: caps.usbReady
+                            ? GhostColors.ready
+                            : GhostColors.warning,
+                      ),
                     ),
-                  ),
+                  if (caps.directInputReady || caps.supportsText)
+                    Text(
+                      'Direct Input (${caps.platform.toUpperCase()}) · Text${caps.supportsMedia ? " & Media" : ""}${caps.supportsMouse ? " & Mouse" : ""} Ready',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: GhostColors.ready,
+                      ),
+                    ),
+                  if (caps.permissionNote != null &&
+                      caps.permissionNote!.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: GhostColors.surfaceHigh,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: GhostColors.warning),
+                      ),
+                      child: Text(
+                        caps.permissionNote!,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: GhostColors.warning,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
                 if (sas != null) ...[
                   const SizedBox(height: 8),
                   Text(
@@ -1411,28 +1788,34 @@ class _LinkScreenState extends State<LinkScreen> {
           ),
         ),
         const SizedBox(height: 16),
-        const Text(
-          'Remote PC Keyboard Layout',
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: GhostColors.textSecondary,
+        if (caps?.supportsText != true) ...[
+          const Text(
+            'Remote PC Keyboard Layout',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: GhostColors.textSecondary,
+            ),
           ),
-        ),
-        const SizedBox(height: 8),
-        LayoutSelector(
-          layouts: layouts,
-          selectedId: effectiveLayoutId,
-          onChanged: (id) => setState(() => _selectedLayoutId = id),
-        ),
-        const SizedBox(height: 16),
+          const SizedBox(height: 8),
+          LayoutSelector(
+            layouts: layouts,
+            selectedId: effectiveLayoutId,
+            onChanged: (id) => setState(() => _selectedLayoutId = id),
+          ),
+          const SizedBox(height: 16),
+        ],
         TextField(
           controller: _remoteTextCtrl,
           obscureText: _obscureRemoteText,
           maxLines: _obscureRemoteText ? 1 : 4,
           decoration: InputDecoration(
-            labelText: 'Password or Text to Blind-Type',
-            hintText: 'Pre-encoded to HID keycodes before E2EE',
+            labelText: caps?.supportsText == true
+                ? 'Password or Text (Direct Unicode Input)'
+                : 'Password or Text to Blind-Type',
+            hintText: caps?.supportsText == true
+                ? 'Sent E2EE directly to ${link.activePeerName ?? "target device"}'
+                : 'Pre-encoded to HID keycodes before E2EE',
             suffixIcon: IconButton(
               icon: Icon(_obscureRemoteText
                   ? Icons.visibility_outlined
@@ -1475,6 +1858,73 @@ class _LinkScreenState extends State<LinkScreen> {
             ),
           ],
         ),
+        if (caps?.supportsMedia == true) ...[
+          const SizedBox(height: 16),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Remote Media Controls',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      IconButton.outlined(
+                        tooltip: 'Previous',
+                        onPressed: link.isSessionE2eeReady
+                            ? () => _sendRemoteMedia(link, 0x00B6)
+                            : null,
+                        icon: const Icon(Icons.skip_previous_rounded),
+                      ),
+                      IconButton.filled(
+                        tooltip: 'Play / Pause',
+                        onPressed: link.isSessionE2eeReady
+                            ? () => _sendRemoteMedia(link, 0x00CD)
+                            : null,
+                        icon: const Icon(Icons.play_arrow_rounded),
+                      ),
+                      IconButton.outlined(
+                        tooltip: 'Next',
+                        onPressed: link.isSessionE2eeReady
+                            ? () => _sendRemoteMedia(link, 0x00B5)
+                            : null,
+                        icon: const Icon(Icons.skip_next_rounded),
+                      ),
+                      IconButton.outlined(
+                        tooltip: 'Volume Down',
+                        onPressed: link.isSessionE2eeReady
+                            ? () => _sendRemoteMedia(link, 0x00EA)
+                            : null,
+                        icon: const Icon(Icons.volume_down_rounded),
+                      ),
+                      IconButton.outlined(
+                        tooltip: 'Mute',
+                        onPressed: link.isSessionE2eeReady
+                            ? () => _sendRemoteMedia(link, 0x00E2)
+                            : null,
+                        icon: const Icon(Icons.volume_off_rounded),
+                      ),
+                      IconButton.outlined(
+                        tooltip: 'Volume Up',
+                        onPressed: link.isSessionE2eeReady
+                            ? () => _sendRemoteMedia(link, 0x00E9)
+                            : null,
+                        icon: const Icon(Icons.volume_up_rounded),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 14),
         OutlinedButton.icon(
           style: OutlinedButton.styleFrom(

@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use embassy_futures::{
     join::join5,
-    select::select,
+    select::{select, Either},
 };
 use embassy_sync::{
     blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, signal::Signal,
@@ -14,7 +14,7 @@ use embassy_usb::{
         ReportId, RequestHandler, State as HidState,
     },
     control::OutResponse,
-    Builder, Config as UsbConfig, Handler,
+    Builder, Config as UsbConfig, Handler, UsbDevice,
 };
 use esp_hal::usb::otg::{embassy_usb_device::Driver as UsbDriver, Usb};
 use ghost_proto::command::{
@@ -183,6 +183,25 @@ const AUX_HID_MEDIA_ONLY_DESC: &[u8] = &[
 pub const HI_RES_SCROLL_MULTIPLIER: i16 = 12;
 
 pub static USB_READY: AtomicBool = AtomicBool::new(false);
+pub static USB_CONFIGURED: AtomicBool = AtomicBool::new(false);
+pub static USB_SUSPENDED: AtomicBool = AtomicBool::new(false);
+pub static USB_REMOTE_WAKEUP_ENABLED: AtomicBool = AtomicBool::new(false);
+static USB_WAKE_SIG: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+pub fn usb_can_wake() -> bool {
+    USB_CONFIGURED.load(Ordering::Acquire)
+        && USB_SUSPENDED.load(Ordering::Acquire)
+        && USB_REMOTE_WAKEUP_ENABLED.load(Ordering::Acquire)
+}
+
+pub fn request_usb_wakeup() -> bool {
+    if usb_can_wake() {
+        USB_WAKE_SIG.signal(());
+        true
+    } else {
+        false
+    }
+}
 pub static USB_MOUSE_ENABLED: AtomicBool = AtomicBool::new(false);
 pub static MOUSE_SMOOTHING_ENABLED: AtomicBool = AtomicBool::new(true);
 pub static WHEEL_HI_RES_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -285,6 +304,8 @@ impl UsbStatusHandler {
     }
 
     fn update_ready(&self) {
+        USB_CONFIGURED.store(self.configured, Ordering::Release);
+        USB_SUSPENDED.store(self.suspended, Ordering::Release);
         USB_READY.store(self.configured && !self.suspended, Ordering::Release);
     }
 }
@@ -332,6 +353,8 @@ impl Handler for UsbStatusHandler {
     fn enabled(&mut self, enabled: bool) {
         if !enabled {
             self.configured = false;
+            self.suspended = false;
+            USB_REMOTE_WAKEUP_ENABLED.store(false, Ordering::Release);
             WHEEL_HI_RES_ACTIVE.store(false, Ordering::Release);
             PAN_HI_RES_ACTIVE.store(false, Ordering::Release);
             self.update_ready();
@@ -341,6 +364,7 @@ impl Handler for UsbStatusHandler {
     fn reset(&mut self) {
         self.configured = false;
         self.suspended = false;
+        USB_REMOTE_WAKEUP_ENABLED.store(false, Ordering::Release);
         WHEEL_HI_RES_ACTIVE.store(false, Ordering::Release);
         PAN_HI_RES_ACTIVE.store(false, Ordering::Release);
         self.update_ready();
@@ -355,6 +379,12 @@ impl Handler for UsbStatusHandler {
     fn suspended(&mut self, suspended: bool) {
         self.suspended = suspended;
         self.update_ready();
+        log::info!("USB HID suspended={}", suspended);
+    }
+
+    fn remote_wakeup_enabled(&mut self, enabled: bool) {
+        USB_REMOTE_WAKEUP_ENABLED.store(enabled, Ordering::Release);
+        log::info!("USB HID remote_wakeup_enabled={}", enabled);
     }
 }
 
@@ -443,6 +473,7 @@ pub async fn usb_supervisor_task(
             config.device_release = device_release;
             config.max_power = 250;
             config.max_packet_size_0 = 64;
+            config.supports_remote_wakeup = true;
 
             let mut status_handler = UsbStatusHandler::new();
             let mut aux_req_handler = AuxHidRequestHandler;
@@ -521,13 +552,13 @@ pub async fn usb_supervisor_task(
                 None
             };
 
-            let mut usb_dev = builder.build();
+            let usb_dev = builder.build();
             let fido_pair_opt = fido_rw_opt.map(|rw| rw.split());
 
             let _ = select(
                 USB_REENUM_SIG.wait(),
                 join5(
-                    usb_dev.run(),
+                    run_usb_device(usb_dev),
                     run_hid_player(kbd_writer),
                     run_aux_hid(aux_writer),
                     run_fido_opt(fido_pair_opt),
@@ -537,6 +568,9 @@ pub async fn usb_supervisor_task(
             .await;
 
             USB_READY.store(false, Ordering::Release);
+            USB_CONFIGURED.store(false, Ordering::Release);
+            USB_SUSPENDED.store(false, Ordering::Release);
+            USB_REMOTE_WAKEUP_ENABLED.store(false, Ordering::Release);
             TYPING_ACTIVE.store(false, Ordering::Release);
 
             // Assert soft disconnect while the OTG peripheral clock is still ungated.
@@ -548,6 +582,31 @@ pub async fn usb_supervisor_task(
 
         // Wait for the host OS to tear down the previous USB instance cleanly.
         Timer::after(Duration::from_millis(400)).await;
+    }
+}
+
+async fn run_usb_device<'d>(mut usb_dev: UsbDevice<'d, UsbDriver<'d>>) -> ! {
+    loop {
+        while USB_WAKE_SIG.signaled() {
+            let _ = USB_WAKE_SIG.try_take();
+        }
+        usb_dev.run_until_suspend().await;
+        while USB_SUSPENDED.load(Ordering::Acquire) {
+            match select(usb_dev.wait_resume(), USB_WAKE_SIG.wait()).await {
+                Either::First(()) => break,
+                Either::Second(()) => match usb_dev.remote_wakeup().await {
+                    Ok(()) => {
+                        crate::diag::record_event("usb remote wakeup");
+                        log::info!("USB remote wakeup signaled");
+                        break;
+                    }
+                    Err(e) => {
+                        log::warn!("USB remote wakeup failed: {:?}", e);
+                        Timer::after(Duration::from_millis(50)).await;
+                    }
+                },
+            }
+        }
     }
 }
 
@@ -571,6 +630,16 @@ async fn run_hid_player<'d>(mut writer: HidWriter<'d, UsbDriver<'d>, 8>) -> ! {
     let release = [0u8; 8];
     loop {
         let mut job = KEYSTROKE_QUEUE.receive().await;
+        let mut woke_from_suspend = false;
+        if !USB_READY.load(Ordering::Acquire) && USB_CONFIGURED.load(Ordering::Acquire) {
+            woke_from_suspend = true;
+            for _ in 0..40 {
+                if USB_READY.load(Ordering::Acquire) {
+                    break;
+                }
+                Timer::after(Duration::from_millis(10)).await;
+            }
+        }
         TYPING_ACTIVE.store(true, Ordering::Release);
         ABORT_TYPING.store(false, Ordering::Release);
         set_led_state(LedState::Typing);
@@ -594,8 +663,13 @@ async fn run_hid_player<'d>(mut writer: HidWriter<'d, UsbDriver<'d>, 8>) -> ! {
             }
 
             let report = [modifier, 0, keycode, 0, 0, 0, 0, 0];
+            let write_timeout = if i == 0 && woke_from_suspend {
+                Duration::from_millis(5000)
+            } else {
+                Duration::from_millis(2000)
+            };
             if !matches!(
-                with_timeout(Duration::from_millis(2000), writer.write(&report)).await,
+                with_timeout(write_timeout, writer.write(&report)).await,
                 Ok(Ok(()))
             ) {
                 log::warn!("USB HID keyboard write timed out or failed");
@@ -722,6 +796,14 @@ async fn run_aux_hid<'d>(mut writer: HidWriter<'d, UsbDriver<'d>, 8>) -> ! {
         if let Some(cmd) = cmd_opt {
             match cmd {
                 AuxHidCommand::Mouse(r) => {
+                    if !USB_READY.load(Ordering::Acquire) && USB_CONFIGURED.load(Ordering::Acquire) {
+                        for _ in 0..15 {
+                            if USB_READY.load(Ordering::Acquire) {
+                                break;
+                            }
+                            Timer::after(Duration::from_millis(10)).await;
+                        }
+                    }
                     if !USB_MOUSE_ENABLED.load(Ordering::Acquire)
                         || !USB_READY.load(Ordering::Acquire)
                     {
@@ -855,11 +937,26 @@ async fn run_aux_hid<'d>(mut writer: HidWriter<'d, UsbDriver<'d>, 8>) -> ! {
                         rem_pan = 0;
                         rem_steps = 0;
                     }
+                    let mut woke_from_suspend = false;
+                    if !USB_READY.load(Ordering::Acquire) && USB_CONFIGURED.load(Ordering::Acquire) {
+                        woke_from_suspend = true;
+                        for _ in 0..15 {
+                            if USB_READY.load(Ordering::Acquire) {
+                                break;
+                            }
+                            Timer::after(Duration::from_millis(10)).await;
+                        }
+                    }
                     if USB_READY.load(Ordering::Acquire) {
                         let le = usage.to_le_bytes();
                         let press = [0x02, le[0], le[1]];
+                        let write_timeout = if woke_from_suspend {
+                            Duration::from_millis(1500)
+                        } else {
+                            Duration::from_millis(100)
+                        };
                         if matches!(
-                            with_timeout(Duration::from_millis(100), writer.write(&press)).await,
+                            with_timeout(write_timeout, writer.write(&press)).await,
                             Ok(Ok(()))
                         ) {
                             Timer::after(Duration::from_millis(25)).await;

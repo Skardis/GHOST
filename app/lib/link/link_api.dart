@@ -473,14 +473,119 @@ class LinkApiClient {
     return LinkSessionInfo.fromJoinResp(json);
   }
 
-  Future<WebSocket> connectInboxWs(String baseUrl, String bearerToken) async {
+  Future<LinkDevice> registerDevice(
+    String baseUrl,
+    String bearerToken, {
+    required String deviceId,
+    required String name,
+    required String platform,
+    required String publicKey,
+    required bool allowDirectInput,
+  }) async {
+    final json = await _requestJson(
+      'POST',
+      baseUrl,
+      '/api/v1/devices/register',
+      bearerToken: bearerToken,
+      body: {
+        'deviceId': deviceId,
+        'name': name,
+        'platform': platform,
+        'publicKey': publicKey,
+        'allowDirectInput': allowDirectInput,
+      },
+    );
+    return LinkDevice.fromJson((json['device'] as Map<String, dynamic>?) ?? const {});
+  }
+
+  Future<List<LinkDevice>> listDevices(
+    String baseUrl,
+    String bearerToken,
+  ) async {
+    final json = await _requestJson(
+      'GET',
+      baseUrl,
+      '/api/v1/devices',
+      bearerToken: bearerToken,
+    );
+    final raw = json['devices'] as List<dynamic>? ?? const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(LinkDevice.fromJson)
+        .toList();
+  }
+
+  Future<LinkDevice> updateDevice(
+    String baseUrl,
+    String bearerToken,
+    String deviceId, {
+    String? name,
+    bool? allowDirectInput,
+  }) async {
+    final json = await _requestJson(
+      'PATCH',
+      baseUrl,
+      '/api/v1/devices/${Uri.encodeComponent(deviceId)}',
+      bearerToken: bearerToken,
+      body: {
+        if (name != null) 'name': name,
+        if (allowDirectInput != null) 'allowDirectInput': allowDirectInput,
+      },
+    );
+    return LinkDevice.fromJson((json['device'] as Map<String, dynamic>?) ?? const {});
+  }
+
+  Future<void> deleteDevice(
+    String baseUrl,
+    String bearerToken,
+    String deviceId,
+  ) async {
+    await _requestJson(
+      'DELETE',
+      baseUrl,
+      '/api/v1/devices/${Uri.encodeComponent(deviceId)}',
+      bearerToken: bearerToken,
+    );
+  }
+
+  Future<LinkSessionInfo> createDeviceSession(
+    String baseUrl,
+    String bearerToken, {
+    required String targetDeviceId,
+    String? sourceDeviceId,
+    List<String> scopes = const ['type', 'text', 'media', 'mouse'],
+  }) async {
+    final json = await _requestJson(
+      'POST',
+      baseUrl,
+      '/api/v1/sessions/device',
+      bearerToken: bearerToken,
+      body: {
+        'targetDeviceId': targetDeviceId,
+        if (sourceDeviceId != null && sourceDeviceId.isNotEmpty)
+          'sourceDeviceId': sourceDeviceId,
+        'scopes': scopes,
+      },
+    );
+    return LinkSessionInfo.fromDeviceResp(json);
+  }
+
+  Future<WebSocket> connectInboxWs(
+    String baseUrl,
+    String bearerToken, {
+    String? deviceId,
+  }) async {
     final wsBase = httpToWsBase(baseUrl);
     final ver = appVersion?.trim();
     final verQ = (ver != null && ver.isNotEmpty)
         ? '&v=${Uri.encodeQueryComponent(ver)}'
         : '';
+    final dev = deviceId?.trim();
+    final devQ = (dev != null && dev.isNotEmpty)
+        ? '&deviceId=${Uri.encodeQueryComponent(dev)}'
+        : '';
     final url =
-        '$wsBase/ws/inbox?token=${Uri.encodeQueryComponent(bearerToken)}$verQ';
+        '$wsBase/ws/inbox?token=${Uri.encodeQueryComponent(bearerToken)}$verQ$devQ';
     final ws = await WebSocket.connect(url).timeout(_timeout);
     ws.pingInterval = const Duration(seconds: 20);
     return ws;

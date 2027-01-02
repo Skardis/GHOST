@@ -41,11 +41,39 @@ export interface SessionRow {
   created_at: number;
 }
 
+export type DevicePlatform = 'linux' | 'windows' | 'macos' | 'android' | 'ios' | 'unknown';
+
 export interface PresenceStatus {
   online: boolean;
   hosting: boolean;
   hostingDongleName: string | null;
 }
 
-export const ALLOWED_SCOPES = new Set(['type']);
+export interface DevicePresence {
+  deviceId: string;
+  online: boolean;
+  hosting: boolean;
+  dongleName: string | null;
+  directInputReady: boolean;
+}
+
+export interface InboxStatusResponse extends PresenceStatus {
+  devices: Record<string, DevicePresence>;
+}
+
+export interface UserDeviceDto {
+  id: string;
+  name: string;
+  platform: DevicePlatform;
+  publicKey: string;
+  allowDirectInput: boolean;
+  online: boolean;
+  hosting: boolean;
+  dongleName: string | null;
+  directInputReady: boolean;
+  lastSeenAt: number;
+  createdAt: number;
+}
+
+export const ALLOWED_SCOPES = new Set(['type', 'text', 'media', 'mouse']);
 export const MAX_WS_TEXT_BYTES = 65536;

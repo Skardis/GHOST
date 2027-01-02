@@ -248,6 +248,13 @@ class PresetsScreen extends StatelessWidget {
                     final layoutBadge = preset.layoutId == null
                         ? null
                         : controller.layoutById(preset.layoutId!).shortLabel;
+                    final targetBadge = switch (preset.targetType) {
+                      MacroPresetTargetType.active => null,
+                      MacroPresetTargetType.dongle =>
+                        'Dongle: ${preset.targetLabel ?? "Paired"}',
+                      MacroPresetTargetType.linkDevice =>
+                        'Link: ${preset.targetLabel ?? "Device"}',
+                    };
 
                     return Padding(
                       key: ValueKey(preset.id),
@@ -302,6 +309,28 @@ class PresetsScreen extends StatelessWidget {
                                     style: const TextStyle(
                                       fontSize: 10,
                                       color: GhostColors.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              if (targetBadge != null) ...[
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: GhostColors.surfaceHigh,
+                                    borderRadius: BorderRadius.circular(5),
+                                    border:
+                                        Border.all(color: GhostColors.border),
+                                  ),
+                                  child: Text(
+                                    targetBadge,
+                                    style: const TextStyle(
+                                      fontSize: 10,
+                                      color: GhostColors.ready,
                                     ),
                                   ),
                                 ),
@@ -407,6 +436,9 @@ class _PresetEditorScreenState extends State<PresetEditorScreen> {
   late String _iconKey;
   String? _layoutId;
   bool _showOnWidget = true;
+  MacroPresetTargetType _targetType = MacroPresetTargetType.active;
+  String? _targetId;
+  String? _targetLabel;
   final List<_EditableStep> _steps = [];
 
   @override
@@ -417,6 +449,9 @@ class _PresetEditorScreenState extends State<PresetEditorScreen> {
     _iconKey = ex?.iconKey ?? 'key';
     _layoutId = ex?.layoutId;
     _showOnWidget = ex?.showOnWidget ?? true;
+    _targetType = ex?.targetType ?? MacroPresetTargetType.active;
+    _targetId = ex?.targetId;
+    _targetLabel = ex?.targetLabel;
     if (ex != null && ex.steps.isNotEmpty) {
       for (final s in ex.steps) {
         _steps.add(
@@ -522,6 +557,10 @@ class _PresetEditorScreenState extends State<PresetEditorScreen> {
       iconKey: _iconKey,
       layoutId: _layoutId,
       showOnWidget: _showOnWidget,
+      targetType: _targetType,
+      targetId: _targetType == MacroPresetTargetType.active ? null : _targetId,
+      targetLabel:
+          _targetType == MacroPresetTargetType.active ? null : _targetLabel,
       steps: builtSteps,
     );
     Navigator.of(context).pop(preset);
@@ -603,7 +642,7 @@ class _PresetEditorScreenState extends State<PresetEditorScreen> {
           ),
           const SizedBox(height: 16),
           DropdownButtonFormField<String?>(
-            value: effectiveLayoutId,
+            initialValue: effectiveLayoutId,
             decoration: const InputDecoration(labelText: 'Keyboard layout'),
             items: [
               const DropdownMenuItem<String?>(
@@ -618,6 +657,76 @@ class _PresetEditorScreenState extends State<PresetEditorScreen> {
               ),
             ],
             onChanged: (v) => setState(() => _layoutId = v),
+          ),
+          const SizedBox(height: 12),
+          Builder(
+            builder: (context) {
+              final targetLabels = <String, String>{
+                'active': 'Active Dongle (Current Selection)',
+              };
+              final items = <DropdownMenuItem<String>>[
+                const DropdownMenuItem(
+                  value: 'active',
+                  child: Text('Active Dongle (Current Selection)'),
+                ),
+              ];
+              for (final d in widget.controller.pairedDevices) {
+                final key = 'dongle:${d.id}';
+                final label = 'Dongle: ${d.displayName}';
+                targetLabels[key] = d.displayName;
+                items.add(DropdownMenuItem(value: key, child: Text(label)));
+              }
+              for (final d in widget.controller.link.otherDevices) {
+                final key = 'link_device:${d.id}';
+                final statusSuffix = d.online ? ' (Online)' : ' (Offline)';
+                final label = 'Link: ${d.name}$statusSuffix';
+                targetLabels[key] = d.name;
+                items.add(DropdownMenuItem(value: key, child: Text(label)));
+              }
+              final currentTargetKey =
+                  _targetType == MacroPresetTargetType.active ||
+                          _targetId == null ||
+                          _targetId!.isEmpty
+                      ? 'active'
+                      : '${_targetType.id}:$_targetId';
+              if (!targetLabels.containsKey(currentTargetKey)) {
+                final fallbackLabel = _targetLabel ?? _targetId ?? 'Saved';
+                final prefix = _targetType == MacroPresetTargetType.dongle
+                    ? 'Dongle'
+                    : 'Link';
+                targetLabels[currentTargetKey] = fallbackLabel;
+                items.add(
+                  DropdownMenuItem(
+                    value: currentTargetKey,
+                    child: Text('$prefix: $fallbackLabel (Unavailable)'),
+                  ),
+                );
+              }
+              return DropdownButtonFormField<String>(
+                key: ValueKey(currentTargetKey),
+                initialValue: currentTargetKey,
+                decoration: const InputDecoration(labelText: 'Target device'),
+                items: items,
+                onChanged: (val) {
+                  if (val == null || val == 'active') {
+                    setState(() {
+                      _targetType = MacroPresetTargetType.active;
+                      _targetId = null;
+                      _targetLabel = null;
+                    });
+                    return;
+                  }
+                  final sep = val.indexOf(':');
+                  final typeStr = val.substring(0, sep);
+                  final idStr = val.substring(sep + 1);
+                  setState(() {
+                    _targetType = MacroPresetTargetType.fromId(typeStr);
+                    _targetId = idStr;
+                    _targetLabel = targetLabels[val];
+                  });
+                },
+              );
+            },
           ),
           const SizedBox(height: 8),
           SwitchListTile(

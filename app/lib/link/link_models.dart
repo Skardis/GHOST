@@ -208,6 +208,118 @@ class LinkRoomCreated {
   }
 }
 
+class LinkDevice {
+  const LinkDevice({
+    required this.id,
+    required this.name,
+    required this.platform,
+    required this.publicKey,
+    required this.allowDirectInput,
+    required this.online,
+    required this.hosting,
+    this.dongleName,
+    this.directInputReady = false,
+    this.lastSeenAt = 0,
+    this.createdAt = 0,
+  });
+
+  final String id;
+  final String name;
+  final String platform;
+  final String publicKey;
+  final bool allowDirectInput;
+  final bool online;
+  final bool hosting;
+  final String? dongleName;
+  final bool directInputReady;
+  final int lastSeenAt;
+  final int createdAt;
+
+  bool get canReceiveCommands => online && (directInputReady || hosting);
+  bool get isDesktop =>
+      platform == 'linux' || platform == 'windows' || platform == 'macos';
+
+  factory LinkDevice.fromJson(Map<String, dynamic> json) {
+    return LinkDevice(
+      id: (json['id'] as String?) ?? '',
+      name: (json['name'] as String?) ?? 'Device',
+      platform: (json['platform'] as String?) ?? 'unknown',
+      publicKey: (json['publicKey'] as String?) ?? '',
+      allowDirectInput: (json['allowDirectInput'] as bool?) ?? true,
+      online: (json['online'] as bool?) ?? false,
+      hosting: (json['hosting'] as bool?) ?? false,
+      dongleName: json['dongleName'] as String?,
+      directInputReady: (json['directInputReady'] as bool?) ?? false,
+      lastSeenAt: (json['lastSeenAt'] as num?)?.toInt() ?? 0,
+      createdAt: (json['createdAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  LinkDevice copyWith({
+    String? name,
+    bool? allowDirectInput,
+    bool? online,
+    bool? hosting,
+    String? dongleName,
+    bool clearDongleName = false,
+    bool? directInputReady,
+  }) {
+    return LinkDevice(
+      id: id,
+      name: name ?? this.name,
+      platform: platform,
+      publicKey: publicKey,
+      allowDirectInput: allowDirectInput ?? this.allowDirectInput,
+      online: online ?? this.online,
+      hosting: hosting ?? this.hosting,
+      dongleName: clearDongleName ? null : (dongleName ?? this.dongleName),
+      directInputReady: directInputReady ?? this.directInputReady,
+      lastSeenAt: lastSeenAt,
+      createdAt: createdAt,
+    );
+  }
+}
+
+class LinkIncomingDeviceSession {
+  const LinkIncomingDeviceSession({
+    required this.sessionId,
+    required this.hostToken,
+    this.sourceDeviceId,
+    required this.sourceName,
+    required this.sourcePlatform,
+    required this.sourcePublicKey,
+    required this.targetDeviceId,
+    required this.scopes,
+    required this.expiresAt,
+  });
+
+  final String sessionId;
+  final String hostToken;
+  final String? sourceDeviceId;
+  final String sourceName;
+  final String sourcePlatform;
+  final String sourcePublicKey;
+  final String targetDeviceId;
+  final List<String> scopes;
+  final int expiresAt;
+
+  factory LinkIncomingDeviceSession.fromJson(Map<String, dynamic> json) {
+    return LinkIncomingDeviceSession(
+      sessionId: (json['sessionId'] as String?) ?? '',
+      hostToken: (json['hostToken'] as String?) ?? '',
+      sourceDeviceId: json['sourceDeviceId'] as String?,
+      sourceName: (json['sourceName'] as String?) ?? 'My Device',
+      sourcePlatform: (json['sourcePlatform'] as String?) ?? 'unknown',
+      sourcePublicKey: (json['sourcePublicKey'] as String?) ?? '',
+      targetDeviceId: (json['targetDeviceId'] as String?) ?? '',
+      scopes: (json['scopes'] as List<dynamic>? ?? const ['type'])
+          .map((e) => e.toString())
+          .toList(),
+      expiresAt: (json['expiresAt'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class LinkSessionInfo {
   const LinkSessionInfo({
     required this.sessionId,
@@ -219,6 +331,9 @@ class LinkSessionInfo {
     required this.scopes,
     required this.expiresAt,
     this.isGuestRoom = false,
+    this.targetDeviceId,
+    this.targetPlatform,
+    this.isOwnDevice = false,
   });
 
   final String sessionId;
@@ -230,6 +345,9 @@ class LinkSessionInfo {
   final List<String> scopes;
   final int expiresAt;
   final bool isGuestRoom;
+  final String? targetDeviceId;
+  final String? targetPlatform;
+  final bool isOwnDevice;
 
   factory LinkSessionInfo.fromFriendResp(Map<String, dynamic> json) {
     return LinkSessionInfo(
@@ -244,6 +362,25 @@ class LinkSessionInfo {
           .toList(),
       expiresAt: (json['expiresAt'] as num?)?.toInt() ?? 0,
       isGuestRoom: false,
+    );
+  }
+
+  factory LinkSessionInfo.fromDeviceResp(Map<String, dynamic> json) {
+    return LinkSessionInfo(
+      sessionId: (json['sessionId'] as String?) ?? '',
+      status: (json['status'] as String?) ?? 'approved',
+      autoApproved: (json['autoApproved'] as bool?) ?? true,
+      token: (json['clientToken'] as String?) ?? '',
+      peerName: (json['hostName'] as String?) ?? '',
+      peerPublicKey: (json['hostPublicKey'] as String?) ?? '',
+      scopes: (json['scopes'] as List<dynamic>? ?? const ['type'])
+          .map((e) => e.toString())
+          .toList(),
+      expiresAt: (json['expiresAt'] as num?)?.toInt() ?? 0,
+      isGuestRoom: false,
+      targetDeviceId: json['targetDeviceId'] as String?,
+      targetPlatform: json['targetPlatform'] as String?,
+      isOwnDevice: true,
     );
   }
 
@@ -291,6 +428,12 @@ class LinkCapabilities {
     required this.dongleName,
     required this.usbReady,
     required this.defaultLayout,
+    this.directInputReady = false,
+    this.platform = 'unknown',
+    this.supportsText = false,
+    this.supportsMedia = false,
+    this.supportsMouse = false,
+    this.permissionNote,
   });
 
   final int version;
@@ -298,6 +441,12 @@ class LinkCapabilities {
   final String dongleName;
   final bool usbReady;
   final String defaultLayout;
+  final bool directInputReady;
+  final String platform;
+  final bool supportsText;
+  final bool supportsMedia;
+  final bool supportsMouse;
+  final String? permissionNote;
 
   Map<String, dynamic> toJson() => {
         'v': version,
@@ -305,6 +454,12 @@ class LinkCapabilities {
         'dongleName': dongleName,
         'usbReady': usbReady,
         'defaultLayout': defaultLayout,
+        'directInputReady': directInputReady,
+        'platform': platform,
+        'supportsText': supportsText,
+        'supportsMedia': supportsMedia,
+        'supportsMouse': supportsMouse,
+        if (permissionNote != null) 'permissionNote': permissionNote,
       };
 
   factory LinkCapabilities.fromJson(Map<String, dynamic> json) {
@@ -316,6 +471,12 @@ class LinkCapabilities {
       dongleName: (json['dongleName'] as String?) ?? 'GHOST Dongle',
       usbReady: (json['usbReady'] as bool?) ?? false,
       defaultLayout: (json['defaultLayout'] as String?) ?? 'us',
+      directInputReady: (json['directInputReady'] as bool?) ?? false,
+      platform: (json['platform'] as String?) ?? 'unknown',
+      supportsText: (json['supportsText'] as bool?) ?? false,
+      supportsMedia: (json['supportsMedia'] as bool?) ?? false,
+      supportsMouse: (json['supportsMouse'] as bool?) ?? false,
+      permissionNote: json['permissionNote'] as String?,
     );
   }
 }

@@ -60,12 +60,27 @@ pub struct PresetStep {
     pub keycode: u8,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PresetTargetType {
+    #[default]
+    Active,
+    Dongle,
+    LinkDevice,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MacroPreset {
     pub id: String,
     pub name: String,
     #[serde(default)]
     pub layout_id: Option<String>,
+    #[serde(default)]
+    pub target_type: PresetTargetType,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub target_label: Option<String>,
     pub steps: Vec<PresetStep>,
 }
 
@@ -106,6 +121,12 @@ pub struct DesktopSettings {
     pub github_repo_private: bool,
     pub minimize_to_tray: bool,
     pub global_hotkey: String,
+    pub link_server_url: String,
+    pub link_device_id: String,
+    pub link_device_name: String,
+    pub link_allow_direct_input: bool,
+    pub headless_autostart: bool,
+    pub boot_unlock_enabled: bool,
 }
 
 impl Default for DesktopSettings {
@@ -122,6 +143,12 @@ impl Default for DesktopSettings {
             github_repo_private: false,
             minimize_to_tray: true,
             global_hotkey: default_hotkey_label().to_string(),
+            link_server_url: crate::link::DEFAULT_LINK_SERVER_URL.to_string(),
+            link_device_id: String::new(),
+            link_device_name: String::new(),
+            link_allow_direct_input: true,
+            headless_autostart: false,
+            boot_unlock_enabled: false,
         }
     }
 }
@@ -134,6 +161,26 @@ pub fn default_hotkey_label() -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultSource {
+    #[default]
+    Bitwarden,
+    KeePass,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DonglePairedSlot {
+    pub key_id: [u8; 8],
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UsbIdentityModel {
+    pub stealth: bool,
+    pub hide_fido_in_stealth: bool,
+}
+
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct VaultLoginItem {
     pub id: String,
@@ -141,6 +188,7 @@ pub struct VaultLoginItem {
     pub username: String,
     pub password: String,
     pub uris: Vec<String>,
+    pub totp: Option<String>,
 }
 
 impl std::fmt::Debug for VaultLoginItem {
@@ -151,6 +199,7 @@ impl std::fmt::Debug for VaultLoginItem {
             .field("username", &self.username)
             .field("password", &"[REDACTED]")
             .field("uris", &self.uris)
+            .field("totp", &self.totp.as_ref().map(|_| "[REDACTED]"))
             .finish()
     }
 }
@@ -334,9 +383,15 @@ pub struct DesktopSnapshot {
     pub busy_typing: bool,
     pub presets: Vec<MacroPreset>,
     pub vault_unlocked: bool,
+    pub vault_source: VaultSource,
+    pub keepass_path: Option<String>,
     pub vault_email: Option<String>,
     pub vault_items: Vec<VaultLoginItem>,
     pub vault_busy: bool,
+    pub dongle_slots: Vec<DonglePairedSlot>,
+    pub dongle_slots_max: u8,
+    pub dongle_current_key_id: Option<[u8; 8]>,
+    pub usb_identity: UsbIdentityModel,
     pub fido_info: Option<FidoInfoModel>,
     pub fido_creds: Vec<FidoResidentCredModel>,
     pub fido_prompt: Option<FidoPromptEvent>,
@@ -356,6 +411,9 @@ pub struct DesktopSnapshot {
     pub error_message: Option<String>,
     pub hotkey_registered: bool,
     pub hotkey_note: Option<String>,
+    pub local_input_status: crate::os_input::LocalInputStatus,
+    pub link_state: crate::link::LinkStateSnapshot,
+    pub background_status: crate::autostart::BackgroundServiceStatus,
     pub version: u64,
 }
 
@@ -373,9 +431,15 @@ impl Default for DesktopSnapshot {
             busy_typing: false,
             presets: Vec::new(),
             vault_unlocked: false,
+            vault_source: VaultSource::Bitwarden,
+            keepass_path: None,
             vault_email: None,
             vault_items: Vec::new(),
             vault_busy: false,
+            dongle_slots: Vec::new(),
+            dongle_slots_max: 60,
+            dongle_current_key_id: None,
+            usb_identity: UsbIdentityModel::default(),
             fido_info: None,
             fido_creds: Vec::new(),
             fido_prompt: None,
@@ -395,6 +459,9 @@ impl Default for DesktopSnapshot {
             error_message: None,
             hotkey_registered: false,
             hotkey_note: None,
+            local_input_status: crate::os_input::LocalInputStatus::default(),
+            link_state: crate::link::LinkStateSnapshot::default(),
+            background_status: crate::autostart::BackgroundServiceStatus::default(),
             version: 0,
         }
     }

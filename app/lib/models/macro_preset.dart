@@ -165,6 +165,22 @@ class MacroStep {
   }
 }
 
+enum MacroPresetTargetType {
+  active('active'),
+  dongle('dongle'),
+  linkDevice('link_device');
+
+  const MacroPresetTargetType(this.id);
+  final String id;
+
+  static MacroPresetTargetType fromId(String? raw) {
+    return MacroPresetTargetType.values.firstWhere(
+      (e) => e.id == raw,
+      orElse: () => MacroPresetTargetType.active,
+    );
+  }
+}
+
 class MacroPreset {
   const MacroPreset({
     required this.id,
@@ -172,6 +188,9 @@ class MacroPreset {
     this.iconKey = 'key',
     this.layoutId,
     this.showOnWidget = true,
+    this.targetType = MacroPresetTargetType.active,
+    this.targetId,
+    this.targetLabel,
     required this.steps,
   });
 
@@ -191,6 +210,9 @@ class MacroPreset {
   final String iconKey;
   final String? layoutId;
   final bool showOnWidget;
+  final MacroPresetTargetType targetType;
+  final String? targetId;
+  final String? targetLabel;
   final List<MacroStep> steps;
 
   MacroPreset copyWith({
@@ -200,6 +222,10 @@ class MacroPreset {
     String? layoutId,
     bool clearLayoutId = false,
     bool? showOnWidget,
+    MacroPresetTargetType? targetType,
+    String? targetId,
+    String? targetLabel,
+    bool clearTarget = false,
     List<MacroStep>? steps,
   }) {
     return MacroPreset(
@@ -208,6 +234,11 @@ class MacroPreset {
       iconKey: iconKey ?? this.iconKey,
       layoutId: clearLayoutId ? null : (layoutId ?? this.layoutId),
       showOnWidget: showOnWidget ?? this.showOnWidget,
+      targetType: clearTarget
+          ? MacroPresetTargetType.active
+          : (targetType ?? this.targetType),
+      targetId: clearTarget ? null : (targetId ?? this.targetId),
+      targetLabel: clearTarget ? null : (targetLabel ?? this.targetLabel),
       steps: steps ?? this.steps,
     );
   }
@@ -270,18 +301,38 @@ class MacroPreset {
         'iconKey': iconKey,
         if (layoutId != null) 'layoutId': layoutId,
         'showOnWidget': showOnWidget,
+        if (targetType != MacroPresetTargetType.active) ...{
+          'targetType': targetType.id,
+          if (targetId != null && targetId!.isNotEmpty) 'targetId': targetId,
+          if (targetLabel != null && targetLabel!.isNotEmpty)
+            'targetLabel': targetLabel,
+        },
         'steps': steps.map((s) => s.toJson()).toList(),
       };
 
   factory MacroPreset.fromJson(Map<String, dynamic> json) {
     final rawSteps = json['steps'] as List<dynamic>? ?? const [];
     final rawIcon = (json['iconKey'] as String?) ?? 'key';
+    final targetType = MacroPresetTargetType.fromId(json['targetType'] as String?);
+    final rawTargetId = (json['targetId'] as String?)?.trim();
+    final rawTargetLabel = (json['targetLabel'] as String?)?.trim();
     return MacroPreset(
       id: (json['id'] as String).trim(),
       name: ((json['name'] as String?) ?? 'Preset').trim(),
       iconKey: allowedIcons.contains(rawIcon) ? rawIcon : 'key',
       layoutId: json['layoutId'] as String?,
       showOnWidget: json['showOnWidget'] as bool? ?? true,
+      targetType: targetType,
+      targetId: targetType == MacroPresetTargetType.active ||
+              rawTargetId == null ||
+              rawTargetId.isEmpty
+          ? null
+          : rawTargetId,
+      targetLabel: targetType == MacroPresetTargetType.active ||
+              rawTargetLabel == null ||
+              rawTargetLabel.isEmpty
+          ? null
+          : rawTargetLabel,
       steps: rawSteps
           .map((e) => MacroStep.fromJson(e as Map<String, dynamic>))
           .toList(),

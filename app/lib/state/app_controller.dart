@@ -26,6 +26,7 @@ import '../protocol/fido_backup.dart';
 import '../protocol/ghost_session.dart';
 import '../services/biometric_service.dart';
 import '../services/firmware_update_service.dart';
+import '../services/local_input_bridge.dart';
 import '../services/native_bridge.dart';
 import '../services/proximity_bridge.dart';
 import '../services/proximity_engine.dart';
@@ -73,8 +74,12 @@ class AppController extends ChangeNotifier {
     wifiBridge.addListener(_onWifiBridgeChanged);
     link = LinkController(
       onRemoteTypeKeystrokes: _executeRemoteKeystrokes,
+      onRemoteTypeText: _executeRemoteTypeText,
+      onRemoteConsumerKey: _executeRemoteConsumerKey,
+      onRemoteMouseReport: _executeRemoteMouseReport,
       onRemoteAbort: abortTyping,
       readDongleStatus: _readLocalDongleStatus,
+      readDirectInputStatus: _readLocalDirectInputStatus,
     );
     link.addListener(_onLinkChanged);
   }
@@ -245,7 +250,7 @@ class AppController extends ChangeNotifier {
   String? _githubToken;
   bool get hasGithubToken => _githubToken != null && _githubToken!.isNotEmpty;
 
-  AppVersion _appVersion = const AppVersion(0, 5, 0);
+  AppVersion _appVersion = const AppVersion(0, 5, 1);
   AppVersion get appVersion => _appVersion;
   GitHubAppRelease? _latestAppRelease;
   GitHubAppRelease? get latestAppRelease => _latestAppRelease;
@@ -1809,6 +1814,105 @@ class AppController extends ChangeNotifier {
     final preset = match.first;
     final layout =
         preset.layoutId != null ? layoutById(preset.layoutId!) : defaultLayout;
+    final delayMs = _settings.keystrokeDelayMs.clamp(2, 100);
+
+    if (preset.targetType == MacroPresetTargetType.dongle &&
+        preset.targetId != null &&
+        preset.targetId!.isNotEmpty) {
+      final paired = _pairedDevices.where((d) => d.id == preset.targetId);
+      if (paired.isEmpty) {
+        return '${preset.name}: Target dongle not paired';
+      }
+      final target = paired.first;
+      if (!ble.stateFor(target.id).authenticated) {
+        return '${preset.name}: ${target.displayName} is not connected';
+      }
+      final encoded = preset.encode(layout);
+      if (encoded.keystrokes.isEmpty) {
+        return '${preset.name}: Preset has no keystrokes';
+      }
+      if (encoded.keystrokes.length > 512) {
+        return '${preset.name}: Exceeds 512 keystroke limit';
+      }
+      final results = await ble.sendKeystrokesToTargets(
+        targets: [target],
+        keystrokes: encoded.keystrokes,
+        delayMs: delayMs,
+      );
+      final r = results.first;
+      return r.error != null
+          ? '${preset.name}: ${r.error}'
+          : '${preset.name} → ${target.displayName}: ${r.ack!.status.name}';
+    }
+
+    if (preset.targetType == MacroPresetTargetType.linkDevice &&
+        preset.targetId != null &&
+        preset.targetId!.isNotEmpty) {
+      if (!link.isSignedIn) {
+        return '${preset.name}: Sign in to GHOST Link first';
+      }
+      var devMatch = link.myDevices.where((d) => d.id == preset.targetId);
+      if (devMatch.isEmpty) {
+        try {
+          await link.refreshMyDevices();
+        } catch (_) {}
+        devMatch = link.myDevices.where((d) => d.id == preset.targetId);
+      }
+      if (devMatch.isEmpty) {
+        return '${preset.name}: Target device not found in GHOST Link';
+      }
+      final targetDevice = devMatch.first;
+      await link.connectToOwnDevice(targetDevice);
+
+      final caps = link.remoteCapabilities;
+      if (caps?.supportsText == true) {
+        for (final step in preset.steps) {
+          switch (step.type) {
+            case MacroStepType.text:
+            case MacroStepType.secret:
+              if (step.value.isEmpty) break;
+              final res = await link.sendRemoteText(
+                step.value,
+                pressEnter: false,
+                delayMs: delayMs,
+              );
+              if (res.status != LinkAckStatus.ok) {
+                return '${preset.name} → ${targetDevice.name}: ${res.detail.isNotEmpty ? res.detail : LinkAckStatus.label(res.status)}';
+              }
+              break;
+            case MacroStepType.key:
+              final res = await link.sendRemoteKeystrokes(
+                [MacroSpecialKeys.keystrokeFor(step.value)],
+                delayMs: delayMs,
+              );
+              if (res.status != LinkAckStatus.ok) {
+                return '${preset.name} → ${targetDevice.name}: ${res.detail.isNotEmpty ? res.detail : LinkAckStatus.label(res.status)}';
+              }
+              break;
+            case MacroStepType.delay:
+              await Future<void>.delayed(
+                Duration(milliseconds: step.delayMs.clamp(50, 5000)),
+              );
+              break;
+          }
+        }
+        return '${preset.name} → ${targetDevice.name}: ok';
+      }
+
+      final encoded = preset.encode(layout);
+      if (encoded.keystrokes.isEmpty) {
+        return '${preset.name}: Preset has no keystrokes';
+      }
+      if (encoded.keystrokes.length > 512) {
+        return '${preset.name}: Exceeds 512 keystroke limit';
+      }
+      final res = await link.sendRemoteKeystrokes(
+        encoded.keystrokes,
+        delayMs: delayMs,
+      );
+      return '${preset.name} → ${targetDevice.name}: ${res.detail.isNotEmpty ? res.detail : LinkAckStatus.label(res.status)}';
+    }
+
     final encoded = preset.encode(layout);
     if (encoded.keystrokes.isEmpty) {
       return '${preset.name}: Preset has no keystrokes';
@@ -2858,37 +2962,178 @@ class AppController extends ChangeNotifier {
     );
   }
 
+  ({
+    bool enabled,
+    bool ready,
+    String platform,
+    bool supportsText,
+    bool supportsMedia,
+    bool supportsMouse,
+    String? permissionNote,
+  }) _readLocalDirectInputStatus() {
+    final isAndroid = Platform.isAndroid;
+    final enabled = link.allowDirectInput;
+    final accReady = link.directInputAccessibilityReady;
+    final ready = isAndroid && enabled && accReady;
+    final note = !isAndroid
+        ? null
+        : !enabled
+            ? 'Direct input is disabled on this phone'
+            : !accReady
+                ? 'Enable GHOST Direct Input in Android Accessibility settings'
+                : null;
+    return (
+      enabled: enabled,
+      ready: ready,
+      platform: isAndroid ? 'android' : Platform.operatingSystem,
+      supportsText: ready,
+      supportsMedia: isAndroid && enabled,
+      supportsMouse: false,
+      permissionNote: note,
+    );
+  }
+
+  ({int status, String detail}) _mapLocalInputResult(LocalInputResult res) {
+    if (res.ok) {
+      return (status: LinkAckStatus.ok, detail: res.detail);
+    }
+    if (res.code == 'permission_required') {
+      return (status: LinkAckStatus.permissionRequired, detail: res.detail);
+    }
+    return (status: LinkAckStatus.error, detail: res.detail);
+  }
+
   Future<({int status, String detail})> _executeRemoteKeystrokes(
     List<HidKeystroke> keystrokes,
     int delayMs,
   ) async {
     final targets = activeTargets;
-    if (targets.isEmpty) {
+    if (targets.isNotEmpty) {
+      final results = await ble.sendKeystrokesToTargets(
+        targets: targets,
+        keystrokes: keystrokes,
+        delayMs: delayMs.clamp(2, 50),
+      );
+      if (results.any((r) => r.ok)) {
+        return (status: LinkAckStatus.ok, detail: 'Typed on PC');
+      }
+      final first = results.first;
+      if (first.ack != null) {
+        final mapped = switch (first.ack!.status) {
+          GhostAckStatus.usbNotReady => LinkAckStatus.usbNotReady,
+          GhostAckStatus.busy => LinkAckStatus.busy,
+          _ => LinkAckStatus.error,
+        };
+        return (status: mapped, detail: first.ack!.status.name);
+      }
       return (
-        status: LinkAckStatus.noDongle,
-        detail: 'No GHOST Dongle connected',
+        status: LinkAckStatus.error,
+        detail: first.error ?? 'BLE send failed',
       );
     }
-    final results = await ble.sendKeystrokesToTargets(
-      targets: targets,
-      keystrokes: keystrokes,
-      delayMs: delayMs.clamp(2, 50),
-    );
-    if (results.any((r) => r.ok)) {
-      return (status: LinkAckStatus.ok, detail: 'Typed on PC');
+
+    if (!link.allowDirectInput) {
+      return (
+        status: LinkAckStatus.directInputDisabled,
+        detail: 'Direct input is disabled on this phone',
+      );
     }
-    final first = results.first;
-    if (first.ack != null) {
-      final mapped = switch (first.ack!.status) {
-        GhostAckStatus.usbNotReady => LinkAckStatus.usbNotReady,
-        GhostAckStatus.busy => LinkAckStatus.busy,
-        _ => LinkAckStatus.error,
-      };
-      return (status: mapped, detail: first.ack!.status.name);
+    final res = await LocalInputBridge.instance.sendKeystrokes(keystrokes);
+    return _mapLocalInputResult(res);
+  }
+
+  Future<({int status, String detail})> _executeRemoteTypeText(
+    String text,
+    bool pressEnter,
+    int delayMs,
+  ) async {
+    final targets = activeTargets;
+    if (targets.isNotEmpty) {
+      final encoded = HidKeymap.encodeText(
+        text,
+        defaultLayout,
+        pressEnter: pressEnter,
+      );
+      if (encoded.hasUnmappable) {
+        return (
+          status: LinkAckStatus.error,
+          detail:
+              'Unmappable character(s) for ${defaultLayout.name}: ${encoded.unmappableChars.join(' ')}',
+        );
+      }
+      if (encoded.keystrokes.length > 512) {
+        return (
+          status: LinkAckStatus.error,
+          detail: 'Text exceeds 512 keystroke limit',
+        );
+      }
+      return _executeRemoteKeystrokes(encoded.keystrokes, delayMs);
+    }
+
+    if (!link.allowDirectInput) {
+      return (
+        status: LinkAckStatus.directInputDisabled,
+        detail: 'Direct input is disabled on this phone',
+      );
+    }
+    final res = await LocalInputBridge.instance.typeText(
+      text,
+      pressEnter: pressEnter,
+    );
+    return _mapLocalInputResult(res);
+  }
+
+  Future<({int status, String detail})> _executeRemoteConsumerKey(
+    int usageId,
+  ) async {
+    final targets = activeTargets;
+    if (targets.isNotEmpty) {
+      final results = await ble.sendConsumerKeyToTargets(
+        targets: targets,
+        usageId: usageId,
+      );
+      if (results.any((r) => r.ok)) {
+        return (status: LinkAckStatus.ok, detail: 'Media key sent');
+      }
+      final first = results.first;
+      return (
+        status: LinkAckStatus.error,
+        detail: first.error ?? first.ack?.status.name ?? 'BLE send failed',
+      );
+    }
+
+    if (!link.allowDirectInput) {
+      return (
+        status: LinkAckStatus.directInputDisabled,
+        detail: 'Direct input is disabled on this phone',
+      );
+    }
+    final res = await LocalInputBridge.instance.sendConsumerKey(usageId);
+    return _mapLocalInputResult(res);
+  }
+
+  Future<({int status, String detail})> _executeRemoteMouseReport(
+    int buttons,
+    int dx,
+    int dy,
+    int wheel,
+    int pan,
+  ) async {
+    final targets = activeTargets;
+    if (targets.isNotEmpty) {
+      await ble.sendMouseReportToTargets(
+        targetIds: targets.map((t) => t.id).toSet(),
+        buttons: buttons,
+        dx: dx,
+        dy: dy,
+        wheel: wheel,
+        pan: pan,
+      );
+      return (status: LinkAckStatus.ok, detail: 'Mouse report sent');
     }
     return (
-      status: LinkAckStatus.error,
-      detail: first.error ?? 'BLE send failed',
+      status: LinkAckStatus.denied,
+      detail: 'Direct mouse control is not supported on Android',
     );
   }
 

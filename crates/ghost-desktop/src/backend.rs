@@ -12,10 +12,13 @@ use crate::bitwarden::BitwardenClient;
 use crate::ble::{BleEvent, BleManager};
 use crate::fido_backup;
 use crate::keymap::{encode_preset, encode_text, layout_by_id};
+use crate::link::{LinkEvent, LinkRuntime};
 use crate::models::{
     DesktopSettings, DesktopSnapshot, DongleRuntimeState, LedConfigModel, MacroPreset,
-    OtaProgress, PairedDevice, PairingPrompt,
+    OtaProgress, PairedDevice, PairingPrompt, PresetStepKind, PresetTargetType, UsbIdentityModel,
+    VaultSource,
 };
+use crate::os_input::LocalInputEngine;
 use crate::ota;
 use crate::storage::AppStorage;
 
@@ -112,6 +115,68 @@ pub enum BackendCmd {
     },
     TriggerAutoConnect,
     ClearError,
+    // Local OS Direct Input & GHOST Link
+    RecheckLocalInputPermission,
+    OpenLocalInputSettings,
+    LinkLogin {
+        server_url: String,
+        email: String,
+        password: String,
+    },
+    LinkRegister {
+        server_url: String,
+        access_key: String,
+        name: String,
+        email: String,
+        password: String,
+    },
+    LinkVerifyEmail {
+        code: String,
+    },
+    LinkLogout,
+    LinkRefreshDevices,
+    LinkSetAllowDirectInput(bool),
+    LinkRenameDevice {
+        device_id: String,
+        name: String,
+    },
+    LinkDeleteDevice(String),
+    LinkConnectOwnDevice(String),
+    LinkDisconnectSession,
+    LinkSendRemoteText {
+        text: String,
+        press_enter: bool,
+    },
+    LinkSendRemoteConsumerKey(u16),
+    // Phase D: KeePass, Media/Presenter, Multi-Phone slots, Stealth USB
+    KeepassUnlock {
+        path: PathBuf,
+        password: String,
+        keyfile: Option<PathBuf>,
+    },
+    SendConsumerKey(u16),
+    SendMediaKeystroke {
+        modifier: u8,
+        keycode: u8,
+    },
+    RefreshDongleSlots(Option<String>),
+    DeleteDongleSlot {
+        device_id: String,
+        key_id: [u8; 8],
+    },
+    RefreshUsbIdentity(Option<String>),
+    SetUsbIdentity {
+        device_id: String,
+        stealth: bool,
+        hide_fido: bool,
+    },
+    SetBackgroundService {
+        enabled: bool,
+    },
+    SetBootUnlock {
+        enabled: bool,
+    },
+    RefreshBackgroundStatus,
 }
 
 #[derive(Clone)]
@@ -134,15 +199,45 @@ impl BackendHandle {
     }
 }
 
+fn load_or_init_settings(storage: &AppStorage) -> DesktopSettings {
+    let mut settings = storage.load_settings();
+    let mut settings_dirty = false;
+    if settings.link_device_id.trim().is_empty() {
+        settings.link_device_id = uuid::Uuid::new_v4().to_string();
+        settings_dirty = true;
+    }
+    if settings.link_device_name.trim().is_empty() {
+        let host = std::env::var("HOSTNAME")
+            .or_else(|_| std::env::var("COMPUTERNAME"))
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("GHOST {}", LocalInputEngine::current_platform().to_uppercase()));
+        settings.link_device_name = host;
+        settings_dirty = true;
+    }
+    if settings.link_server_url.trim().is_empty() {
+        settings.link_server_url = crate::link::DEFAULT_LINK_SERVER_URL.to_string();
+        settings_dirty = true;
+    }
+    if settings_dirty {
+        let _ = storage.save_settings(&settings);
+    }
+    settings
+}
+
 pub fn spawn_backend(
     hotkey_registered: bool,
     hotkey_note: Option<String>,
 ) -> BackendHandle {
     let storage = AppStorage::open().expect("Failed to open GHOST data directory");
-    let settings = storage.load_settings();
+    let settings = load_or_init_settings(&storage);
+
     let paired_devices = storage.load_paired_devices();
     let presets = storage.load_presets();
     let has_github_token = storage.load_github_token().is_some();
+    let os_input = Arc::new(LocalInputEngine::new());
+    let local_input_status = os_input.check_status();
+    let background_status = crate::autostart::query_status(storage.data_dir());
 
     let mut initial = DesktopSnapshot::default();
     initial.settings = settings;
@@ -152,6 +247,8 @@ pub fn spawn_backend(
     initial.presets = presets;
     initial.hotkey_registered = hotkey_registered;
     initial.hotkey_note = hotkey_note;
+    initial.local_input_status = local_input_status;
+    initial.background_status = background_status;
     initial.version = 1;
 
     let snapshot = Arc::new(RwLock::new(initial));
@@ -165,10 +262,64 @@ pub fn spawn_backend(
             .enable_all()
             .build()
             .expect("Tokio runtime failed");
-        rt.block_on(run_backend_loop(storage, snapshot_bg, tx_bg, rx));
+        rt.block_on(run_backend_loop(storage, os_input, snapshot_bg, tx_bg, rx, false));
     });
 
     BackendHandle { snapshot, tx }
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = sigterm.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+pub fn run_headless_blocking() {
+    let storage = AppStorage::open_headless().expect("Failed to open GHOST data directory");
+    let settings = load_or_init_settings(&storage);
+
+    let paired_devices = storage.load_paired_devices();
+    let presets = storage.load_presets();
+    let has_github_token = storage.load_github_token().is_some();
+    let os_input = Arc::new(LocalInputEngine::new());
+    let local_input_status = os_input.check_status();
+    let background_status = crate::autostart::query_status(storage.data_dir());
+
+    let mut initial = DesktopSnapshot::default();
+    initial.settings = settings;
+    initial.has_github_token = has_github_token;
+    initial.selected_target_ids = paired_devices.first().map(|d| vec![d.id.clone()]).unwrap_or_default();
+    initial.paired_devices = paired_devices;
+    initial.presets = presets;
+    initial.local_input_status = local_input_status;
+    initial.background_status = background_status;
+    initial.version = 1;
+
+    let snapshot = Arc::new(RwLock::new(initial));
+    let (tx, rx) = mpsc::unbounded_channel();
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("Tokio runtime failed");
+    rt.block_on(async move {
+        tokio::select! {
+            _ = run_backend_loop(storage, os_input, snapshot, tx, rx, true) => {}
+            _ = shutdown_signal() => {
+                tracing::info!("Headless daemon received shutdown signal; exiting cleanly.");
+            }
+        }
+    });
 }
 
 fn mutate<F>(snapshot: &Arc<RwLock<DesktopSnapshot>>, f: F)
@@ -182,13 +333,37 @@ where
 
 async fn run_backend_loop(
     storage: AppStorage,
+    os_input: Arc<LocalInputEngine>,
     snapshot: Arc<RwLock<DesktopSnapshot>>,
     self_tx: mpsc::UnboundedSender<BackendCmd>,
     mut rx: mpsc::UnboundedReceiver<BackendCmd>,
+    headless: bool,
 ) {
     let (ble_ev_tx, mut ble_ev_rx) = mpsc::unbounded_channel::<BleEvent>();
+    let (link_ev_tx, mut link_ev_rx) = mpsc::unbounded_channel::<LinkEvent>();
     let ble = Arc::new(BleManager::new(ble_ev_tx).await);
     let vault = Arc::new(Mutex::new(BitwardenClient::new()));
+    let init_settings = snapshot.read().unwrap().settings.clone();
+    let mut link = LinkRuntime::new(
+        &storage,
+        init_settings.link_server_url,
+        init_settings.link_device_id,
+        init_settings.link_device_name,
+        init_settings.link_allow_direct_input,
+        Arc::clone(&os_input),
+        link_ev_tx,
+    );
+    mutate(&snapshot, |s| {
+        s.link_state = link.snapshot();
+    });
+
+    let mut paused_for_gui = headless && crate::autostart::is_gui_running(storage.data_dir());
+    if paused_for_gui {
+        tracing::info!("GUI instance already active — headless daemon starting paused");
+    } else {
+        let _ = link.restore_token(&storage).await;
+    }
+
     let paired_ids_shared = Arc::new(Mutex::new(
         storage
             .load_paired_devices()
@@ -208,18 +383,24 @@ async fn run_backend_loop(
         });
     }
 
-    // Startup: check GitHub releases if enabled and warm up auto-connect.
+    // Startup: check GitHub releases (GUI only) and warm up auto-connect.
     {
-        let auto_check = snapshot.read().unwrap().settings.auto_check_updates;
-        if auto_check {
-            let _ = self_tx.send(BackendCmd::CheckLatestRelease { force: false });
-            let _ = self_tx.send(BackendCmd::CheckDesktopUpdate { force: false });
+        if !headless {
+            let auto_check = snapshot.read().unwrap().settings.auto_check_updates;
+            if auto_check {
+                let _ = self_tx.send(BackendCmd::CheckLatestRelease { force: false });
+                let _ = self_tx.send(BackendCmd::CheckDesktopUpdate { force: false });
+            }
         }
-        let _ = self_tx.send(BackendCmd::TriggerAutoConnect);
+        if !paused_for_gui {
+            let _ = self_tx.send(BackendCmd::TriggerAutoConnect);
+        }
     }
 
     let mut prompt_poll = tokio::time::interval(Duration::from_millis(250));
     let mut autoconnect_tick = tokio::time::interval(Duration::from_secs(10));
+    let mut link_retry_tick = tokio::time::interval(Duration::from_secs(5));
+    let mut gui_watch_tick = tokio::time::interval(Duration::from_millis(1500));
 
     loop {
         tokio::select! {
@@ -227,8 +408,130 @@ async fn run_backend_loop(
                 ble.poll_unsolicited_prompts().await;
             }
             _ = autoconnect_tick.tick() => {
-                // Fallback periodic check for OS adapters that don't emit DeviceDiscovered events reliably.
-                let _ = self_tx.send(BackendCmd::TriggerAutoConnect);
+                if !paused_for_gui {
+                    // Fallback periodic check for OS adapters that don't emit DeviceDiscovered events reliably.
+                    let _ = self_tx.send(BackendCmd::TriggerAutoConnect);
+                }
+            }
+            _ = link_retry_tick.tick() => {
+                if !paused_for_gui
+                    && !link.snapshot().signed_in
+                    && crate::link::LinkRuntime::has_saved_token(&storage)
+                {
+                    let _ = link.restore_token(&storage).await;
+                }
+            }
+            _ = async {
+                if headless {
+                    gui_watch_tick.tick().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                let gui_up = crate::autostart::is_gui_running(storage.data_dir());
+                if gui_up && !paused_for_gui {
+                    tracing::info!("GUI instance detected — pausing headless GHOST Link");
+                    link.pause().await;
+                    paused_for_gui = true;
+                } else if !gui_up && paused_for_gui {
+                    tracing::info!("GUI instance closed — resuming headless GHOST Link");
+                    let fresh = load_or_init_settings(&storage);
+                    mutate(&snapshot, |s| {
+                        s.settings = fresh.clone();
+                    });
+                    let _ = link
+                        .reload_from_storage(
+                            &storage,
+                            fresh.link_server_url,
+                            fresh.link_device_id,
+                            fresh.link_device_name,
+                            fresh.link_allow_direct_input,
+                        )
+                        .await;
+                    paused_for_gui = false;
+                    let _ = self_tx.send(BackendCmd::TriggerAutoConnect);
+                }
+            }
+            sig = async {
+                match link.inbox_signal_rx.as_mut() {
+                    Some(ch) => ch.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(s) = sig {
+                    link.process_inbox_signal(s).await;
+                }
+            }
+            sig = async {
+                match link.session_signal_rx.as_mut() {
+                    Some(ch) => ch.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(s) = sig {
+                    link.process_session_signal(s);
+                }
+            }
+            Some(lev) = link_ev_rx.recv() => {
+                match lev {
+                    LinkEvent::StateChanged(ls) => {
+                        mutate(&snapshot, |s| {
+                            s.link_state = ls;
+                        });
+                    }
+                    LinkEvent::IncomingDongleFallbackKeystrokes { keystrokes, delay_ms, reply } => {
+                        let targets = snapshot.read().unwrap().active_target_ids();
+                        if let Some(id) = targets.first() {
+                            match ble.send_keystrokes(id, &keystrokes, delay_ms).await {
+                                Ok(ack) if ack.status == AckStatus::Ok => {
+                                    let _ = reply.send((crate::link::ACK_OK, "Typed via dongle".into()));
+                                }
+                                Ok(ack) => {
+                                    let _ = reply.send((crate::link::ACK_ERROR, format!("{:?}", ack.status)));
+                                }
+                                Err(e) => {
+                                    let _ = reply.send((crate::link::ACK_ERROR, e.to_string()));
+                                }
+                            }
+                        } else {
+                            let _ = reply.send((crate::link::ACK_NO_DONGLE, "No dongle connected".into()));
+                        }
+                    }
+                    LinkEvent::IncomingDongleFallbackConsumer { usage_id, reply } => {
+                        let targets = snapshot.read().unwrap().active_target_ids();
+                        if let Some(id) = targets.first() {
+                            match ble.send_consumer_key(id, usage_id).await {
+                                Ok(ack) if ack.status == AckStatus::Ok => {
+                                    let _ = reply.send((crate::link::ACK_OK, "Media key sent via dongle".into()));
+                                }
+                                Ok(ack) => {
+                                    let _ = reply.send((crate::link::ACK_ERROR, format!("{:?}", ack.status)));
+                                }
+                                Err(e) => {
+                                    let _ = reply.send((crate::link::ACK_ERROR, e.to_string()));
+                                }
+                            }
+                        } else {
+                            let _ = reply.send((crate::link::ACK_NO_DONGLE, "No dongle connected".into()));
+                        }
+                    }
+                    LinkEvent::IncomingDongleFallbackMouse { buttons, dx, dy, wheel, pan, reply } => {
+                        let targets = snapshot.read().unwrap().active_target_ids();
+                        if let Some(id) = targets.first() {
+                            let rep = ghost_proto::command::MouseReport { buttons, dx, dy, wheel, pan };
+                            match ble.send_mouse_report(id, rep).await {
+                                Ok(()) => {
+                                    let _ = reply.send((crate::link::ACK_OK, "ok".into()));
+                                }
+                                Err(e) => {
+                                    let _ = reply.send((crate::link::ACK_ERROR, e.to_string()));
+                                }
+                            }
+                        } else {
+                            let _ = reply.send((crate::link::ACK_NO_DONGLE, "No dongle connected".into()));
+                        }
+                    }
+                }
             }
             Some(ev) = ble_ev_rx.recv() => {
                 match ev {
@@ -237,6 +540,16 @@ async fn run_backend_loop(
                             s.runtime_states.insert(id.clone(), DongleRuntimeState::default());
                             s.status_message = "Dongle disconnected".into();
                         });
+                        let (present, name, layout) = {
+                            let s = snapshot.read().unwrap();
+                            let conn = s.connected_devices();
+                            (
+                                !conn.is_empty(),
+                                conn.first().map(|d| d.display_name().to_string()).unwrap_or_default(),
+                                s.settings.default_layout_id.clone(),
+                            )
+                        };
+                        link.update_dongle_status(present, name, layout);
                     }
                     BleEvent::FidoPrompt(evt) => {
                         mutate(&snapshot, |s| {
@@ -277,6 +590,8 @@ async fn run_backend_loop(
                 handle_cmd(
                     cmd,
                     &storage,
+                    &os_input,
+                    &mut link,
                     &snapshot,
                     &ble,
                     &vault,
@@ -285,6 +600,16 @@ async fn run_backend_loop(
                     &retry_after,
                     &self_tx,
                 ).await;
+                let (present, name, layout) = {
+                    let s = snapshot.read().unwrap();
+                    let conn = s.connected_devices();
+                    (
+                        !conn.is_empty(),
+                        conn.first().map(|d| d.display_name().to_string()).unwrap_or_default(),
+                        s.settings.default_layout_id.clone(),
+                    )
+                };
+                link.update_dongle_status(present, name, layout);
             }
         }
     }
@@ -294,6 +619,8 @@ async fn run_backend_loop(
 async fn handle_cmd(
     cmd: BackendCmd,
     storage: &AppStorage,
+    os_input: &Arc<LocalInputEngine>,
+    link: &mut LinkRuntime,
     snapshot: &Arc<RwLock<DesktopSnapshot>>,
     ble: &Arc<BleManager>,
     vault: &Arc<Mutex<BitwardenClient>>,
@@ -620,17 +947,140 @@ async fn handle_cmd(
                 )
             };
             let Some(preset) = preset else { return };
-            if targets.is_empty() {
-                mutate(snapshot, |s| {
-                    s.error_message = Some("Connect a GHOST Dongle first to run preset".into());
-                });
-                return;
+            match preset.target_type {
+                PresetTargetType::Dongle => {
+                    let Some(target_id) = preset.target_id.clone().filter(|id| !id.is_empty()) else {
+                        mutate(snapshot, |s| {
+                            s.error_message = Some(format!("{}: No target dongle configured", preset.name));
+                        });
+                        return;
+                    };
+                    let ready = snapshot
+                        .read()
+                        .unwrap()
+                        .runtime_states
+                        .get(&target_id)
+                        .map(|st| st.authenticated)
+                        .unwrap_or(false);
+                    if !ready {
+                        mutate(snapshot, |s| {
+                            s.error_message = Some(format!(
+                                "{}: Target dongle '{}' is not connected",
+                                preset.name,
+                                preset.target_label.as_deref().unwrap_or(&target_id)
+                            ));
+                        });
+                        return;
+                    }
+                    let enc = encode_preset(&preset, &layout_by_id(&fallback_layout_id));
+                    if enc.keystrokes.is_empty() {
+                        return;
+                    }
+                    send_keystroke_batch(snapshot, ble, &[target_id], &enc.keystrokes, delay_ms).await;
+                }
+                PresetTargetType::LinkDevice => {
+                    let Some(target_id) = preset.target_id.clone().filter(|id| !id.is_empty()) else {
+                        mutate(snapshot, |s| {
+                            s.error_message = Some(format!("{}: No target Link device configured", preset.name));
+                        });
+                        return;
+                    };
+                    mutate(snapshot, |s| {
+                        s.busy_typing = true;
+                        s.error_message = None;
+                    });
+                    let conn_res = link.connect_own_device(&target_id).await;
+                    if let Err(e) = conn_res {
+                        mutate(snapshot, |s| {
+                            s.busy_typing = false;
+                            s.error_message = Some(format!("{}: {e}", preset.name));
+                        });
+                        return;
+                    }
+                    let supports_text = link
+                        .active_capabilities()
+                        .map(|c| c.supports_text)
+                        .unwrap_or(false);
+                    let mut err_msg: Option<String> = None;
+                    if supports_text {
+                        for step in &preset.steps {
+                            let res = match step.kind {
+                                PresetStepKind::Text | PresetStepKind::Secret => {
+                                    if step.value.is_empty() {
+                                        Ok((crate::link::ACK_OK, String::new()))
+                                    } else {
+                                        link.send_remote_text(&step.value, false, delay_ms).await
+                                    }
+                                }
+                                PresetStepKind::Tab => link.send_remote_keystrokes(&[(0, 0x2B)], delay_ms).await,
+                                PresetStepKind::Enter => link.send_remote_keystrokes(&[(0, 0x28)], delay_ms).await,
+                                PresetStepKind::Shortcut => {
+                                    link.send_remote_keystrokes(&[(step.modifier, step.keycode)], delay_ms).await
+                                }
+                                PresetStepKind::Delay => {
+                                    tokio::time::sleep(Duration::from_millis(step.delay_ms.clamp(50, 5000) as u64)).await;
+                                    Ok((crate::link::ACK_OK, String::new()))
+                                }
+                            };
+                            match res {
+                                Ok((st, detail)) if st != crate::link::ACK_OK => {
+                                    err_msg = Some(if detail.is_empty() {
+                                        crate::link::ack_label(st).to_string()
+                                    } else {
+                                        detail
+                                    });
+                                    break;
+                                }
+                                Err(e) => {
+                                    err_msg = Some(e.to_string());
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                    } else {
+                        let enc = encode_preset(&preset, &layout_by_id(&fallback_layout_id));
+                        if !enc.keystrokes.is_empty() {
+                            match link.send_remote_keystrokes(&enc.keystrokes, delay_ms).await {
+                                Ok((st, detail)) if st != crate::link::ACK_OK => {
+                                    err_msg = Some(if detail.is_empty() {
+                                        crate::link::ack_label(st).to_string()
+                                    } else {
+                                        detail
+                                    });
+                                }
+                                Err(e) => err_msg = Some(e.to_string()),
+                                _ => {}
+                            }
+                        }
+                    }
+                    mutate(snapshot, |s| {
+                        s.busy_typing = false;
+                        if let Some(e) = err_msg {
+                            s.error_message = Some(format!("{}: {e}", preset.name));
+                        } else {
+                            s.status_message = format!(
+                                "Preset '{}' sent via GHOST Link to {}",
+                                preset.name,
+                                preset.target_label.as_deref().unwrap_or("device")
+                            );
+                        }
+                    });
+                }
+                PresetTargetType::Active => {
+                    if targets.is_empty() {
+                        mutate(snapshot, |s| {
+                            s.error_message = Some("Connect a GHOST Dongle first to run preset".into());
+                        });
+                        return;
+                    }
+                    let enc = encode_preset(&preset, &layout_by_id(&fallback_layout_id));
+                    if enc.keystrokes.is_empty() {
+                        return;
+                    }
+                    send_keystroke_batch(snapshot, ble, &targets, &enc.keystrokes, delay_ms).await;
+                }
             }
-            let enc = encode_preset(&preset, &layout_by_id(&fallback_layout_id));
-            if enc.keystrokes.is_empty() {
-                return;
-            }
-            send_keystroke_batch(snapshot, ble, &targets, &enc.keystrokes, delay_ms).await;
         }
         BackendCmd::AbortTyping => {
             let targets = snapshot.read().unwrap().active_target_ids();
@@ -1128,6 +1578,417 @@ async fn handle_cmd(
                 Err(e) => mutate(snapshot, |s| {
                     s.error_message = Some(format!("Reset failed: {e}"));
                 }),
+            }
+        }
+        BackendCmd::RecheckLocalInputPermission => {
+            let st = os_input.check_status();
+            mutate(snapshot, |s| {
+                s.local_input_status = st.clone();
+                s.status_message = st.title;
+            });
+            link.send_presence();
+        }
+        BackendCmd::OpenLocalInputSettings => {
+            match LocalInputEngine::open_permission_settings() {
+                Ok(msg) => mutate(snapshot, |s| {
+                    s.status_message = msg;
+                }),
+                Err(e) => mutate(snapshot, |s| {
+                    s.error_message = Some(e.to_string());
+                }),
+            }
+        }
+        BackendCmd::LinkLogin {
+            server_url,
+            email,
+            password,
+        } => {
+            let mut next_settings = snapshot.read().unwrap().settings.clone();
+            next_settings.link_server_url = crate::link::normalize_base_url(&server_url);
+            let _ = storage.save_settings(&next_settings);
+            mutate(snapshot, |s| s.settings = next_settings);
+            match link.login(storage, server_url, email, password).await {
+                Ok(()) => mutate(snapshot, |s| {
+                    s.status_message = "Signed in to GHOST Link".into();
+                }),
+                Err(e) => mutate(snapshot, |s| {
+                    s.error_message = Some(format!("Link login failed: {e}"));
+                }),
+            }
+        }
+        BackendCmd::LinkRegister {
+            server_url,
+            access_key,
+            name,
+            email,
+            password,
+        } => {
+            let mut next_settings = snapshot.read().unwrap().settings.clone();
+            next_settings.link_server_url = crate::link::normalize_base_url(&server_url);
+            let _ = storage.save_settings(&next_settings);
+            mutate(snapshot, |s| s.settings = next_settings);
+            match link
+                .register(storage, server_url, access_key, name, email, password)
+                .await
+            {
+                Ok(()) => mutate(snapshot, |s| {
+                    s.status_message = "Account request processed".into();
+                }),
+                Err(e) => mutate(snapshot, |s| {
+                    s.error_message = Some(format!("Link registration failed: {e}"));
+                }),
+            }
+        }
+        BackendCmd::LinkVerifyEmail { code } => {
+            match link.verify_email(storage, code).await {
+                Ok(()) => mutate(snapshot, |s| {
+                    s.status_message = "Email verified — signed in to GHOST Link".into();
+                }),
+                Err(e) => mutate(snapshot, |s| {
+                    s.error_message = Some(format!("Verification failed: {e}"));
+                }),
+            }
+        }
+        BackendCmd::LinkLogout => {
+            link.logout(storage).await;
+            mutate(snapshot, |s| {
+                s.status_message = "Signed out of GHOST Link".into();
+            });
+        }
+        BackendCmd::LinkRefreshDevices => {
+            if let Err(e) = link.refresh_devices().await {
+                mutate(snapshot, |s| {
+                    s.error_message = Some(format!("Refresh devices failed: {e}"));
+                });
+            }
+        }
+        BackendCmd::LinkSetAllowDirectInput(enabled) => {
+            let mut next_settings = snapshot.read().unwrap().settings.clone();
+            next_settings.link_allow_direct_input = enabled;
+            let _ = storage.save_settings(&next_settings);
+            mutate(snapshot, |s| s.settings = next_settings);
+            link.set_allow_direct_input(enabled).await;
+        }
+        BackendCmd::LinkRenameDevice { device_id, name } => {
+            let cur_id = snapshot.read().unwrap().settings.link_device_id.clone();
+            if device_id == cur_id {
+                let mut next_settings = snapshot.read().unwrap().settings.clone();
+                next_settings.link_device_name = name.clone();
+                let _ = storage.save_settings(&next_settings);
+                mutate(snapshot, |s| s.settings = next_settings);
+            }
+            if let Err(e) = link.rename_device(device_id, name).await {
+                mutate(snapshot, |s| {
+                    s.error_message = Some(format!("Rename failed: {e}"));
+                });
+            }
+        }
+        BackendCmd::LinkDeleteDevice(device_id) => {
+            if let Err(e) = link.delete_device(device_id).await {
+                mutate(snapshot, |s| {
+                    s.error_message = Some(format!("Remove device failed: {e}"));
+                });
+            }
+        }
+        BackendCmd::LinkConnectOwnDevice(device_id) => {
+            match link.connect_own_device(&device_id).await {
+                Ok(()) => mutate(snapshot, |s| {
+                    s.status_message = "E2EE GHOST Link session connected".into();
+                }),
+                Err(e) => mutate(snapshot, |s| {
+                    s.error_message = Some(format!("Link connect failed: {e}"));
+                }),
+            }
+        }
+        BackendCmd::LinkDisconnectSession => {
+            link.disconnect_session().await;
+            mutate(snapshot, |s| {
+                s.status_message = "GHOST Link session ended".into();
+            });
+        }
+        BackendCmd::LinkSendRemoteText { text, press_enter } => {
+            let delay_ms = snapshot.read().unwrap().settings.keystroke_delay_ms;
+            match link.send_remote_text(&text, press_enter, delay_ms).await {
+                Ok((st, detail)) => mutate(snapshot, |s| {
+                    if st == crate::link::ACK_OK {
+                        s.status_message = if detail.is_empty() {
+                            "Sent via GHOST Link".into()
+                        } else {
+                            detail
+                        };
+                    } else {
+                        s.error_message = Some(if detail.is_empty() {
+                            crate::link::ack_label(st).to_string()
+                        } else {
+                            detail
+                        });
+                    }
+                }),
+                Err(e) => mutate(snapshot, |s| {
+                    s.error_message = Some(format!("Remote send failed: {e}"));
+                }),
+            }
+        }
+        BackendCmd::LinkSendRemoteConsumerKey(usage_id) => {
+            match link.send_remote_consumer_key(usage_id).await {
+                Ok((st, detail)) if st != crate::link::ACK_OK => mutate(snapshot, |s| {
+                    s.error_message = Some(if detail.is_empty() {
+                        crate::link::ack_label(st).to_string()
+                    } else {
+                        detail
+                    });
+                }),
+                Err(e) => mutate(snapshot, |s| {
+                    s.error_message = Some(format!("Media key failed: {e}"));
+                }),
+                _ => {}
+            }
+        }
+        BackendCmd::KeepassUnlock {
+            path,
+            password,
+            keyfile,
+        } => {
+            mutate(snapshot, |s| {
+                s.vault_busy = true;
+                s.error_message = None;
+            });
+            let path_clone = path.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                crate::keepass::load_keepass_vault(&path, &password, keyfile.as_deref())
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow::anyhow!("{e}")));
+            match res {
+                Ok(items) => mutate(snapshot, |s| {
+                    s.vault_busy = false;
+                    s.vault_unlocked = true;
+                    s.vault_source = VaultSource::KeePass;
+                    s.keepass_path = Some(path_clone.display().to_string());
+                    s.vault_email = None;
+                    s.status_message = format!("KeePass unlocked ({} entries)", items.len());
+                    s.vault_items = items;
+                }),
+                Err(e) => mutate(snapshot, |s| {
+                    s.vault_busy = false;
+                    s.error_message = Some(format!("KeePass unlock failed: {e}"));
+                }),
+            }
+        }
+        BackendCmd::SendConsumerKey(usage_id) => {
+            let (targets, link_client) = {
+                let s = snapshot.read().unwrap();
+                (
+                    s.active_target_ids(),
+                    s.link_state
+                        .active_session
+                        .as_ref()
+                        .map(|a| a.role == "client" && a.connected)
+                        .unwrap_or(false),
+                )
+            };
+            if !targets.is_empty() {
+                for id in &targets {
+                    if let Err(e) = ble.send_consumer_key(id, usage_id).await {
+                        mutate(snapshot, |s| {
+                            s.error_message = Some(format!("Media key failed: {e}"));
+                        });
+                    }
+                }
+            } else if link_client {
+                if let Err(e) = link.send_remote_consumer_key(usage_id).await {
+                    mutate(snapshot, |s| {
+                        s.error_message = Some(format!("Remote media key failed: {e}"));
+                    });
+                }
+            } else if let Err(e) = os_input.send_consumer_key(usage_id) {
+                mutate(snapshot, |s| {
+                    s.error_message = Some(format!("Local media key failed: {e}"));
+                });
+            }
+        }
+        BackendCmd::SendMediaKeystroke { modifier, keycode } => {
+            let (targets, link_client, delay_ms) = {
+                let s = snapshot.read().unwrap();
+                (
+                    s.active_target_ids(),
+                    s.link_state
+                        .active_session
+                        .as_ref()
+                        .map(|a| a.role == "client" && a.connected)
+                        .unwrap_or(false),
+                    s.settings.keystroke_delay_ms,
+                )
+            };
+            let seq = [(modifier, keycode)];
+            if !targets.is_empty() {
+                send_keystroke_batch(snapshot, ble, &targets, &seq, delay_ms).await;
+            } else if link_client {
+                if let Err(e) = link.send_remote_keystrokes(&seq, delay_ms).await {
+                    mutate(snapshot, |s| {
+                        s.error_message = Some(format!("Remote shortcut failed: {e}"));
+                    });
+                }
+            } else if let Err(e) = os_input.type_keystrokes(&seq, delay_ms) {
+                mutate(snapshot, |s| {
+                    s.error_message = Some(format!("Local shortcut failed: {e}"));
+                });
+            }
+        }
+        BackendCmd::RefreshDongleSlots(opt_id) => {
+            let id = opt_id.or_else(|| snapshot.read().unwrap().primary_target_id());
+            let Some(device_id) = id else { return };
+            match ble.list_paired_devices(&device_id).await {
+                Ok((max_slots, cur_id, slots)) => mutate(snapshot, |s| {
+                    s.dongle_slots_max = max_slots;
+                    s.dongle_current_key_id = Some(cur_id);
+                    s.dongle_slots = slots;
+                }),
+                Err(e) => mutate(snapshot, |s| {
+                    s.error_message = Some(format!("Failed to list paired slots: {e}"));
+                }),
+            }
+        }
+        BackendCmd::DeleteDongleSlot { device_id, key_id } => {
+            match ble.delete_paired_device(&device_id, key_id).await {
+                Ok(_) => {
+                    let _ = self_tx.send(BackendCmd::RefreshDongleSlots(Some(device_id)));
+                    mutate(snapshot, |s| {
+                        s.status_message = "Paired device slot revoked".into();
+                    });
+                }
+                Err(e) => mutate(snapshot, |s| {
+                    s.error_message = Some(format!("Failed to revoke slot: {e}"));
+                }),
+            }
+        }
+        BackendCmd::RefreshUsbIdentity(opt_id) => {
+            let id = opt_id.or_else(|| snapshot.read().unwrap().primary_target_id());
+            let Some(device_id) = id else { return };
+            match ble.get_usb_identity(&device_id).await {
+                Ok(cfg) => mutate(snapshot, |s| {
+                    s.usb_identity = cfg;
+                }),
+                Err(e) => mutate(snapshot, |s| {
+                    s.error_message = Some(format!("Failed to read USB profile: {e}"));
+                }),
+            }
+        }
+        BackendCmd::SetUsbIdentity {
+            device_id,
+            stealth,
+            hide_fido,
+        } => {
+            let cfg = UsbIdentityModel {
+                stealth,
+                hide_fido_in_stealth: hide_fido,
+            };
+            match ble.set_usb_identity(&device_id, cfg).await {
+                Ok(_) => mutate(snapshot, |s| {
+                    s.usb_identity = cfg;
+                    s.status_message = if stealth {
+                        "Stealth USB profile saved (replug dongle to apply)".into()
+                    } else {
+                        "Normal composite USB profile saved (replug dongle to apply)".into()
+                    };
+                }),
+                Err(e) => mutate(snapshot, |s| {
+                    s.error_message = Some(format!("Failed to save USB profile: {e}"));
+                }),
+            }
+        }
+        BackendCmd::RefreshBackgroundStatus => {
+            let st = crate::autostart::query_status(storage.data_dir());
+            mutate(snapshot, |s| {
+                s.background_status = st;
+            });
+        }
+        BackendCmd::SetBackgroundService { enabled } => {
+            match crate::autostart::set_autostart_enabled(enabled) {
+                Ok(msg) => {
+                    let mut settings = snapshot.read().unwrap().settings.clone();
+                    settings.headless_autostart = enabled;
+                    if !enabled && settings.boot_unlock_enabled {
+                        let _ = storage.set_boot_link_mirror(false);
+                        let _ = crate::autostart::set_boot_linger_enabled(false);
+                        settings.boot_unlock_enabled = false;
+                    }
+                    let _ = storage.save_settings(&settings);
+                    let st = crate::autostart::query_status(storage.data_dir());
+                    mutate(snapshot, |s| {
+                        s.settings = settings;
+                        s.background_status = st;
+                        s.status_message = msg;
+                        s.error_message = None;
+                    });
+                }
+                Err(e) => {
+                    let st = crate::autostart::query_status(storage.data_dir());
+                    mutate(snapshot, |s| {
+                        s.background_status = st;
+                        s.error_message = Some(e.to_string());
+                    });
+                }
+            }
+        }
+        BackendCmd::SetBootUnlock { enabled } => {
+            let mut settings = snapshot.read().unwrap().settings.clone();
+            if enabled {
+                if !settings.headless_autostart {
+                    if let Err(e) = crate::autostart::set_autostart_enabled(true) {
+                        let st = crate::autostart::query_status(storage.data_dir());
+                        mutate(snapshot, |s| {
+                            s.background_status = st;
+                            s.error_message = Some(e.to_string());
+                        });
+                        return;
+                    }
+                    settings.headless_autostart = true;
+                }
+                match crate::autostart::set_boot_linger_enabled(true) {
+                    Ok(msg) => {
+                        if let Err(e) = storage.set_boot_link_mirror(true) {
+                            mutate(snapshot, |s| {
+                                s.error_message = Some(format!("Failed to mirror Link key for boot: {e}"));
+                            });
+                            return;
+                        }
+                        settings.boot_unlock_enabled = true;
+                        let _ = storage.save_settings(&settings);
+                        let st = crate::autostart::query_status(storage.data_dir());
+                        mutate(snapshot, |s| {
+                            s.settings = settings;
+                            s.background_status = st;
+                            s.status_message = msg;
+                            s.error_message = None;
+                        });
+                    }
+                    Err(e) => {
+                        settings.boot_unlock_enabled = false;
+                        let _ = storage.save_settings(&settings);
+                        let st = crate::autostart::query_status(storage.data_dir());
+                        mutate(snapshot, |s| {
+                            s.settings = settings;
+                            s.background_status = st;
+                            s.error_message = Some(e.to_string());
+                        });
+                    }
+                }
+            } else {
+                let _ = storage.set_boot_link_mirror(false);
+                let msg = match crate::autostart::set_boot_linger_enabled(false) {
+                    Ok(m) => m,
+                    Err(_) => "Pre-login boot unlock disabled (boot mirror removed)".to_string(),
+                };
+                settings.boot_unlock_enabled = false;
+                let _ = storage.save_settings(&settings);
+                let st = crate::autostart::query_status(storage.data_dir());
+                mutate(snapshot, |s| {
+                    s.settings = settings;
+                    s.background_status = st;
+                    s.status_message = msg;
+                    s.error_message = None;
+                });
             }
         }
     }

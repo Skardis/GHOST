@@ -44,10 +44,10 @@ use crate::{
         STORAGE,
     },
     usb_hid::{
-        get_usb_identity_runtime, set_usb_identity_runtime, set_usb_mouse_enabled, AuxHidCommand,
-        KeystrokeJob, ABORT_TYPING, AUX_HID_QUEUE, BLE_CONNECTED, JIGGLER_ENABLED,
-        JIGGLER_INTERVAL_SECS, JIGGLER_WAKE, KEYSTROKE_QUEUE, MOUSE_SMOOTHING_ENABLED,
-        TYPING_ACTIVE, USB_READY,
+        get_usb_identity_runtime, request_usb_wakeup, set_usb_identity_runtime,
+        set_usb_mouse_enabled, usb_can_wake, AuxHidCommand, KeystrokeJob, ABORT_TYPING,
+        AUX_HID_QUEUE, BLE_CONNECTED, JIGGLER_ENABLED, JIGGLER_INTERVAL_SECS, JIGGLER_WAKE,
+        KEYSTROKE_QUEUE, MOUSE_SMOOTHING_ENABLED, TYPING_ACTIVE, USB_READY,
     },
     wifi_bridge::{
         set_drive_mode_runtime, DIRECT_DISK_SECTORS, DRIVE_CREDS, DRIVE_MEDIA_CHANGED, DRIVE_MODE,
@@ -714,7 +714,9 @@ async fn process_protocol_message<P: PacketPool>(
                 }
             };
 
-            let usb_ready = USB_READY.load(Ordering::Acquire);
+            let usb_ready_now = USB_READY.load(Ordering::Acquire);
+            let usb_wakeable = usb_can_wake();
+            let usb_ready = usb_ready_now || usb_wakeable;
             let mut reset_pairing_after_ack = false;
             let mut disconnect_after_ack = false;
             let mut reboot_after_ack = false;
@@ -765,6 +767,9 @@ async fn process_protocol_message<P: PacketPool>(
                     let status = if !usb_ready {
                         AckStatus::UsbNotReady
                     } else {
+                        if !usb_ready_now {
+                            request_usb_wakeup();
+                        }
                         enqueue_keystrokes(delay_ms, count, raw_pairs)
                     };
                     push_ack(&mut rsp_bytes, CMD_TYPE_KEYSTROKES, status);
@@ -793,6 +798,9 @@ async fn process_protocol_message<P: PacketPool>(
                 }
                 Ok(Command::MouseReport(report)) => {
                     if usb_ready {
+                        if !usb_ready_now {
+                            request_usb_wakeup();
+                        }
                         let _ = AUX_HID_QUEUE.try_send(AuxHidCommand::Mouse(report));
                     }
                     plain[..plain_len].zeroize();
@@ -801,13 +809,18 @@ async fn process_protocol_message<P: PacketPool>(
                 Ok(Command::ConsumerKey(usage)) => {
                     let status = if !usb_ready {
                         AckStatus::UsbNotReady
-                    } else if AUX_HID_QUEUE
-                        .try_send(AuxHidCommand::ConsumerKey(usage))
-                        .is_ok()
-                    {
-                        AckStatus::Ok
                     } else {
-                        AckStatus::Busy
+                        if !usb_ready_now {
+                            request_usb_wakeup();
+                        }
+                        if AUX_HID_QUEUE
+                            .try_send(AuxHidCommand::ConsumerKey(usage))
+                            .is_ok()
+                        {
+                            AckStatus::Ok
+                        } else {
+                            AckStatus::Busy
+                        }
                     };
                     push_ack(&mut rsp_bytes, CMD_CONSUMER_KEY, status);
                 }
@@ -822,6 +835,15 @@ async fn process_protocol_message<P: PacketPool>(
                     push_ack(&mut rsp_bytes, CMD_SET_JIGGLER, AckStatus::Ok);
                 }
                 Ok(Command::SetMouseEnabled(enabled)) => {
+                    if enabled && !usb_ready_now && usb_wakeable {
+                        request_usb_wakeup();
+                        for _ in 0..5 {
+                            if USB_READY.load(Ordering::Acquire) {
+                                break;
+                            }
+                            Timer::after(Duration::from_millis(10)).await;
+                        }
+                    }
                     set_usb_mouse_enabled(enabled);
                     push_ack(&mut rsp_bytes, CMD_SET_MOUSE_ENABLED, AckStatus::Ok);
                 }

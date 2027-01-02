@@ -132,6 +132,19 @@
             android:foregroundServiceType="connectedDevice|dataSync" />
 
         <service
+            android:name=".GhostInputAccessibilityService"
+            android:exported="true"
+            android:label="GHOST Direct Input"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/ghost_accessibility_config" />
+        </service>
+
+        <service
             android:name=".GhostQuickTileService"
             android:exported="true"
             android:icon="@drawable/ic_preset_bolt"
